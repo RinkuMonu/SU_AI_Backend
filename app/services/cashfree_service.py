@@ -241,14 +241,15 @@ class CashfreeService:
             cf_env_flow = getattr(settings, "CASHFREE_FLOW", "HYBRID").upper()
             req_mode = (payment_mode or "").upper().strip()
 
-            # Default to AutoPay (Subscriptions recurring mandate API)
-            if req_mode in ["ALL", "CARD", "CARDS", "ORDER"] and cf_env_flow != "SUBSCRIPTION":
-                run_subscription = False
-            else:
+            # Determine whether to execute Subscriptions (AutoPay) or PG Orders (Cards + All methods)
+            # Default to PG Orders so Cards (Credit & Debit Card), UPI & NetBanking are ALWAYS visible in checkout
+            if req_mode == "AUTOPAY" or (cf_env_flow == "SUBSCRIPTION" and req_mode != "ALL"):
                 run_subscription = True
+            else:
+                run_subscription = False
 
             if run_subscription:
-                # Primary AutoPay recurring mandate flow (UPI AutoPay & eNACH Mandates)
+                # AutoPay recurring mandate flow (UPI AutoPay & eNACH Mandates)
                 try:
                     cf_plan_id = await cls.ensure_cashfree_plan(normalized_plan, cycle, plan, recurring_total)
                 except Exception as plan_err:
@@ -263,7 +264,7 @@ class CashfreeService:
                     "customer_details": customer_details,
                     "authorization_details": {
                         "authorization_amount": recurring_total,
-                        "payment_methods": ["upi", "enach"]
+                        "payment_methods": ["card", "upi", "enach"] if recurring_total <= 15000.0 else ["enach", "card", "upi"]
                     },
                     "subscription_meta": {
                         "return_url": default_return_url,
@@ -287,7 +288,7 @@ class CashfreeService:
                     last_error_detail = str(sub_err)
                     logger.error("Cashfree subscriptions API exception: %s", sub_err)
 
-            # Secondary Fallback Flow: Cashfree PG Orders (Cards + UPI + NetBanking + Wallets enabled)
+            # Primary / Default Flow: Cashfree PG Orders (Cards + UPI + NetBanking + Wallets enabled)
             if not session_id:
                 order_payload = {
                     "order_id": subscription_id,
@@ -296,7 +297,8 @@ class CashfreeService:
                     "customer_details": customer_details,
                     "order_meta": {
                         "return_url": default_return_url,
-                        "notify_url": getattr(settings, "CASHFREE_WEBHOOK_URL", None) or f"{(settings.BACKEND_URL or 'https://api.dhandagrow.com').rstrip('/')}/api/v1/payments/cashfree/webhook"
+                        "notify_url": getattr(settings, "CASHFREE_WEBHOOK_URL", None) or f"{(settings.BACKEND_URL or 'https://api.dhandagrow.com').rstrip('/')}/api/v1/payments/cashfree/webhook",
+                        "payment_methods": "cc,dc,upi,nb"
                     },
                     "order_note": f"DhandaGrow {plan.get('name', normalized_plan)} Plan ({cycle.capitalize()})"
                 }
