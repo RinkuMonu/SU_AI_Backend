@@ -161,6 +161,7 @@ class CashfreeSubscriptionCreateRequest(BaseModel):
     billing_cycle: Optional[str] = Field("monthly", description="monthly, quarterly, or yearly")
     customer_phone: Optional[str] = Field(None, description="10-digit customer mobile number for SMS/mandate")
     return_url: Optional[str] = Field(None, description="Frontend redirect URL after mandate approval")
+    payment_mode: Optional[str] = Field(None, description="Payment mode: ALL (Cards, UPI, Bank, Wallets) or AUTOPAY (Recurring Mandate)")
 
 class CashfreeSubscriptionResponse(BaseModel):
     success: bool

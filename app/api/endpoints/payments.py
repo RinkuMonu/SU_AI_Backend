@@ -297,7 +297,8 @@ async def create_subscription(
         user_phone=user_phone,
         plan_id=request.plan_id,
         billing_cycle=request.billing_cycle or "monthly",
-        return_url=request.return_url
+        return_url=request.return_url,
+        payment_mode=request.payment_mode
     )
     return result
 

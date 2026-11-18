@@ -166,7 +166,8 @@ class CashfreeService:
         user_phone: Optional[str],
         plan_id: str,
         billing_cycle: str = "monthly",
-        return_url: Optional[str] = None
+        return_url: Optional[str] = None,
+        payment_mode: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Creates Cashfree recurring subscription mandate with ₹1 initial auth amount.
@@ -232,10 +233,20 @@ class CashfreeService:
             base_url = cls.get_base_url()
             headers = cls.get_headers()
             is_prod = (settings.CASHFREE_ENV or "TEST").upper() == "PROD"
-            cf_flow = getattr(settings, "CASHFREE_FLOW", "SUBSCRIPTION").upper()
+            cf_env_flow = getattr(settings, "CASHFREE_FLOW", "HYBRID").upper()
+            req_mode = (payment_mode or "").upper().strip()
 
-            if cf_flow == "SUBSCRIPTION":
-                # Primary AutoPay recurring mandate flow
+            # Determine whether to execute Subscriptions (AutoPay) or PG Orders (Cards + All methods)
+            if req_mode == "AUTOPAY":
+                run_subscription = True
+            elif req_mode in ["ALL", "CARD", "CARDS", "ORDER"]:
+                run_subscription = False
+            else:
+                # Default behavior when not explicitly chosen by client
+                run_subscription = (cf_env_flow == "SUBSCRIPTION")
+
+            if run_subscription:
+                # Primary AutoPay recurring mandate flow (UPI AutoPay, Cards SI, eNACH)
                 try:
                     cf_plan_id = await cls.ensure_cashfree_plan(normalized_plan, cycle, plan, recurring_total)
                 except Exception as plan_err:
@@ -250,7 +261,7 @@ class CashfreeService:
                     "customer_details": customer_details,
                     "authorization_details": {
                         "authorization_amount": recurring_total,
-                        "payment_methods": ["upi", "card", "enach"] if recurring_total <= 15000.0 else ["enach", "card", "upi"]
+                        "payment_methods": ["card", "upi", "enach"] if recurring_total <= 15000.0 else ["enach", "card", "upi"]
                     },
                     "subscription_meta": {
                         "return_url": default_return_url,
