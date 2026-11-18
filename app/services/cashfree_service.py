@@ -241,15 +241,15 @@ class CashfreeService:
             cf_env_flow = getattr(settings, "CASHFREE_FLOW", "HYBRID").upper()
             req_mode = (payment_mode or "").upper().strip()
 
-            # Determine whether to execute Subscriptions (AutoPay) or PG Orders (Cards + All methods)
-            # Default to PG Orders so Cards (Credit & Debit Card), UPI & NetBanking are ALWAYS visible in checkout
-            if req_mode == "AUTOPAY":
-                run_subscription = True
-            else:
+            # Default to AutoPay (Cashfree Subscriptions recurring mandate API)
+            # Both UPI AutoPay, Cards Standing Instructions (SI), and Bank Account (eNACH) enabled
+            if req_mode in ["ORDER", "ONE_TIME"]:
                 run_subscription = False
+            else:
+                run_subscription = True
 
             if run_subscription:
-                # AutoPay recurring mandate flow (UPI AutoPay & eNACH Mandates)
+                # AutoPay recurring mandate flow (UPI AutoPay, Cards SI, and eNACH Mandates)
                 try:
                     cf_plan_id = await cls.ensure_cashfree_plan(normalized_plan, cycle, plan, recurring_total)
                 except Exception as plan_err:
@@ -264,7 +264,7 @@ class CashfreeService:
                     "customer_details": customer_details,
                     "authorization_details": {
                         "authorization_amount": recurring_total,
-                        "payment_methods": ["card", "upi", "enach"] if recurring_total <= 15000.0 else ["enach", "card", "upi"]
+                        "payment_methods": ["upi", "card", "enach"] if recurring_total <= 15000.0 else ["enach", "card", "upi"]
                     },
                     "subscription_meta": {
                         "return_url": default_return_url,
@@ -279,8 +279,9 @@ class CashfreeService:
                             session_id = cf_data.get("subscription_session_id")
                             cf_sub_id = cf_data.get("cf_subscription_id")
                             gateway_flow = "subscription"
-                            payment_url = cf_data.get("payment_link") or cf_data.get("payment_url")
-                            logger.info("Created Cashfree AutoPay subscription %s (session %s)", subscription_id, session_id)
+                            cf_link = cf_data.get("payment_link") or cf_data.get("payment_url")
+                            payment_url = cf_link or (f"https://api.cashfree.com/checkout/subscriptions?pt={session_id}" if is_prod else f"https://sandbox.cashfree.com/checkout/subscriptions?pt={session_id}")
+                            logger.info("Created Cashfree AutoPay subscription %s with UPI, Card, and Bank Account (session %s)", subscription_id, session_id)
                         else:
                             last_error_detail = res.text
                             logger.warning("Cashfree subscriptions API returned %s: %s; falling back to Orders API", res.status_code, res.text)
@@ -314,7 +315,8 @@ class CashfreeService:
                             session_id = cf_data.get("payment_session_id")
                             cf_sub_id = str(cf_data.get("cf_order_id") or "")
                             gateway_flow = "order"
-                            payment_url = cf_data.get("payment_link") or cf_data.get("payment_url")
+                            cf_link = cf_data.get("payment_link") or cf_data.get("payment_url")
+                            payment_url = cf_link or (f"https://payments.cashfree.com/order/#{session_id}" if is_prod else f"https://payments-test.cashfree.com/order/#{session_id}")
                             logger.info("Successfully created Cashfree PG Order %s with all payment methods: Cards, UPI, Netbanking (session %s)", subscription_id, session_id)
                         else:
                             logger.error("Cashfree order create returned %s: %s", res.status_code, res.text)
@@ -365,11 +367,12 @@ class CashfreeService:
             detail_msg = last_error_detail or "Payment gateway temporarily unavailable. Please retry shortly."
             raise HTTPException(status_code=502, detail=f"Payment gateway error: {detail_msg}")
 
-        # Ensure payment_url points to dedicated checkout page if not provided by Cashfree
-        frontend_base = getattr(settings, "FRONTEND_URL", "https://dhandagrow.com")
-        frontend_base = str(frontend_base or "https://dhandagrow.com").strip().rstrip("/")
+        # Ensure payment_url points directly to the authentic Cashfree hosted checkout page
         if not payment_url and session_id:
-            payment_url = f"{frontend_base}/checkout?session_id={session_id}&order_id={subscription_id}&amount={recurring_total}&plan={normalized_plan}&cycle={cycle}"
+            if str(session_id).startswith("sub_session_"):
+                payment_url = f"https://api.cashfree.com/checkout/subscriptions?pt={session_id}" if is_prod else f"https://sandbox.cashfree.com/checkout/subscriptions?pt={session_id}"
+            else:
+                payment_url = f"https://payments.cashfree.com/order/#{session_id}" if is_prod else f"https://payments-test.cashfree.com/order/#{session_id}"
 
         now = datetime.now(timezone.utc)
         record = {
