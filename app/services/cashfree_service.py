@@ -243,7 +243,7 @@ class CashfreeService:
 
             # Determine whether to execute Subscriptions (AutoPay) or PG Orders (Cards + All methods)
             # Default to PG Orders so Cards (Credit & Debit Card), UPI & NetBanking are ALWAYS visible in checkout
-            if req_mode == "AUTOPAY" or (cf_env_flow == "SUBSCRIPTION" and req_mode != "ALL"):
+            if req_mode == "AUTOPAY":
                 run_subscription = True
             else:
                 run_subscription = False
