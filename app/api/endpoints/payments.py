@@ -12,6 +12,8 @@ from app.schemas.payment import (
     CashfreeSubscriptionResponse,
     CashfreeSubscriptionStatusResponse,
     CashfreeSubscriptionVerifyRequest,
+    CashfreePayinRequest,
+    CashfreePayinResponse,
     WebhookResponse,
     PaymentCreateRequest,
     PaymentCreateResponse,
@@ -299,6 +301,24 @@ async def create_subscription(
         billing_cycle=request.billing_cycle or "monthly",
         return_url=request.return_url,
         payment_mode=request.payment_mode
+    )
+    return result
+
+@router.post("/cashfree/payin", response_model=CashfreePayinResponse)
+async def cashfree_payin(
+    request: CashfreePayinRequest,
+    current_user: dict = Depends(get_current_user),
+    db: Database = Depends(get_database)
+):
+    """
+    Direct Cashfree PayIn (Orders API) matching PHP cashfreePayin($data, $user).
+    Supports all payment methods (Cards, UPI, NetBanking).
+    """
+    data_dict = request.dict(exclude_unset=True)
+    result = await CashfreeService.create_payin(
+        db=db,
+        user=current_user,
+        data=data_dict
     )
     return result
 

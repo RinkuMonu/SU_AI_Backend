@@ -61,13 +61,18 @@ class CashfreeService:
         return "https://sandbox.cashfree.com/pg"
 
     @classmethod
-    def get_headers(cls) -> Dict[str, str]:
-        return {
+    def get_headers(cls, request_id: Optional[str] = None, idempotency_key: Optional[str] = None) -> Dict[str, str]:
+        headers = {
             "x-client-id": settings.CASHFREE_APP_ID,
             "x-client-secret": settings.CASHFREE_SECRET_KEY,
             "x-api-version": settings.CASHFREE_API_VERSION or "2023-08-01",
             "Content-Type": "application/json"
         }
+        if request_id:
+            headers["x-request-id"] = request_id
+        if idempotency_key:
+            headers["x-idempotency-key"] = idempotency_key
+        return headers
 
     @classmethod
     async def ensure_cashfree_plan(cls, plan_id: str, cycle: str, plan_data: dict, recurring_amount: float) -> str:
@@ -298,9 +303,13 @@ class CashfreeService:
                     },
                     "order_note": f"DhandaGrow {plan.get('name', normalized_plan)} Plan ({cycle.capitalize()})"
                 }
+                order_headers = cls.get_headers(
+                    request_id=uuid.uuid4().hex,
+                    idempotency_key=f"cf_{uuid.uuid4().hex[:12]}"
+                )
                 try:
                     async with httpx.AsyncClient(timeout=25.0) as client:
-                        res = await client.post(f"{base_url}/orders", json=order_payload, headers=headers)
+                        res = await client.post(f"{base_url}/orders", json=order_payload, headers=order_headers)
                         if res.status_code in [200, 201]:
                             cf_data = res.json()
                             session_id = cf_data.get("payment_session_id")
@@ -356,6 +365,12 @@ class CashfreeService:
         if not payment_url and not session_id:
             detail_msg = last_error_detail or "Payment gateway temporarily unavailable. Please retry shortly."
             raise HTTPException(status_code=502, detail=f"Payment gateway error: {detail_msg}")
+
+        # Ensure payment_url points to dedicated checkout page if not provided by Cashfree
+        frontend_base = getattr(settings, "FRONTEND_URL", "https://dhandagrow.com")
+        frontend_base = str(frontend_base or "https://dhandagrow.com").strip().rstrip("/")
+        if not payment_url and session_id:
+            payment_url = f"{frontend_base}/checkout?session_id={session_id}&order_id={subscription_id}&amount={recurring_total}&plan={normalized_plan}&cycle={cycle}"
 
         now = datetime.now(timezone.utc)
         record = {
@@ -431,11 +446,14 @@ class CashfreeService:
 
         return {
             "success": True,
+            "message": "Cashfree PayIn Initiated Successfully",
             "subscription_id": subscription_id,
             "order_id": subscription_id,
+            "reference": subscription_id,
             "cf_subscription_id": cf_sub_id,
             "subscription_session_id": session_id,
             "payment_session_id": session_id,
+            "payment_link": payment_url,
             "environment": "production" if (settings.CASHFREE_ENV or "TEST").upper() == "PROD" else "sandbox",
             "payment_url": payment_url,
             "status": "INITIALIZED",
@@ -449,6 +467,172 @@ class CashfreeService:
             "plan_name": plan.get("name", normalized_plan),
             "billing_cycle": cycle,
             "currency": "INR"
+        }
+
+    @classmethod
+    async def create_payin(
+        cls,
+        db,
+        user: dict,
+        data: dict
+    ) -> Dict[str, Any]:
+        """
+        Direct Cashfree PayIn (Orders API) matching the PHP cashfreePayin($data, $user) flow.
+        Creates a Cashfree PG order with all payment methods (Cards, UPI, NetBanking).
+        """
+        client_id = settings.CASHFREE_APP_ID
+        client_secret = settings.CASHFREE_SECRET_KEY
+        api_version = settings.CASHFREE_API_VERSION or "2023-08-01"
+        is_sandbox = (settings.CASHFREE_ENV or "TEST").upper() != "PROD"
+
+        url = "https://sandbox.cashfree.com/pg/orders" if is_sandbox else "https://api.cashfree.com/pg/orders"
+
+        # Order ID (same purpose as HZTPay orderId / Cashfree reference)
+        order_id = data.get("reference") or f"CF_{int(datetime.now().timestamp())}_{uuid.uuid4().hex[:4].upper()}"
+        amount = float(data.get("amount", 0))
+        if amount <= 0:
+            raise HTTPException(status_code=400, detail="Amount must be greater than zero")
+
+        user_id = str(user.get("id") or user.get("_id") or "")
+        customer_email = data.get("email") or user.get("email") or "user@dhandagrow.com"
+        customer_name = data.get("name") or user.get("name") or user.get("fullName") or "Subscriber"
+        raw_phone = data.get("mobile") or data.get("phone") or user.get("phone_number") or user.get("phone") or "9999999999"
+        phone = "".join(filter(str.isdigit, str(raw_phone)))
+        if len(phone) < 10:
+            phone = "9999999999"
+        else:
+            phone = phone[-10:]
+
+        default_return_url = cls._build_return_url(data.get("return_url"), order_id)
+        notify_url = (
+            data.get("notify_url")
+            or getattr(settings, "CASHFREE_WEBHOOK_URL", None)
+            or f"{(settings.BACKEND_URL or 'https://api.dhandagrow.com').rstrip('/')}/api/v1/payments/cashfree/webhook"
+        )
+
+        payload = {
+            "order_id": order_id,
+            "order_amount": amount,
+            "order_currency": "INR",
+            "order_note": data.get("note") or f"PayIn - {order_id}",
+            "customer_details": {
+                "customer_id": f"CUST_{user_id[:20]}" if user_id else f"CUST_{phone}",
+                "customer_email": customer_email,
+                "customer_name": customer_name,
+                "customer_phone": phone
+            },
+            "order_meta": {
+                "return_url": default_return_url,
+                "notify_url": notify_url
+            }
+        }
+
+        req_id = uuid.uuid4().hex
+        idemp_key = f"cf_{uuid.uuid4().hex[:12]}"
+        headers = {
+            "Content-Type": "application/json",
+            "x-api-version": api_version,
+            "x-client-id": client_id,
+            "x-client-secret": client_secret,
+            "x-request-id": req_id,
+            "x-idempotency-key": idemp_key
+        }
+
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                response = await client.post(url, json=payload, headers=headers)
+        except Exception as e:
+            logger.error("Cashfree API Error: %s", e)
+            raise HTTPException(status_code=502, detail=f"Cashfree API Error: {str(e)}")
+
+        result = response.json() if "application/json" in response.headers.get("content-type", "") else {}
+        payment_session_id = result.get("payment_session_id")
+        if not payment_session_id:
+            err_msg = result.get("message") or response.text or "Cashfree order failed"
+            raise HTTPException(status_code=502, detail=f"Cashfree order failed: {err_msg}")
+
+        # Save to database (payment_transactions & payment_subscriptions)
+        now = datetime.now(timezone.utc)
+        plan_id = data.get("plan_id") or "CUSTOM"
+        billing_cycle = data.get("billing_cycle") or "monthly"
+
+        # Calculate charges / GST
+        gst_info = calculate_plan_gst(amount)
+        base_amount = gst_info["base_amount"]
+        gst_amount = gst_info["gst_amount"]
+        gst_rate = gst_info["gst_rate"]
+
+        frontend_base = getattr(settings, "FRONTEND_URL", "https://dhandagrow.com").rstrip("/")
+        payment_link = f"{frontend_base}/checkout?session_id={payment_session_id}&order_id={order_id}&amount={amount}"
+
+        tx_record = {
+            "transaction_id": f"GROWG{uuid.uuid4().hex[:6].upper()}",
+            "order_id": order_id,
+            "subscription_id": order_id,
+            "api_transaction_no": order_id,
+            "user_id": user_id,
+            "customer_id": user_id,
+            "user_email": customer_email,
+            "user_name": customer_name,
+            "user_phone": phone,
+            "amount": amount,
+            "base_amount": base_amount,
+            "gst_amount": gst_amount,
+            "gst_rate": gst_rate,
+            "plan_id": plan_id,
+            "plan_name": data.get("plan_name", plan_id),
+            "billing_cycle": billing_cycle,
+            "currency": "INR",
+            "payment_mode": "Cards / UPI / NetBanking",
+            "payment_gateway": "Cashfree Payment Gateway",
+            "payment_provider": "cashfree",
+            "api_partner": "cashfree",
+            "status": "pending",
+            "payment_url": payment_link,
+            "payment_session_id": payment_session_id,
+            "created_at": now,
+            "updated_at": now
+        }
+        try:
+            await db["payment_transactions"].insert_one(tx_record)
+        except Exception as tx_err:
+            logger.warning("Failed to insert payment_transactions record: %s", tx_err)
+
+        sub_record = {
+            "user_id": user_id,
+            "customer_email": customer_email,
+            "subscription_id": order_id,
+            "order_id": order_id,
+            "payment_session_id": payment_session_id,
+            "gateway_flow": "order",
+            "payment_url": payment_link,
+            "plan_id": plan_id,
+            "plan_name": data.get("plan_name", plan_id),
+            "billing_cycle": billing_cycle,
+            "auth_amount": amount,
+            "recurring_amount": amount,
+            "base_amount": base_amount,
+            "gst_amount": gst_amount,
+            "gst_rate": gst_rate,
+            "currency": "INR",
+            "status": "INITIALIZED",
+            "created_at": now,
+            "updated_at": now,
+            "raw_init_response": result
+        }
+        try:
+            await db["payment_subscriptions"].insert_one(sub_record)
+        except Exception as sub_err:
+            logger.warning("Failed to insert payment_subscriptions record: %s", sub_err)
+
+        return {
+            "success": True,
+            "message": "Cashfree PayIn Initiated Successfully",
+            "payment_session_id": payment_session_id,
+            "payment_link": payment_link,
+            "reference": order_id,
+            "order_id": order_id,
+            "amount": amount
         }
 
     @classmethod
