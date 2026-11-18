@@ -241,17 +241,14 @@ class CashfreeService:
             cf_env_flow = getattr(settings, "CASHFREE_FLOW", "HYBRID").upper()
             req_mode = (payment_mode or "").upper().strip()
 
-            # Determine whether to execute Subscriptions (AutoPay) or PG Orders (Cards + All methods)
-            if req_mode == "AUTOPAY":
-                run_subscription = True
-            elif req_mode in ["ALL", "CARD", "CARDS", "ORDER"]:
+            # Default to AutoPay (Subscriptions recurring mandate API)
+            if req_mode in ["ALL", "CARD", "CARDS", "ORDER"] and cf_env_flow != "SUBSCRIPTION":
                 run_subscription = False
             else:
-                # Default behavior when not explicitly chosen by client
-                run_subscription = (cf_env_flow == "SUBSCRIPTION")
+                run_subscription = True
 
             if run_subscription:
-                # Primary AutoPay recurring mandate flow (UPI AutoPay, Cards SI, eNACH)
+                # Primary AutoPay recurring mandate flow (UPI AutoPay & eNACH Mandates)
                 try:
                     cf_plan_id = await cls.ensure_cashfree_plan(normalized_plan, cycle, plan, recurring_total)
                 except Exception as plan_err:
@@ -266,7 +263,7 @@ class CashfreeService:
                     "customer_details": customer_details,
                     "authorization_details": {
                         "authorization_amount": recurring_total,
-                        "payment_methods": ["card", "upi", "enach"] if recurring_total <= 15000.0 else ["enach", "card", "upi"]
+                        "payment_methods": ["upi", "enach"]
                     },
                     "subscription_meta": {
                         "return_url": default_return_url,
