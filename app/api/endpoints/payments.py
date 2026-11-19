@@ -287,9 +287,9 @@ async def create_subscription(
     Returns session/payment URL to open Cashfree Checkout.
     """
     user_id = str(current_user.get("id") or current_user.get("_id") or "")
-    user_email = current_user.get("email", "user@example.com")
-    user_name = current_user.get("name") or current_user.get("fullName") or "Subscriber"
-    user_phone = request.customer_phone or current_user.get("phone") or current_user.get("phone_number")
+    user_email = current_user.get("email") or "user@example.com"
+    user_name = current_user.get("name") or current_user.get("fullName") or current_user.get("first_name") or "Subscriber"
+    user_phone = request.customer_phone or current_user.get("mobile") or current_user.get("phone") or current_user.get("phone_number")
 
     result = await CashfreeService.create_subscription(
         db=db,

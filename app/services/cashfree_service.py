@@ -250,30 +250,59 @@ class CashfreeService:
 
             if run_subscription:
                 # AutoPay recurring mandate flow (UPI AutoPay, Cards SI, and eNACH Mandates)
-                try:
-                    cf_plan_id = await cls.ensure_cashfree_plan(normalized_plan, cycle, plan, recurring_total)
-                except Exception as plan_err:
-                    logger.warning("ensure_cashfree_plan notice: %s", plan_err)
-                    cf_plan_id = f"{normalized_plan}_{cycle.upper()}"
+                if cycle == "monthly":
+                    interval_type = "MONTH"
+                    intervals = 1
+                    max_cycles = 60
+                elif cycle == "quarterly":
+                    interval_type = "MONTH"
+                    intervals = 3
+                    max_cycles = 20
+                elif cycle == "yearly":
+                    interval_type = "YEAR"
+                    intervals = 1
+                    max_cycles = 5
+                else:
+                    interval_type = "MONTH"
+                    intervals = 1
+                    max_cycles = 12
+
+                plan_display_name = f"{plan.get('name', normalized_plan)} {cycle.capitalize()}"
+                rec_amount_float = float(round(recurring_total, 2))
 
                 sub_payload = {
                     "subscription_id": subscription_id,
-                    "plan_details": {
-                        "plan_id": cf_plan_id
-                    },
                     "customer_details": customer_details,
+                    "plan_details": {
+                        "plan_name": plan_display_name,
+                        "plan_type": "PERIODIC",
+                        "plan_amount": rec_amount_float,
+                        "plan_max_amount": rec_amount_float,
+                        "plan_max_cycles": max_cycles,
+                        "plan_intervals": intervals,
+                        "plan_currency": plan.get("currency", "INR"),
+                        "plan_interval_type": interval_type,
+                        "plan_note": f"DhandaGrow {plan_display_name} AutoPay"
+                    },
                     "authorization_details": {
-                        "authorization_amount": recurring_total,
-                        "payment_methods": ["upi", "card", "enach"] if recurring_total <= 15000.0 else ["enach", "card", "upi"]
+                        "authorization_amount": rec_amount_float,
+                        "authorization_amount_refund": False,
+                        "payment_methods": ["enach", "upi", "card"]
                     },
                     "subscription_meta": {
                         "return_url": default_return_url,
-                        "notification_channel": ["EMAIL"]
-                    }
+                        "notification_channel": ["EMAIL", "SMS"]
+                    },
+                    "subscription_note": f"AutoPay - {subscription_id}"
                 }
+                sub_headers = cls.get_headers(
+                    request_id=str(uuid.uuid4()),
+                    idempotency_key=f"cf_{uuid.uuid4().hex[:12]}"
+                )
+                sub_headers["Accept"] = "application/json"
                 try:
                     async with httpx.AsyncClient(timeout=25.0) as client:
-                        res = await client.post(f"{base_url}/subscriptions", json=sub_payload, headers=headers)
+                        res = await client.post(f"{base_url}/subscriptions", json=sub_payload, headers=sub_headers)
                         if res.status_code in [200, 201]:
                             cf_data = res.json()
                             session_id = cf_data.get("subscription_session_id")

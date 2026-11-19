@@ -99,7 +99,7 @@ class Settings(BaseSettings):
     CASHFREE_APP_ID: str = ""
     CASHFREE_SECRET_KEY: str = ""
     CASHFREE_ENV: str = "PROD"
-    CASHFREE_API_VERSION: str = "2023-08-01"
+    CASHFREE_API_VERSION: str = "2025-01-01"
     CASHFREE_FLOW: str = "SUBSCRIPTION"
     CASHFREE_RETURN_URL: Optional[str] = None
     
