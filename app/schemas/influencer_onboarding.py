@@ -53,6 +53,7 @@ class UsernameCheckResponse(BaseModel):
     available: bool = Field(..., description="Whether the requested username is available")
     username: str = Field(..., description="Normalized username checked")
     message: str = Field(..., description="Validation feedback message")
+    suggestions: List[str] = Field(default_factory=list, description="Alternative available usernames if taken")
 
 
 class InfluencerOnboardingStateResponse(BaseModel):

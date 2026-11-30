@@ -17,6 +17,9 @@ from bson import ObjectId
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any
 import re
+from app.schemas.influencer_onboarding import UsernameCheckResponse
+from app.services.influencer_onboarding_service import InfluencerOnboardingService
+from app.repositories.influencer_onboarding_repository import InfluencerOnboardingRepository
 
 router = APIRouter(tags=["Influencer Profile & Dashboard"])
 
@@ -559,6 +562,16 @@ async def get_my_profile(current_user: CurrentUser = Depends(get_current_user)):
 # 2. PROFILE UPDATE
 # =====================================================================
 
+@router.get("/influencer/check-username", response_model=UsernameCheckResponse)
+@router.get("/influencers/check-username", response_model=UsernameCheckResponse)
+async def check_creator_username(
+    username: str = Query(..., min_length=1, max_length=50, description="Proposed creator handle"),
+    current_user: CurrentUser = Depends(get_current_user)
+):
+    user_id = str(getattr(current_user, "id", None) or (current_user.get("id") if isinstance(current_user, dict) else None))
+    return await InfluencerOnboardingService.check_username_availability(username, user_id=user_id)
+
+
 @router.put("/influencer/profile/me")
 @router.post("/influencer/profile/me")
 @router.put("/influencer/profile")
@@ -620,13 +633,22 @@ async def update_my_profile(profile_data: dict, current_user: CurrentUser = Depe
         clean_input["fullName"] = trimmed_name
         clean_input["full_name"] = trimmed_name
 
-    # 2. Username validation (3-30 chars, alphanumeric + dots/underscores)
-    if "username" in clean_input and clean_input["username"]:
-        u_name = str(clean_input["username"]).lstrip("@").strip()
+    # 2. Username validation (required, 3-30 chars, alphanumeric + dots/underscores, uniqueness)
+    if "username" in clean_input:
+        raw_u = clean_input.get("username")
+        if raw_u is None or str(raw_u).strip() == "":
+            raise HTTPException(status_code=400, detail="Username is required.")
+        u_name = str(raw_u).lstrip("@").strip()
+        if not u_name:
+            raise HTTPException(status_code=400, detail="Username cannot be just '@'. Please enter a valid handle.")
         if len(u_name) < 3 or len(u_name) > 30:
-            raise HTTPException(status_code=400, detail="Username must be between 3 and 30 characters.")
+            raise HTTPException(status_code=400, detail="Username must be between 3 and 30 characters long.")
         if not re.match(r"^[a-zA-Z0-9._]+$", u_name):
             raise HTTPException(status_code=400, detail="Username can only contain alphanumeric characters, dots, and underscores.")
+        # Duplicate check across influencer_profiles and users
+        is_taken = await InfluencerOnboardingRepository.check_username_exists(username=u_name, exclude_user_id=user_id)
+        if is_taken:
+            raise HTTPException(status_code=400, detail=f"The username '@{u_name}' is already taken by another creator.")
         clean_input["username"] = u_name
 
     # 3. Bio validation (max 1000 characters)
