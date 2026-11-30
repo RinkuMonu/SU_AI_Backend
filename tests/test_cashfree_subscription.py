@@ -43,6 +43,13 @@ async def setup_test_user():
     else:
         user_id = str(user["_id"])
 
+    # Clean up any leftover test data for this user
+    await db["credit_transactions"].delete_many({"user_id": user_id})
+    await db["subscription_history"].delete_many({"user_id": user_id})
+    await db["subscriptions"].delete_many({"user_id": user_id})
+    await db["payment_subscriptions"].delete_many({"user_id": user_id})
+    await db["payment_transactions"].delete_many({"user_id": user_id})
+
     token = create_access_token(user_id)
     yield {"user_id": user_id, "token": token, "db": db}
 
@@ -150,6 +157,11 @@ async def test_cashfree_status_changed_webhook_activates_plan_once(setup_test_us
     user_id = user_info["user_id"]
     subscription_id = f"SUB_WEBHOOK_{user_id[-8:]}"
 
+    await db["credit_transactions"].delete_many({"user_id": user_id})
+    await db["subscriptions"].delete_many({"user_id": user_id})
+    await db["payment_subscriptions"].delete_many({"user_id": user_id})
+    await db["payment_transactions"].delete_many({"user_id": user_id})
+
     await db["payment_subscriptions"].insert_one({
         "user_id": user_id,
         "subscription_id": subscription_id,
@@ -222,6 +234,8 @@ async def test_cashfree_payment_link_creation_webhook_and_callback(setup_test_us
     monkeypatch.setattr(settings, "CASHFREE_SECRET_KEY", "test_secret_key_123456")
     monkeypatch.setattr(settings, "CASHFREE_ENV", "PROD")
 
+    import uuid
+    fake_cf_link_id = f"1996567_{uuid.uuid4().hex[:6]}"
     fake_link_url = "https://payments.cashfree.com/links/Bbbbomluqj1g_AAAAAAAWqB0"
 
     orig_post = httpx.AsyncClient.post
@@ -234,7 +248,7 @@ async def test_cashfree_payment_link_creation_webhook_and_callback(setup_test_us
         resp.status_code = 200
         resp.headers = {"content-type": "application/json"}
         resp.json.return_value = {
-            "cf_link_id": "1996567",
+            "cf_link_id": fake_cf_link_id,
             "link_id": json["link_id"],
             "link_status": "ACTIVE",
             "link_url": fake_link_url,
@@ -263,13 +277,13 @@ async def test_cashfree_payment_link_creation_webhook_and_callback(setup_test_us
     sub_doc = await db["payment_subscriptions"].find_one({"subscription_id": sub_id})
     assert sub_doc is not None
     assert sub_doc["gateway_flow"] == "payment_link"
-    assert sub_doc["cf_link_id"] == "1996567"
+    assert sub_doc["cf_link_id"] == fake_cf_link_id
 
     # Simulate PAYMENT_LINK_EVENT webhook with valid HMAC signature
     webhook_payload = {
         "type": "PAYMENT_LINK_EVENT",
         "data": {
-            "cf_link_id": 1996567,
+            "cf_link_id": fake_cf_link_id,
             "link_id": sub_id,
             "link_status": "PAID",
             "link_amount": "942.82",
