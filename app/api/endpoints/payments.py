@@ -323,22 +323,24 @@ async def cashfree_payin(
     return result
 
 @router.post("/cashfree/webhook", response_model=WebhookResponse)
+@router.post("/cashfree/callback", response_model=WebhookResponse)
 async def cashfree_webhook(
     request: Request,
     db: Database = Depends(get_database),
     x_webhook_signature: Optional[str] = Header(None, alias="x-webhook-signature"),
     x_webhook_timestamp: Optional[str] = Header(None, alias="x-webhook-timestamp")
 ):
+    import json
     try:
         raw_body = await request.body()
-        payload = await request.json()
+        payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
     except Exception:
         raw_body = b""
         payload = {}
 
     headers = dict(request.headers)
 
-    # Note: Signature verification can be enforced in production
+    # Signature verification when Cashfree webhook signature headers are present
     if x_webhook_signature and x_webhook_timestamp:
         valid = CashfreeService.verify_webhook_signature(raw_body, x_webhook_timestamp, x_webhook_signature)
         if not valid:
@@ -346,6 +348,42 @@ async def cashfree_webhook(
 
     result = await CashfreeService.process_webhook(db, payload, raw_body=raw_body, headers=headers)
     return result
+
+
+@router.get("/cashfree/callback", response_model=CashfreeSubscriptionStatusResponse)
+async def cashfree_callback_get(
+    order_id: Optional[str] = Query(None),
+    sub_id: Optional[str] = Query(None),
+    subscription_id: Optional[str] = Query(None),
+    link_id: Optional[str] = Query(None),
+    db: Database = Depends(get_database),
+):
+    """
+    Browser / return_url callback handler for Cashfree Payment Links and Orders.
+    Syncs live payment status from Cashfree and activates subscription if paid.
+    """
+    target_id = (subscription_id or sub_id or link_id or order_id or "").strip()
+    if not target_id:
+        raise HTTPException(status_code=400, detail="order_id, sub_id, subscription_id, or link_id is required")
+
+    record = await db["payment_subscriptions"].find_one({
+        "$or": [{"subscription_id": target_id}, {"order_id": target_id}, {"cf_link_id": target_id}]
+    })
+    if not record:
+        tx_fallback = await db["payment_transactions"].find_one({
+            "$or": [{"order_id": target_id}, {"subscription_id": target_id}, {"cf_link_id": target_id}]
+        })
+        if not tx_fallback:
+            raise HTTPException(status_code=404, detail="Subscription or Order not found")
+        user_id = str(tx_fallback["user_id"])
+    else:
+        user_id = str(record["user_id"])
+
+    return await CashfreeService.get_subscription_status(
+        db=db,
+        subscription_id=target_id,
+        current_user_id=user_id,
+    )
 
 @router.get("/subscription/status/{subscription_id}", response_model=CashfreeSubscriptionStatusResponse)
 async def get_subscription_status(
