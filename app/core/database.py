@@ -173,6 +173,11 @@ async def init_db_indexes():
     await _safe_create_index("content_submissions", [("collaboration_id", 1), ("submitted_at", -1)], background=True)
     await _safe_create_index("content_submissions", [("deliverable_id", 1), ("version", -1)], background=True)
     await _safe_create_index("content_submissions", [("influencer_id", 1), ("submitted_at", -1)], background=True)
+    await _safe_create_index("hiring_requests", [("initiator_user_id", 1), ("direction", 1), ("created_at", -1)], background=True)
+    await _safe_create_index("hiring_requests", [("recipient_user_id", 1), ("direction", 1), ("created_at", -1)], background=True)
+    await _safe_create_index("support_conversations", [("user_id", 1), ("updated_at", -1)], background=True)
+    await _safe_create_index("support_conversations", [("user_role", 1), ("status", 1), ("updated_at", -1)], background=True)
+    await _safe_create_index("support_messages", [("conversation_id", 1), ("created_at", 1)], background=True)
 
 def close_mongo_connection():
     if db_manager.client:

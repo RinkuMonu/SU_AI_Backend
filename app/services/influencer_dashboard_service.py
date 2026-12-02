@@ -673,10 +673,16 @@ class InfluencerDashboardService:
             if hr_id in linked_hiring_req_ids:
                 continue
             status_val = str(hr.get("status") or "").strip().lower()
-            awaiting_side = str(hr.get("awaiting_response_from") or "influencer").strip().lower()
-            if status_val in AWAITING_INFLUENCER_RESPONSE_STATUSES or (
-                status_val == "pending" and str(hr.get("initiated_by") or "business").lower() != "influencer"
-            ) or (status_val == "negotiation" and awaiting_side == "influencer"):
+            doc_dir = str(
+                hr.get("direction")
+                or ("INFLUENCER_TO_BUSINESS" if str(hr.get("initiated_by") or "").lower() == "influencer" else "BUSINESS_TO_INFLUENCER")
+            ).upper()
+            default_awaiting = "business" if doc_dir == "INFLUENCER_TO_BUSINESS" else "influencer"
+            awaiting_side = str(hr.get("awaiting_response_from") or default_awaiting).strip().lower()
+            is_incoming_pending = status_val == "pending" and doc_dir == "BUSINESS_TO_INFLUENCER"
+            is_other_awaiting = status_val in (AWAITING_INFLUENCER_RESPONSE_STATUSES - {"pending"})
+            is_incoming_neg = status_val == "negotiation" and awaiting_side == "influencer"
+            if is_incoming_pending or is_other_awaiting or is_incoming_neg:
                 dedupe = f"hr:{hr_id}"
                 request_keys.add(dedupe)
 
@@ -791,12 +797,20 @@ class InfluencerDashboardService:
         creator_niches: List[str],
     ) -> Optional[Dict[str, Any]]:
         biz_id = str(biz.get("_id"))
-        raw_name = (
-            (kit.get("business_name") if kit else None)
-            or biz.get("business_name")
-            or biz.get("name")
-            or ""
-        ).strip()
+        name_candidates = [
+            (kit.get("business_name") if kit else None),
+            biz.get("business_name"),
+            biz.get("name"),
+        ]
+        raw_name = ""
+        for cand in name_candidates:
+            s = str(cand or "").strip()
+            if s and s.lower() not in PLACEHOLDER_BUSINESS_NAMES:
+                raw_name = s
+                break
+        if not raw_name:
+            return None
+
         category_raw = (
             (kit.get("business_category") if kit else None)
             or biz.get("category")
@@ -834,11 +848,7 @@ class InfluencerDashboardService:
             or None
         )
 
-        # Skip incomplete dummy/stub entries with no real public presence
-        if not raw_name:
-            return None
-        if raw_name.lower() in PLACEHOLDER_BUSINESS_NAMES and not (description or category_raw or logo_url):
-            return None
+        # Skip empty dummy/stub entries with no real public presence
         if not (category_raw or description or logo_url or tagline or location):
             return None
 
@@ -855,6 +865,31 @@ class InfluencerDashboardService:
             social_links["linkedin"] = li_val.strip()
 
         is_verified = bool(biz.get("is_verified") or biz.get("verified"))
+        ver_status = str(biz.get("verification_status") or ("VERIFIED" if is_verified else "UNVERIFIED")).upper()
+        if ver_status not in {"VERIFIED", "UNVERIFIED", "PENDING_REVIEW", "REJECTED"}:
+            ver_status = "VERIFIED" if is_verified else "UNVERIFIED"
+
+        # Completion percentage from kit or public fields
+        kit_pct = kit.get("completion_percentage") if kit else None
+        if isinstance(kit_pct, (int, float)) and kit_pct > 0:
+            completion_pct = int(round(min(100, max(0, float(kit_pct)))))
+        else:
+            checks = [
+                bool(raw_name),
+                bool(category_raw),
+                bool(description),
+                bool(location),
+                bool(logo_url),
+                bool(website_url or social_links),
+            ]
+            completion_pct = int(round((sum(1 for c in checks if c) / len(checks)) * 100))
+        comp_status = "COMPLETE" if (
+            completion_pct >= 80
+            or biz.get("brand_kit_completed") is True
+            or biz.get("onboarding_completed") is True
+            or (kit and kit.get("brand_kit_completed") is True)
+        ) else "PARTIAL"
+
         canonical_category = normalize_business_category(category_raw)
         match_score = 50
         if creator_niches:
@@ -882,8 +917,10 @@ class InfluencerDashboardService:
             "website_url": website_url,
             "social_links": social_links,
             "is_saved": biz_id in saved_ids,
-            "is_verified": is_verified,
-            "verification_status": "VERIFIED" if is_verified else "UNVERIFIED",
+            "is_verified": ver_status == "VERIFIED",
+            "verification_status": ver_status,
+            "completion_percentage": completion_pct,
+            "profile_completion_status": comp_status,
             "match_score": match_score,
             "created_at": to_iso(biz.get("created_at")) if biz.get("created_at") else None,
         }
@@ -978,25 +1015,28 @@ class InfluencerDashboardService:
             }
 
         biz_id_strs = [str(b["_id"]) for b in biz_docs]
+        owner_str_list = list({
+            str(b.get("owner_id") or b.get("ownerId") or b.get("user_id") or b.get("userId") or "")
+            for b in biz_docs
+            if (b.get("owner_id") or b.get("ownerId") or b.get("user_id") or b.get("userId"))
+        })
         kits = await database["brand_kits"].find(
-            {"business_id": {"$in": biz_id_strs}}
-        ).sort("updated_at", -1).to_list(length=1000)
+            {"$or": [{"business_id": {"$in": biz_id_strs}}, {"owner_id": {"$in": owner_str_list}}]}
+        ).sort("updated_at", -1).to_list(length=1500)
 
         kit_by_biz: Dict[str, Dict[str, Any]] = {}
+        kit_by_owner: Dict[str, Dict[str, Any]] = {}
         for k in kits:
             bid = str(k.get("business_id") or "")
-            if not bid:
-                continue
-            if bid not in kit_by_biz:
-                kit_by_biz[bid] = k
-            elif k.get("logo_url") and not kit_by_biz[bid].get("logo_url"):
-                kit_by_biz[bid] = k
+            oid_k = str(k.get("owner_id") or k.get("user_id") or "")
+            if bid:
+                if bid not in kit_by_biz or (k.get("logo_url") and not kit_by_biz[bid].get("logo_url")):
+                    kit_by_biz[bid] = k
+            if oid_k:
+                if oid_k not in kit_by_owner or (k.get("brand_kit_completed") and not kit_by_owner[oid_k].get("brand_kit_completed")):
+                    kit_by_owner[oid_k] = k
 
-        owner_oids: List[ObjectId] = []
-        for b in biz_docs:
-            raw_owner = b.get("owner_id") or b.get("ownerId") or b.get("user_id") or b.get("userId")
-            if raw_owner and ObjectId.is_valid(str(raw_owner)):
-                owner_oids.append(ObjectId(str(raw_owner)))
+        owner_oids: List[ObjectId] = [ObjectId(o) for o in owner_str_list if ObjectId.is_valid(o)]
         owner_map: Dict[str, Dict[str, Any]] = {}
         if owner_oids:
             owners = await database["users"].find({"_id": {"$in": owner_oids}}).to_list(length=len(owner_oids))
@@ -1007,11 +1047,16 @@ class InfluencerDashboardService:
         loc_q = (location or "").strip().lower()
         niches = creator_niches or []
 
-        filtered: List[Dict[str, Any]] = []
+        filtered_by_owner: Dict[str, Dict[str, Any]] = {}
+        filtered_no_owner: List[Dict[str, Any]] = []
+        seen_biz_ids: Set[str] = set()
         for biz in biz_docs:
             bid_str = str(biz["_id"])
-            kit = kit_by_biz.get(bid_str)
+            if bid_str in seen_biz_ids:
+                continue
+            seen_biz_ids.add(bid_str)
             raw_owner = str(biz.get("owner_id") or biz.get("ownerId") or biz.get("user_id") or biz.get("userId") or "")
+            kit = kit_by_biz.get(bid_str) or (kit_by_owner.get(raw_owner) if raw_owner else None)
             owner_user = owner_map.get(raw_owner)
             if not cls._is_business_eligible(biz, kit, owner_user):
                 continue
@@ -1044,7 +1089,16 @@ class InfluencerDashboardService:
                 if search_q not in haystack:
                     continue
 
-            filtered.append(card)
+            if raw_owner:
+                prev = filtered_by_owner.get(raw_owner)
+                if not prev or (card["completion_percentage"], card["match_score"]) > (
+                    prev["completion_percentage"], prev["match_score"]
+                ):
+                    filtered_by_owner[raw_owner] = card
+            else:
+                filtered_no_owner.append(card)
+
+        filtered: List[Dict[str, Any]] = list(filtered_by_owner.values()) + filtered_no_owner
 
         filtered.sort(key=lambda x: (x["match_score"], 1 if x["is_verified"] else 0), reverse=True)
         total = len(filtered)

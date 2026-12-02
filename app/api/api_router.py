@@ -23,6 +23,7 @@ from app.api.endpoints import (
     settings as settings_endpoint,
     marketplace,
     collaboration_workspace,
+    support,
 )
 
 api_router = APIRouter()
@@ -48,6 +49,7 @@ api_router.include_router(chats.router, prefix="/chats", tags=["Chats & Messagin
 api_router.include_router(collaboration_workspace.router)
 api_router.include_router(marketplace.router, prefix="/marketplace", tags=["Marketplace Connection"])
 api_router.include_router(marketplace.notifications_router, prefix="/notifications", tags=["User Notifications"])
+api_router.include_router(support.router, prefix="/support", tags=["Support Center"])
 api_router.include_router(leads.router, prefix="/leads", tags=["Leads"])
 api_router.include_router(leads.router, prefix="/contact", tags=["Contact"], include_in_schema=False)
 api_router.include_router(settings_endpoint.router, prefix="/settings", tags=["Settings"])

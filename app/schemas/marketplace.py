@@ -16,7 +16,9 @@ CANONICAL_COLLABORATION_STATUSES = {
 
 
 class CollaborationRequestCreate(BaseModel):
-    influencer_id: str = Field(..., min_length=1, max_length=100)
+    influencer_id: Optional[str] = Field(None, min_length=1, max_length=100)
+    business_id: Optional[str] = Field(None, min_length=1, max_length=100)
+    direction: Optional[str] = Field(None, max_length=40)
     campaign_id: Optional[str] = Field(None, max_length=100)
     campaign_title: Optional[str] = Field(
         None,
@@ -27,29 +29,67 @@ class CollaborationRequestCreate(BaseModel):
         None,
         max_length=3000,
         validation_alias=AliasChoices(
-            "campaign_description", "campaign_objectives", "description", "product_or_service"
+            "campaign_description", "campaign_objectives", "description", "product_or_service", "proposal"
         ),
     )
+    collaboration_type: str = Field(default="Paid", max_length=80)
     product_or_service: Optional[str] = Field(None, max_length=500)
     deliverables: List[str] = Field(default_factory=list)
     proposed_budget: float = Field(
         default=0.0,
         ge=0,
         le=100_000_000,
-        validation_alias=AliasChoices("proposed_budget", "proposed_compensation", "budget"),
+        validation_alias=AliasChoices("proposed_budget", "proposed_compensation", "budget", "rate"),
     )
     currency: str = Field(default="INR", max_length=10)
     expected_timeline: Optional[str] = Field(None, max_length=200)
-    start_date: Optional[str] = Field(None, max_length=60)
-    end_date: Optional[str] = Field(None, max_length=60)
+    start_date: Optional[str] = Field(
+        None,
+        max_length=60,
+        validation_alias=AliasChoices("start_date", "proposed_start_date"),
+    )
+    end_date: Optional[str] = Field(
+        None,
+        max_length=60,
+        validation_alias=AliasChoices("end_date", "proposed_end_date"),
+    )
     additional_requirements: Optional[str] = Field(
         None,
         max_length=2000,
         validation_alias=AliasChoices(
-            "additional_requirements", "special_instructions", "revision_requirements", "requirements"
+            "additional_requirements", "additional_notes", "special_instructions", "revision_requirements", "requirements", "introduction"
         ),
     )
     social_platform: Optional[str] = Field(None, max_length=50)
+    platforms: List[str] = Field(default_factory=list)
+
+
+class InfluencerToBusinessRequestCreate(BaseModel):
+    business_id: str = Field(..., min_length=1, max_length=100)
+    campaign_id: Optional[str] = Field(None, max_length=100)
+    campaign_title: Optional[str] = Field(
+        None,
+        max_length=200,
+        validation_alias=AliasChoices("campaign_title", "campaign_name", "title"),
+    )
+    campaign_description: Optional[str] = Field(
+        None,
+        max_length=3000,
+        validation_alias=AliasChoices("campaign_description", "proposal", "introduction", "description"),
+    )
+    collaboration_type: str = Field(default="Paid Collaboration", max_length=80)
+    deliverables: List[str] = Field(default_factory=list)
+    proposed_budget: float = Field(
+        default=0.0,
+        ge=0,
+        le=100_000_000,
+        validation_alias=AliasChoices("proposed_budget", "rate", "budget"),
+    )
+    currency: str = Field(default="INR", max_length=10)
+    expected_timeline: Optional[str] = Field(None, max_length=200)
+    proposed_start_date: Optional[str] = Field(None, max_length=60)
+    proposed_end_date: Optional[str] = Field(None, max_length=60)
+    additional_notes: Optional[str] = Field(None, max_length=2000)
     platforms: List[str] = Field(default_factory=list)
 
 
