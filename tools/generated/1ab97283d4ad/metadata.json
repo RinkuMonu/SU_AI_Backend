@@ -1,0 +1,336 @@
+{
+  "presentation_id": "1ab97283d4ad",
+  "filename": "dhandagrow_ai_revolutionizing_api_testing.pptx",
+  "created_at": "2026-12-01T10:06:09.896877+00:00",
+  "llm_provider": "gemini",
+  "llm_model": "gemini-2.5-flash",
+  "llm_notice": null,
+  "request": {
+    "topic": "Swagger Form Live Test",
+    "presentation_type": "Pitch Deck",
+    "target_audience": "Startup Founders",
+    "description": "",
+    "category": "Business",
+    "number_of_slides": 4,
+    "language": "English",
+    "tone": "Professional",
+    "content_density": "Balanced",
+    "key_focus_points": "Market opportunity, Problem, AI Solution, Metrics, Roadmap",
+    "include_cta": true,
+    "cta_text": "Book a demo at dhandagrow.com",
+    "design_theme": "Emerald Growth",
+    "font_style": "Modern Sans",
+    "aspect_ratio": "16:9 Widescreen",
+    "layout_style": "Modern Gradient",
+    "include_charts": true,
+    "include_tables": true,
+    "include_speaker_notes": true,
+    "include_brand_logo": true,
+    "brand_name": "DhandaGrow AI",
+    "llm_provider": "auto",
+    "fallback_on_llm_error": true
+  },
+  "context": {
+    "deck_title": "DhandaGrow AI: Revolutionizing API Testing",
+    "deck_subtitle": "A Live Test Platform for Swagger Forms",
+    "summary": "This pitch deck introduces DhandaGrow AI, an AI-powered solution for live Swagger form validation. It highlights the market opportunity, quantifies the problem of manual API testing, showcases DhandaGrow AI's superior solution through comparison, and concludes with a clear call to action for startup founders.",
+    "slides": [
+      {
+        "slide_number": 1,
+        "layout": "title",
+        "title": "DhandaGrow AI: Revolutionizing API Testing",
+        "subtitle": "Empowering Developers with Live Swagger Form Validation",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Welcome to DhandaGrow AI. We're here to introduce our innovative solution for live testing and validation of Swagger forms, a critical tool for modern API development."
+      },
+      {
+        "slide_number": 2,
+        "layout": "chart",
+        "title": "The Untapped Potential of Efficient API Testing",
+        "subtitle": "Quantifying the Impact of Manual Processes",
+        "bullets": [
+          "Developers spend significant time on manual validation.",
+          "This leads to delayed releases and increased costs.",
+          "DhandaGrow AI drastically reduces validation time.",
+          "Frees up valuable engineering resources for innovation."
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": {
+          "title": "Average Time Spent on API Endpoint Validation",
+          "chart_type": "column",
+          "categories": [
+            "Manual (Current)",
+            "DhandaGrow AI (Future)"
+          ],
+          "series": [
+            {
+              "name": "Hours per Week",
+              "values": [
+                15.0,
+                3.0
+              ]
+            }
+          ]
+        },
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Our data shows that developers are bogged down by manual API validation, consuming valuable hours. DhandaGrow AI offers a clear path to reclaiming this time and accelerating development cycles."
+      },
+      {
+        "slide_number": 3,
+        "layout": "table",
+        "title": "DhandaGrow AI: A Smarter Approach",
+        "subtitle": "Elevating Your API Testing Capabilities",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": {
+          "headers": [
+            "Feature",
+            "Manual Testing",
+            "Basic Automation",
+            "DhandaGrow AI"
+          ],
+          "rows": [
+            [
+              "Real-time Validation",
+              "No",
+              "Limited",
+              "Yes"
+            ],
+            [
+              "Data Type Enforcement",
+              "Manual Checks",
+              "Basic Rules",
+              "AI-Powered Inference"
+            ],
+            [
+              "Error Detection",
+              "Post-submission",
+              "Runtime",
+              "Pre-submission & Suggestion"
+            ],
+            [
+              "Setup Complexity",
+              "Low",
+              "Moderate",
+              "Low (Seamless Integration)"
+            ]
+          ]
+        },
+        "timeline": [],
+        "speaker_notes": "This table clearly illustrates how DhandaGrow AI surpasses traditional and basic automated methods, offering a more intelligent and proactive approach to API testing. We provide capabilities unmatched by current alternatives."
+      },
+      {
+        "slide_number": 4,
+        "layout": "cta",
+        "title": "Unlock Your API Development Potential",
+        "subtitle": "Partner with DhandaGrow AI Today",
+        "bullets": [
+          "Experience real-time Swagger form validation.",
+          "Integrate seamlessly into your existing workflows.",
+          "Empower your team with intelligent testing tools.",
+          "Book a demo at dhandagrow.com"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "DhandaGrow AI is ready to transform your API development. We invite you to see our solution in action and discover how it can benefit your team directly."
+      }
+    ]
+  },
+  "validation": {
+    "is_valid": true,
+    "score": 100,
+    "checks_passed": [
+      "JSON structure and slides array present",
+      "Verified exact slide count (4 slides)",
+      "Validated slide layouts, chart series alignment, and table columns",
+      "Enforced title slide, CTA closing slide, and density constraints",
+      "Verified speaker notes presence across slides"
+    ],
+    "warnings": [],
+    "repairs_applied": [],
+    "errors": []
+  },
+  "previews": [
+    {
+      "slide_number": 1,
+      "layout": "title",
+      "title": "DhandaGrow AI: Revolutionizing API Testing",
+      "subtitle": "Empowering Developers with Live Swagger Form Validation",
+      "image_url": "/api/v1/ppt/1ab97283d4ad/slides/1.png",
+      "speaker_notes": "Welcome to DhandaGrow AI. We're here to introduce our innovative solution for live testing and validation of Swagger forms, a critical tool for modern API development.",
+      "content": {
+        "slide_number": 1,
+        "layout": "title",
+        "title": "DhandaGrow AI: Revolutionizing API Testing",
+        "subtitle": "Empowering Developers with Live Swagger Form Validation",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Welcome to DhandaGrow AI. We're here to introduce our innovative solution for live testing and validation of Swagger forms, a critical tool for modern API development."
+      }
+    },
+    {
+      "slide_number": 2,
+      "layout": "chart",
+      "title": "The Untapped Potential of Efficient API Testing",
+      "subtitle": "Quantifying the Impact of Manual Processes",
+      "image_url": "/api/v1/ppt/1ab97283d4ad/slides/2.png",
+      "speaker_notes": "Our data shows that developers are bogged down by manual API validation, consuming valuable hours. DhandaGrow AI offers a clear path to reclaiming this time and accelerating development cycles.",
+      "content": {
+        "slide_number": 2,
+        "layout": "chart",
+        "title": "The Untapped Potential of Efficient API Testing",
+        "subtitle": "Quantifying the Impact of Manual Processes",
+        "bullets": [
+          "Developers spend significant time on manual validation.",
+          "This leads to delayed releases and increased costs.",
+          "DhandaGrow AI drastically reduces validation time.",
+          "Frees up valuable engineering resources for innovation."
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": {
+          "title": "Average Time Spent on API Endpoint Validation",
+          "chart_type": "column",
+          "categories": [
+            "Manual (Current)",
+            "DhandaGrow AI (Future)"
+          ],
+          "series": [
+            {
+              "name": "Hours per Week",
+              "values": [
+                15.0,
+                3.0
+              ]
+            }
+          ]
+        },
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Our data shows that developers are bogged down by manual API validation, consuming valuable hours. DhandaGrow AI offers a clear path to reclaiming this time and accelerating development cycles."
+      }
+    },
+    {
+      "slide_number": 3,
+      "layout": "table",
+      "title": "DhandaGrow AI: A Smarter Approach",
+      "subtitle": "Elevating Your API Testing Capabilities",
+      "image_url": "/api/v1/ppt/1ab97283d4ad/slides/3.png",
+      "speaker_notes": "This table clearly illustrates how DhandaGrow AI surpasses traditional and basic automated methods, offering a more intelligent and proactive approach to API testing. We provide capabilities unmatched by current alternatives.",
+      "content": {
+        "slide_number": 3,
+        "layout": "table",
+        "title": "DhandaGrow AI: A Smarter Approach",
+        "subtitle": "Elevating Your API Testing Capabilities",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": {
+          "headers": [
+            "Feature",
+            "Manual Testing",
+            "Basic Automation",
+            "DhandaGrow AI"
+          ],
+          "rows": [
+            [
+              "Real-time Validation",
+              "No",
+              "Limited",
+              "Yes"
+            ],
+            [
+              "Data Type Enforcement",
+              "Manual Checks",
+              "Basic Rules",
+              "AI-Powered Inference"
+            ],
+            [
+              "Error Detection",
+              "Post-submission",
+              "Runtime",
+              "Pre-submission & Suggestion"
+            ],
+            [
+              "Setup Complexity",
+              "Low",
+              "Moderate",
+              "Low (Seamless Integration)"
+            ]
+          ]
+        },
+        "timeline": [],
+        "speaker_notes": "This table clearly illustrates how DhandaGrow AI surpasses traditional and basic automated methods, offering a more intelligent and proactive approach to API testing. We provide capabilities unmatched by current alternatives."
+      }
+    },
+    {
+      "slide_number": 4,
+      "layout": "cta",
+      "title": "Unlock Your API Development Potential",
+      "subtitle": "Partner with DhandaGrow AI Today",
+      "image_url": "/api/v1/ppt/1ab97283d4ad/slides/4.png",
+      "speaker_notes": "DhandaGrow AI is ready to transform your API development. We invite you to see our solution in action and discover how it can benefit your team directly.",
+      "content": {
+        "slide_number": 4,
+        "layout": "cta",
+        "title": "Unlock Your API Development Potential",
+        "subtitle": "Partner with DhandaGrow AI Today",
+        "bullets": [
+          "Experience real-time Swagger form validation.",
+          "Integrate seamlessly into your existing workflows.",
+          "Empower your team with intelligent testing tools.",
+          "Book a demo at dhandagrow.com"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "DhandaGrow AI is ready to transform your API development. We invite you to see our solution in action and discover how it can benefit your team directly."
+      }
+    }
+  ],
+  "download_url": "/api/v1/ppt/1ab97283d4ad/download",
+  "preview_url": "/api/v1/ppt/1ab97283d4ad/preview"
+}

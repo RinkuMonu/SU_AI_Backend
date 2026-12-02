@@ -1,0 +1,280 @@
+{
+  "presentation_id": "ef0c4220553c",
+  "filename": "openai_only_flow_test.pptx",
+  "created_at": "2026-12-01T11:48:25.593131+00:00",
+  "llm_provider": "fallback-template",
+  "llm_model": "deterministic-v1",
+  "llm_notice": "Live LLM unavailable (openai: Error code: 429 - You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/.). Generated using structured topic-aware fallback so you can test validation, preview, and .pptx download.",
+  "request": {
+    "topic": "OpenAI Only Flow Test",
+    "presentation_type": "Pitch Deck",
+    "target_audience": "Professionals",
+    "description": "",
+    "category": "Business",
+    "number_of_slides": 4,
+    "language": "English",
+    "tone": "Professional",
+    "content_density": "Balanced",
+    "key_focus_points": "",
+    "include_cta": true,
+    "cta_text": "Book a demo at dhandagrow.com",
+    "design_theme": "Deep Midnight",
+    "font_style": "Modern Sans",
+    "aspect_ratio": "16:9 Widescreen",
+    "layout_style": "Modern Gradient",
+    "include_charts": true,
+    "include_tables": true,
+    "include_speaker_notes": true,
+    "include_brand_logo": true,
+    "brand_name": "DhandaGrow AI",
+    "llm_provider": "auto",
+    "fallback_on_llm_error": true
+  },
+  "context": {
+    "deck_title": "OpenAI Only Flow Test",
+    "deck_subtitle": "Pitch Deck for Professionals",
+    "summary": "4-slide professional presentation on OpenAI Only Flow Test.",
+    "slides": [
+      {
+        "slide_number": 1,
+        "layout": "title",
+        "title": "OpenAI Only Flow Test",
+        "subtitle": "Pitch Deck for Professionals (Business)",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Welcome Professionals to this professional overview of OpenAI Only Flow Test."
+      },
+      {
+        "slide_number": 2,
+        "layout": "stats",
+        "title": "OpenAI Only Flow Test: Key Opportunity Metrics",
+        "subtitle": "Benchmarks aligned for Professionals",
+        "bullets": [
+          "Focus area: Market Opportunity drives measurable business outcomes.",
+          "Built for Professionals with professional clarity."
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [
+          {
+            "label": "Target Impact",
+            "value": "3.2x",
+            "detail": "Projected efficiency uplift"
+          },
+          {
+            "label": "Adoption Focus",
+            "value": "85%",
+            "detail": "Key Business priority"
+          },
+          {
+            "label": "Time Saved",
+            "value": "60%",
+            "detail": "Faster execution cycle"
+          }
+        ],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Highlight the headline metrics for OpenAI Only Flow Test."
+      },
+      {
+        "slide_number": 3,
+        "layout": "two_column",
+        "title": "Market Opportunity vs. Execution Strategy",
+        "subtitle": "Bridging current gaps in Business",
+        "bullets": [],
+        "left_heading": "Current Challenges",
+        "left_points": [
+          "Fragmented workflows slowing down OpenAI Only Flow Test",
+          "Limited visibility for Professionals",
+          "Manual processes increasing turnaround cost"
+        ],
+        "right_heading": "DhandaGrow AI Approach",
+        "right_points": [
+          "Structured focus on Market Opportunity",
+          "Validated data-backed decision workflows",
+          "Consistent professional execution across teams"
+        ],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Contrast existing bottlenecks against the proposed framework."
+      },
+      {
+        "slide_number": 4,
+        "layout": "cta",
+        "title": "Next Steps with DhandaGrow AI",
+        "subtitle": "Book a demo at dhandagrow.com",
+        "bullets": [
+          "Book a demo at dhandagrow.com",
+          "Align Professionals stakeholders on Phase 1"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Conclude with next steps and invite questions."
+      }
+    ]
+  },
+  "validation": {
+    "is_valid": true,
+    "score": 100,
+    "checks_passed": [
+      "JSON structure and slides array present",
+      "Verified exact slide count (4 slides)",
+      "Validated slide layouts, chart series alignment, and table columns",
+      "Enforced title slide, CTA closing slide, and density constraints",
+      "Verified speaker notes presence across slides"
+    ],
+    "warnings": [
+      "Live LLM unavailable (openai: Error code: 429 - You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/.). Generated using structured topic-aware fallback so you can test validation, preview, and .pptx download."
+    ],
+    "repairs_applied": [],
+    "errors": []
+  },
+  "previews": [
+    {
+      "slide_number": 1,
+      "layout": "title",
+      "title": "OpenAI Only Flow Test",
+      "subtitle": "Pitch Deck for Professionals (Business)",
+      "image_url": "/api/v1/ppt/ef0c4220553c/slides/1.png",
+      "speaker_notes": "Welcome Professionals to this professional overview of OpenAI Only Flow Test.",
+      "content": {
+        "slide_number": 1,
+        "layout": "title",
+        "title": "OpenAI Only Flow Test",
+        "subtitle": "Pitch Deck for Professionals (Business)",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Welcome Professionals to this professional overview of OpenAI Only Flow Test."
+      }
+    },
+    {
+      "slide_number": 2,
+      "layout": "stats",
+      "title": "OpenAI Only Flow Test: Key Opportunity Metrics",
+      "subtitle": "Benchmarks aligned for Professionals",
+      "image_url": "/api/v1/ppt/ef0c4220553c/slides/2.png",
+      "speaker_notes": "Highlight the headline metrics for OpenAI Only Flow Test.",
+      "content": {
+        "slide_number": 2,
+        "layout": "stats",
+        "title": "OpenAI Only Flow Test: Key Opportunity Metrics",
+        "subtitle": "Benchmarks aligned for Professionals",
+        "bullets": [
+          "Focus area: Market Opportunity drives measurable business outcomes.",
+          "Built for Professionals with professional clarity."
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [
+          {
+            "label": "Target Impact",
+            "value": "3.2x",
+            "detail": "Projected efficiency uplift"
+          },
+          {
+            "label": "Adoption Focus",
+            "value": "85%",
+            "detail": "Key Business priority"
+          },
+          {
+            "label": "Time Saved",
+            "value": "60%",
+            "detail": "Faster execution cycle"
+          }
+        ],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Highlight the headline metrics for OpenAI Only Flow Test."
+      }
+    },
+    {
+      "slide_number": 3,
+      "layout": "two_column",
+      "title": "Market Opportunity vs. Execution Strategy",
+      "subtitle": "Bridging current gaps in Business",
+      "image_url": "/api/v1/ppt/ef0c4220553c/slides/3.png",
+      "speaker_notes": "Contrast existing bottlenecks against the proposed framework.",
+      "content": {
+        "slide_number": 3,
+        "layout": "two_column",
+        "title": "Market Opportunity vs. Execution Strategy",
+        "subtitle": "Bridging current gaps in Business",
+        "bullets": [],
+        "left_heading": "Current Challenges",
+        "left_points": [
+          "Fragmented workflows slowing down OpenAI Only Flow Test",
+          "Limited visibility for Professionals",
+          "Manual processes increasing turnaround cost"
+        ],
+        "right_heading": "DhandaGrow AI Approach",
+        "right_points": [
+          "Structured focus on Market Opportunity",
+          "Validated data-backed decision workflows",
+          "Consistent professional execution across teams"
+        ],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Contrast existing bottlenecks against the proposed framework."
+      }
+    },
+    {
+      "slide_number": 4,
+      "layout": "cta",
+      "title": "Next Steps with DhandaGrow AI",
+      "subtitle": "Book a demo at dhandagrow.com",
+      "image_url": "/api/v1/ppt/ef0c4220553c/slides/4.png",
+      "speaker_notes": "Conclude with next steps and invite questions.",
+      "content": {
+        "slide_number": 4,
+        "layout": "cta",
+        "title": "Next Steps with DhandaGrow AI",
+        "subtitle": "Book a demo at dhandagrow.com",
+        "bullets": [
+          "Book a demo at dhandagrow.com",
+          "Align Professionals stakeholders on Phase 1"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Conclude with next steps and invite questions."
+      }
+    }
+  ],
+  "download_url": "/api/v1/ppt/ef0c4220553c/download",
+  "preview_url": "/api/v1/ppt/ef0c4220553c/preview"
+}

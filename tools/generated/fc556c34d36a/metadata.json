@@ -1,0 +1,454 @@
+{
+  "presentation_id": "fc556c34d36a",
+  "filename": "dhandagrow_ai_revolutionizing_digital_marketing_.pptx",
+  "created_at": "2026-12-01T09:26:23.016133+00:00",
+  "llm_provider": "gemini",
+  "llm_model": "gemini-2.5-flash",
+  "llm_notice": null,
+  "request": {
+    "topic": "AI in Digital Marketing",
+    "presentation_type": "Pitch Deck",
+    "target_audience": "Startup Founders",
+    "description": "",
+    "category": "Business",
+    "number_of_slides": 6,
+    "language": "English",
+    "tone": "Professional",
+    "content_density": "Balanced",
+    "key_focus_points": "",
+    "include_cta": true,
+    "cta_text": "Book a demo at dhandagrow.com",
+    "design_theme": "Deep Midnight",
+    "font_style": "Modern Sans",
+    "aspect_ratio": "16:9 Widescreen",
+    "layout_style": "Modern Gradient",
+    "include_charts": true,
+    "include_tables": true,
+    "include_speaker_notes": true,
+    "include_brand_logo": true,
+    "brand_name": "DhandaGrow AI",
+    "llm_provider": "auto",
+    "fallback_on_llm_error": false
+  },
+  "context": {
+    "deck_title": "DhandaGrow AI: Revolutionizing Digital Marketing for Startups",
+    "deck_subtitle": "Unlock Growth, Optimize Spend, and Scale Your Business",
+    "summary": "This pitch deck introduces DhandaGrow AI, an intelligent platform designed to solve common digital marketing challenges faced by startups. It highlights the problem, presents DhandaGrow AI as the solution, showcases its value proposition through metrics, compares its features, and concludes with a clear call to action for startup founders.",
+    "slides": [
+      {
+        "slide_number": 1,
+        "layout": "title",
+        "title": "DhandaGrow AI: Revolutionizing Digital Marketing for Startups",
+        "subtitle": "Unlock Growth, Optimize Spend, and Scale Your Business",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Welcome everyone to this presentation on how DhandaGrow AI empowers startups. We'll explore how our platform transforms digital marketing efforts, driving efficiency and growth."
+      },
+      {
+        "slide_number": 2,
+        "layout": "bullets",
+        "title": "The Digital Marketing Dilemma for Startups",
+        "subtitle": "Navigating Complexity and Maximizing ROI",
+        "bullets": [
+          "High customer acquisition costs hinder early-stage growth significantly.",
+          "Manual campaign management is time-consuming and often inefficient.",
+          "Lack of data-driven insights leads to suboptimal spending decisions.",
+          "Competing with larger budgets requires smarter, targeted strategies."
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Startups often face significant hurdles in digital marketing, from budget constraints to the sheer complexity of managing campaigns effectively. These challenges can severely impact early growth and market penetration."
+      },
+      {
+        "slide_number": 3,
+        "layout": "two_column",
+        "title": "DhandaGrow AI: Your Intelligent Marketing Partner",
+        "subtitle": "Automating Growth, Delivering Precision",
+        "bullets": [],
+        "left_heading": "Traditional Approach",
+        "left_points": [
+          "Manual ad campaign setup and optimization.",
+          "Limited real-time performance adjustments.",
+          "Basic audience segmentation and targeting.",
+          "Reactive strategy based on historical data."
+        ],
+        "right_heading": "DhandaGrow AI Approach",
+        "right_points": [
+          "AI-driven campaign creation and continuous optimization.",
+          "Predictive analytics for proactive adjustments.",
+          "Hyper-personalized audience targeting and messaging.",
+          "Real-time insights for agile, data-backed decisions."
+        ],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "DhandaGrow AI fundamentally shifts the paradigm from manual, reactive marketing to an intelligent, proactive system. We leverage AI to automate and optimize every facet of your digital campaigns for superior results."
+      },
+      {
+        "slide_number": 4,
+        "layout": "chart",
+        "title": "Demonstrable Impact: DhandaGrow AI in Action",
+        "subtitle": "Key Performance Improvements for Early Adopters",
+        "bullets": [
+          "Achieve significant reductions in customer acquisition costs.",
+          "Boost conversion rates through optimized targeting and messaging.",
+          "Free up valuable team time by automating repetitive tasks.",
+          "Expand market penetration with intelligent audience identification."
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": {
+          "title": "Average Performance Uplift with DhandaGrow AI",
+          "chart_type": "column",
+          "categories": [
+            "Ad Spend Efficiency",
+            "Conversion Rate",
+            "Time Saved",
+            "Audience Reach"
+          ],
+          "series": [
+            {
+              "name": "Improvement (%)",
+              "values": [
+                35.0,
+                28.0,
+                40.0,
+                50.0
+              ]
+            }
+          ]
+        },
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Our early adopters have seen substantial improvements across critical marketing metrics. These results highlight DhandaGrow AI's ability to drive tangible business outcomes and accelerate growth for startups."
+      },
+      {
+        "slide_number": 5,
+        "layout": "table",
+        "title": "DhandaGrow AI: Feature Comparison & Advantage",
+        "subtitle": "Beyond Traditional Marketing Tools",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": {
+          "headers": [
+            "Feature",
+            "Traditional Tools",
+            "DhandaGrow AI"
+          ],
+          "rows": [
+            [
+              "Campaign Optimization",
+              "Manual, limited",
+              "AI-driven, continuous"
+            ],
+            [
+              "Audience Targeting",
+              "Basic demographics",
+              "Hyper-personalized, predictive"
+            ],
+            [
+              "Content Generation",
+              "Manual, template-based",
+              "AI-assisted, dynamic"
+            ],
+            [
+              "Reporting & Insights",
+              "Lagging, static",
+              "Real-time, actionable"
+            ],
+            [
+              "Scalability",
+              "Resource-intensive",
+              "Automated, efficient"
+            ]
+          ]
+        },
+        "timeline": [],
+        "speaker_notes": "This table highlights how DhandaGrow AI surpasses traditional marketing tools by integrating advanced AI capabilities across all critical functions. We provide a truly intelligent and scalable solution for modern startups."
+      },
+      {
+        "slide_number": 6,
+        "layout": "cta",
+        "title": "Ready to Transform Your Digital Marketing?",
+        "subtitle": "Partner with DhandaGrow AI Today",
+        "bullets": [
+          "Experience intelligent automation and data-driven insights.",
+          "Scale your marketing efforts efficiently and effectively.",
+          "Gain a competitive edge in a crowded market.",
+          "Book a demo at dhandagrow.com"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "We invite you to explore how DhandaGrow AI can become an indispensable asset for your startup's growth. Let's schedule a personalized demonstration to show you the full power of our platform."
+      }
+    ]
+  },
+  "validation": {
+    "is_valid": true,
+    "score": 100,
+    "checks_passed": [
+      "JSON structure and slides array present",
+      "Verified exact slide count (6 slides)",
+      "Validated slide layouts, chart series alignment, and table columns",
+      "Enforced title slide, CTA closing slide, and density constraints",
+      "Verified speaker notes presence across slides"
+    ],
+    "warnings": [],
+    "repairs_applied": [],
+    "errors": []
+  },
+  "previews": [
+    {
+      "slide_number": 1,
+      "layout": "title",
+      "title": "DhandaGrow AI: Revolutionizing Digital Marketing for Startups",
+      "subtitle": "Unlock Growth, Optimize Spend, and Scale Your Business",
+      "image_url": "/api/v1/ppt/fc556c34d36a/slides/1.png",
+      "speaker_notes": "Welcome everyone to this presentation on how DhandaGrow AI empowers startups. We'll explore how our platform transforms digital marketing efforts, driving efficiency and growth.",
+      "content": {
+        "slide_number": 1,
+        "layout": "title",
+        "title": "DhandaGrow AI: Revolutionizing Digital Marketing for Startups",
+        "subtitle": "Unlock Growth, Optimize Spend, and Scale Your Business",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Welcome everyone to this presentation on how DhandaGrow AI empowers startups. We'll explore how our platform transforms digital marketing efforts, driving efficiency and growth."
+      }
+    },
+    {
+      "slide_number": 2,
+      "layout": "bullets",
+      "title": "The Digital Marketing Dilemma for Startups",
+      "subtitle": "Navigating Complexity and Maximizing ROI",
+      "image_url": "/api/v1/ppt/fc556c34d36a/slides/2.png",
+      "speaker_notes": "Startups often face significant hurdles in digital marketing, from budget constraints to the sheer complexity of managing campaigns effectively. These challenges can severely impact early growth and market penetration.",
+      "content": {
+        "slide_number": 2,
+        "layout": "bullets",
+        "title": "The Digital Marketing Dilemma for Startups",
+        "subtitle": "Navigating Complexity and Maximizing ROI",
+        "bullets": [
+          "High customer acquisition costs hinder early-stage growth significantly.",
+          "Manual campaign management is time-consuming and often inefficient.",
+          "Lack of data-driven insights leads to suboptimal spending decisions.",
+          "Competing with larger budgets requires smarter, targeted strategies."
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Startups often face significant hurdles in digital marketing, from budget constraints to the sheer complexity of managing campaigns effectively. These challenges can severely impact early growth and market penetration."
+      }
+    },
+    {
+      "slide_number": 3,
+      "layout": "two_column",
+      "title": "DhandaGrow AI: Your Intelligent Marketing Partner",
+      "subtitle": "Automating Growth, Delivering Precision",
+      "image_url": "/api/v1/ppt/fc556c34d36a/slides/3.png",
+      "speaker_notes": "DhandaGrow AI fundamentally shifts the paradigm from manual, reactive marketing to an intelligent, proactive system. We leverage AI to automate and optimize every facet of your digital campaigns for superior results.",
+      "content": {
+        "slide_number": 3,
+        "layout": "two_column",
+        "title": "DhandaGrow AI: Your Intelligent Marketing Partner",
+        "subtitle": "Automating Growth, Delivering Precision",
+        "bullets": [],
+        "left_heading": "Traditional Approach",
+        "left_points": [
+          "Manual ad campaign setup and optimization.",
+          "Limited real-time performance adjustments.",
+          "Basic audience segmentation and targeting.",
+          "Reactive strategy based on historical data."
+        ],
+        "right_heading": "DhandaGrow AI Approach",
+        "right_points": [
+          "AI-driven campaign creation and continuous optimization.",
+          "Predictive analytics for proactive adjustments.",
+          "Hyper-personalized audience targeting and messaging.",
+          "Real-time insights for agile, data-backed decisions."
+        ],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "DhandaGrow AI fundamentally shifts the paradigm from manual, reactive marketing to an intelligent, proactive system. We leverage AI to automate and optimize every facet of your digital campaigns for superior results."
+      }
+    },
+    {
+      "slide_number": 4,
+      "layout": "chart",
+      "title": "Demonstrable Impact: DhandaGrow AI in Action",
+      "subtitle": "Key Performance Improvements for Early Adopters",
+      "image_url": "/api/v1/ppt/fc556c34d36a/slides/4.png",
+      "speaker_notes": "Our early adopters have seen substantial improvements across critical marketing metrics. These results highlight DhandaGrow AI's ability to drive tangible business outcomes and accelerate growth for startups.",
+      "content": {
+        "slide_number": 4,
+        "layout": "chart",
+        "title": "Demonstrable Impact: DhandaGrow AI in Action",
+        "subtitle": "Key Performance Improvements for Early Adopters",
+        "bullets": [
+          "Achieve significant reductions in customer acquisition costs.",
+          "Boost conversion rates through optimized targeting and messaging.",
+          "Free up valuable team time by automating repetitive tasks.",
+          "Expand market penetration with intelligent audience identification."
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": {
+          "title": "Average Performance Uplift with DhandaGrow AI",
+          "chart_type": "column",
+          "categories": [
+            "Ad Spend Efficiency",
+            "Conversion Rate",
+            "Time Saved",
+            "Audience Reach"
+          ],
+          "series": [
+            {
+              "name": "Improvement (%)",
+              "values": [
+                35.0,
+                28.0,
+                40.0,
+                50.0
+              ]
+            }
+          ]
+        },
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Our early adopters have seen substantial improvements across critical marketing metrics. These results highlight DhandaGrow AI's ability to drive tangible business outcomes and accelerate growth for startups."
+      }
+    },
+    {
+      "slide_number": 5,
+      "layout": "table",
+      "title": "DhandaGrow AI: Feature Comparison & Advantage",
+      "subtitle": "Beyond Traditional Marketing Tools",
+      "image_url": "/api/v1/ppt/fc556c34d36a/slides/5.png",
+      "speaker_notes": "This table highlights how DhandaGrow AI surpasses traditional marketing tools by integrating advanced AI capabilities across all critical functions. We provide a truly intelligent and scalable solution for modern startups.",
+      "content": {
+        "slide_number": 5,
+        "layout": "table",
+        "title": "DhandaGrow AI: Feature Comparison & Advantage",
+        "subtitle": "Beyond Traditional Marketing Tools",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": {
+          "headers": [
+            "Feature",
+            "Traditional Tools",
+            "DhandaGrow AI"
+          ],
+          "rows": [
+            [
+              "Campaign Optimization",
+              "Manual, limited",
+              "AI-driven, continuous"
+            ],
+            [
+              "Audience Targeting",
+              "Basic demographics",
+              "Hyper-personalized, predictive"
+            ],
+            [
+              "Content Generation",
+              "Manual, template-based",
+              "AI-assisted, dynamic"
+            ],
+            [
+              "Reporting & Insights",
+              "Lagging, static",
+              "Real-time, actionable"
+            ],
+            [
+              "Scalability",
+              "Resource-intensive",
+              "Automated, efficient"
+            ]
+          ]
+        },
+        "timeline": [],
+        "speaker_notes": "This table highlights how DhandaGrow AI surpasses traditional marketing tools by integrating advanced AI capabilities across all critical functions. We provide a truly intelligent and scalable solution for modern startups."
+      }
+    },
+    {
+      "slide_number": 6,
+      "layout": "cta",
+      "title": "Ready to Transform Your Digital Marketing?",
+      "subtitle": "Partner with DhandaGrow AI Today",
+      "image_url": "/api/v1/ppt/fc556c34d36a/slides/6.png",
+      "speaker_notes": "We invite you to explore how DhandaGrow AI can become an indispensable asset for your startup's growth. Let's schedule a personalized demonstration to show you the full power of our platform.",
+      "content": {
+        "slide_number": 6,
+        "layout": "cta",
+        "title": "Ready to Transform Your Digital Marketing?",
+        "subtitle": "Partner with DhandaGrow AI Today",
+        "bullets": [
+          "Experience intelligent automation and data-driven insights.",
+          "Scale your marketing efforts efficiently and effectively.",
+          "Gain a competitive edge in a crowded market.",
+          "Book a demo at dhandagrow.com"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "We invite you to explore how DhandaGrow AI can become an indispensable asset for your startup's growth. Let's schedule a personalized demonstration to show you the full power of our platform."
+      }
+    }
+  ],
+  "download_url": "/api/v1/ppt/fc556c34d36a/download",
+  "preview_url": "/api/v1/ppt/fc556c34d36a/preview"
+}

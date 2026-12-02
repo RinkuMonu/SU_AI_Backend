@@ -1,0 +1,694 @@
+{
+  "presentation_id": "a52561da29ed",
+  "filename": "ai_with_python.pptx",
+  "created_at": "2026-12-02T04:34:23.107317+00:00",
+  "llm_provider": "fallback-template",
+  "llm_model": "deterministic-v1",
+  "llm_notice": "Live LLM unavailable (openai: Error code: 429 - You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/.). Generated using structured topic-aware fallback so you can test validation, preview, and .pptx download.",
+  "request": {
+    "topic": "ai with python",
+    "presentation_type": "Marketing Strategy",
+    "target_audience": "Internal Team",
+    "description": "it must be related to sale our course",
+    "category": "Business",
+    "number_of_slides": 10,
+    "language": "English",
+    "tone": "Professional",
+    "content_density": "Balanced",
+    "key_focus_points": "Market size, Problem statement, Solution, Business traction",
+    "include_cta": true,
+    "cta_text": "Book a demo at dhandagrow.com",
+    "design_theme": "Royal Amethyst",
+    "font_style": "Modern Sans",
+    "aspect_ratio": "16:9 Widescreen",
+    "layout_style": "Modern Gradient",
+    "include_charts": true,
+    "include_tables": true,
+    "include_speaker_notes": true,
+    "include_brand_logo": true,
+    "brand_name": "sevenunique",
+    "llm_provider": "auto",
+    "fallback_on_llm_error": true
+  },
+  "context": {
+    "deck_title": "ai with python",
+    "deck_subtitle": "Marketing Strategy for Internal Team",
+    "summary": "it must be related to sale our course",
+    "slides": [
+      {
+        "slide_number": 1,
+        "layout": "title",
+        "title": "ai with python",
+        "subtitle": "Marketing Strategy for Internal Team (Business)",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Welcome Internal Team to this professional overview of ai with python."
+      },
+      {
+        "slide_number": 2,
+        "layout": "stats",
+        "title": "ai with python: Key Opportunity Metrics",
+        "subtitle": "Benchmarks aligned for Internal Team",
+        "bullets": [
+          "Focus area: Market size drives measurable business outcomes.",
+          "it must be related to sale our course"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [
+          {
+            "label": "Target Impact",
+            "value": "3.2x",
+            "detail": "Projected efficiency uplift"
+          },
+          {
+            "label": "Adoption Focus",
+            "value": "85%",
+            "detail": "Key Business priority"
+          },
+          {
+            "label": "Time Saved",
+            "value": "60%",
+            "detail": "Faster execution cycle"
+          }
+        ],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Highlight the headline metrics for ai with python."
+      },
+      {
+        "slide_number": 3,
+        "layout": "two_column",
+        "title": "Market size vs. Execution Strategy",
+        "subtitle": "Bridging current gaps in Business",
+        "bullets": [],
+        "left_heading": "Current Challenges",
+        "left_points": [
+          "Fragmented workflows slowing down ai with python",
+          "Limited visibility for Internal Team",
+          "Manual processes increasing turnaround cost"
+        ],
+        "right_heading": "sevenunique Approach",
+        "right_points": [
+          "Structured focus on Market size",
+          "Validated data-backed decision workflows",
+          "Consistent professional execution across teams"
+        ],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Contrast existing bottlenecks against the proposed framework."
+      },
+      {
+        "slide_number": 4,
+        "layout": "chart",
+        "title": "ai with python Performance Trajectory",
+        "subtitle": "Quarterly impact projection across core initiatives",
+        "bullets": [
+          "Accelerates Problem statement adoption across Q1-Q4.",
+          "Compounding gains driven by standardized workflows."
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": {
+          "title": "Projected Growth Index",
+          "chart_type": "column",
+          "categories": [
+            "Q1",
+            "Q2",
+            "Q3",
+            "Q4"
+          ],
+          "series": [
+            {
+              "name": "With Strategy",
+              "values": [
+                100.0,
+                145.0,
+                210.0,
+                295.0
+              ]
+            },
+            {
+              "name": "Baseline",
+              "values": [
+                90.0,
+                102.0,
+                115.0,
+                128.0
+              ]
+            }
+          ]
+        },
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Walk through quarterly trajectory and expected inflection in Q3-Q4."
+      },
+      {
+        "slide_number": 5,
+        "layout": "table",
+        "title": "Business Execution Matrix",
+        "subtitle": "Prioritized pillars for Internal Team",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": {
+          "headers": [
+            "Focus Area",
+            "Owner",
+            "Impact",
+            "Priority"
+          ],
+          "rows": [
+            [
+              "Market size",
+              "sevenunique",
+              "High ROI",
+              "P1"
+            ],
+            [
+              "Problem statement",
+              "Growth Team",
+              "Scale",
+              "P1"
+            ],
+            [
+              "Solution",
+              "Operations",
+              "Efficiency",
+              "P2"
+            ]
+          ]
+        },
+        "timeline": [],
+        "speaker_notes": "Review priority tiers and ownership across workstreams."
+      },
+      {
+        "slide_number": 6,
+        "layout": "timeline",
+        "title": "ai with python: Phased Rollout Roadmap",
+        "subtitle": "90-day implementation plan from kickoff to scale",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [
+          {
+            "phase": "Phase 1",
+            "title": "Discovery & Setup",
+            "description": "Align goals for Market size"
+          },
+          {
+            "phase": "Phase 2",
+            "title": "Pilot Execution",
+            "description": "Deploy workflows for Internal Team"
+          },
+          {
+            "phase": "Phase 3",
+            "title": "Optimization & Scale",
+            "description": "Measure KPIs and expand adoption"
+          }
+        ],
+        "speaker_notes": "Outline clear phase gates and accountability milestones."
+      },
+      {
+        "slide_number": 7,
+        "layout": "bullets",
+        "title": "Deep Dive: Problem statement",
+        "subtitle": "Practical execution for ai with python",
+        "bullets": [
+          "Prioritize problem statement with clear success metrics",
+          "Tailor deliverables for Internal Team",
+          "Leverage sevenunique insights to sustain momentum"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Discuss actionable recommendations around Problem statement."
+      },
+      {
+        "slide_number": 8,
+        "layout": "bullets",
+        "title": "Deep Dive: Solution",
+        "subtitle": "Practical execution for ai with python",
+        "bullets": [
+          "Prioritize solution with clear success metrics",
+          "Tailor deliverables for Internal Team",
+          "Leverage sevenunique insights to sustain momentum"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Discuss actionable recommendations around Solution."
+      },
+      {
+        "slide_number": 9,
+        "layout": "bullets",
+        "title": "Deep Dive: Business traction",
+        "subtitle": "Practical execution for ai with python",
+        "bullets": [
+          "Prioritize business traction with clear success metrics",
+          "Tailor deliverables for Internal Team",
+          "Leverage sevenunique insights to sustain momentum"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Discuss actionable recommendations around Business traction."
+      },
+      {
+        "slide_number": 10,
+        "layout": "cta",
+        "title": "Next Steps with sevenunique",
+        "subtitle": "Book a demo at dhandagrow.com",
+        "bullets": [
+          "Book a demo at dhandagrow.com",
+          "Align Internal Team stakeholders on Phase 1"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Conclude with next steps and invite questions."
+      }
+    ]
+  },
+  "validation": {
+    "is_valid": true,
+    "score": 100,
+    "checks_passed": [
+      "JSON structure and slides array present",
+      "Verified exact slide count (10 slides)",
+      "Validated slide layouts, chart series alignment, and table columns",
+      "Enforced title slide, CTA closing slide, and density constraints",
+      "Verified speaker notes presence across slides"
+    ],
+    "warnings": [
+      "Live LLM unavailable (openai: Error code: 429 - You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/.). Generated using structured topic-aware fallback so you can test validation, preview, and .pptx download."
+    ],
+    "repairs_applied": [],
+    "errors": []
+  },
+  "previews": [
+    {
+      "slide_number": 1,
+      "layout": "title",
+      "title": "ai with python",
+      "subtitle": "Marketing Strategy for Internal Team (Business)",
+      "image_url": "/api/v1/ppt/a52561da29ed/slides/1.png",
+      "speaker_notes": "Welcome Internal Team to this professional overview of ai with python.",
+      "content": {
+        "slide_number": 1,
+        "layout": "title",
+        "title": "ai with python",
+        "subtitle": "Marketing Strategy for Internal Team (Business)",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Welcome Internal Team to this professional overview of ai with python."
+      }
+    },
+    {
+      "slide_number": 2,
+      "layout": "stats",
+      "title": "ai with python: Key Opportunity Metrics",
+      "subtitle": "Benchmarks aligned for Internal Team",
+      "image_url": "/api/v1/ppt/a52561da29ed/slides/2.png",
+      "speaker_notes": "Highlight the headline metrics for ai with python.",
+      "content": {
+        "slide_number": 2,
+        "layout": "stats",
+        "title": "ai with python: Key Opportunity Metrics",
+        "subtitle": "Benchmarks aligned for Internal Team",
+        "bullets": [
+          "Focus area: Market size drives measurable business outcomes.",
+          "it must be related to sale our course"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [
+          {
+            "label": "Target Impact",
+            "value": "3.2x",
+            "detail": "Projected efficiency uplift"
+          },
+          {
+            "label": "Adoption Focus",
+            "value": "85%",
+            "detail": "Key Business priority"
+          },
+          {
+            "label": "Time Saved",
+            "value": "60%",
+            "detail": "Faster execution cycle"
+          }
+        ],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Highlight the headline metrics for ai with python."
+      }
+    },
+    {
+      "slide_number": 3,
+      "layout": "two_column",
+      "title": "Market size vs. Execution Strategy",
+      "subtitle": "Bridging current gaps in Business",
+      "image_url": "/api/v1/ppt/a52561da29ed/slides/3.png",
+      "speaker_notes": "Contrast existing bottlenecks against the proposed framework.",
+      "content": {
+        "slide_number": 3,
+        "layout": "two_column",
+        "title": "Market size vs. Execution Strategy",
+        "subtitle": "Bridging current gaps in Business",
+        "bullets": [],
+        "left_heading": "Current Challenges",
+        "left_points": [
+          "Fragmented workflows slowing down ai with python",
+          "Limited visibility for Internal Team",
+          "Manual processes increasing turnaround cost"
+        ],
+        "right_heading": "sevenunique Approach",
+        "right_points": [
+          "Structured focus on Market size",
+          "Validated data-backed decision workflows",
+          "Consistent professional execution across teams"
+        ],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Contrast existing bottlenecks against the proposed framework."
+      }
+    },
+    {
+      "slide_number": 4,
+      "layout": "chart",
+      "title": "ai with python Performance Trajectory",
+      "subtitle": "Quarterly impact projection across core initiatives",
+      "image_url": "/api/v1/ppt/a52561da29ed/slides/4.png",
+      "speaker_notes": "Walk through quarterly trajectory and expected inflection in Q3-Q4.",
+      "content": {
+        "slide_number": 4,
+        "layout": "chart",
+        "title": "ai with python Performance Trajectory",
+        "subtitle": "Quarterly impact projection across core initiatives",
+        "bullets": [
+          "Accelerates Problem statement adoption across Q1-Q4.",
+          "Compounding gains driven by standardized workflows."
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": {
+          "title": "Projected Growth Index",
+          "chart_type": "column",
+          "categories": [
+            "Q1",
+            "Q2",
+            "Q3",
+            "Q4"
+          ],
+          "series": [
+            {
+              "name": "With Strategy",
+              "values": [
+                100.0,
+                145.0,
+                210.0,
+                295.0
+              ]
+            },
+            {
+              "name": "Baseline",
+              "values": [
+                90.0,
+                102.0,
+                115.0,
+                128.0
+              ]
+            }
+          ]
+        },
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Walk through quarterly trajectory and expected inflection in Q3-Q4."
+      }
+    },
+    {
+      "slide_number": 5,
+      "layout": "table",
+      "title": "Business Execution Matrix",
+      "subtitle": "Prioritized pillars for Internal Team",
+      "image_url": "/api/v1/ppt/a52561da29ed/slides/5.png",
+      "speaker_notes": "Review priority tiers and ownership across workstreams.",
+      "content": {
+        "slide_number": 5,
+        "layout": "table",
+        "title": "Business Execution Matrix",
+        "subtitle": "Prioritized pillars for Internal Team",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": {
+          "headers": [
+            "Focus Area",
+            "Owner",
+            "Impact",
+            "Priority"
+          ],
+          "rows": [
+            [
+              "Market size",
+              "sevenunique",
+              "High ROI",
+              "P1"
+            ],
+            [
+              "Problem statement",
+              "Growth Team",
+              "Scale",
+              "P1"
+            ],
+            [
+              "Solution",
+              "Operations",
+              "Efficiency",
+              "P2"
+            ]
+          ]
+        },
+        "timeline": [],
+        "speaker_notes": "Review priority tiers and ownership across workstreams."
+      }
+    },
+    {
+      "slide_number": 6,
+      "layout": "timeline",
+      "title": "ai with python: Phased Rollout Roadmap",
+      "subtitle": "90-day implementation plan from kickoff to scale",
+      "image_url": "/api/v1/ppt/a52561da29ed/slides/6.png",
+      "speaker_notes": "Outline clear phase gates and accountability milestones.",
+      "content": {
+        "slide_number": 6,
+        "layout": "timeline",
+        "title": "ai with python: Phased Rollout Roadmap",
+        "subtitle": "90-day implementation plan from kickoff to scale",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [
+          {
+            "phase": "Phase 1",
+            "title": "Discovery & Setup",
+            "description": "Align goals for Market size"
+          },
+          {
+            "phase": "Phase 2",
+            "title": "Pilot Execution",
+            "description": "Deploy workflows for Internal Team"
+          },
+          {
+            "phase": "Phase 3",
+            "title": "Optimization & Scale",
+            "description": "Measure KPIs and expand adoption"
+          }
+        ],
+        "speaker_notes": "Outline clear phase gates and accountability milestones."
+      }
+    },
+    {
+      "slide_number": 7,
+      "layout": "bullets",
+      "title": "Deep Dive: Problem statement",
+      "subtitle": "Practical execution for ai with python",
+      "image_url": "/api/v1/ppt/a52561da29ed/slides/7.png",
+      "speaker_notes": "Discuss actionable recommendations around Problem statement.",
+      "content": {
+        "slide_number": 7,
+        "layout": "bullets",
+        "title": "Deep Dive: Problem statement",
+        "subtitle": "Practical execution for ai with python",
+        "bullets": [
+          "Prioritize problem statement with clear success metrics",
+          "Tailor deliverables for Internal Team",
+          "Leverage sevenunique insights to sustain momentum"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Discuss actionable recommendations around Problem statement."
+      }
+    },
+    {
+      "slide_number": 8,
+      "layout": "bullets",
+      "title": "Deep Dive: Solution",
+      "subtitle": "Practical execution for ai with python",
+      "image_url": "/api/v1/ppt/a52561da29ed/slides/8.png",
+      "speaker_notes": "Discuss actionable recommendations around Solution.",
+      "content": {
+        "slide_number": 8,
+        "layout": "bullets",
+        "title": "Deep Dive: Solution",
+        "subtitle": "Practical execution for ai with python",
+        "bullets": [
+          "Prioritize solution with clear success metrics",
+          "Tailor deliverables for Internal Team",
+          "Leverage sevenunique insights to sustain momentum"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Discuss actionable recommendations around Solution."
+      }
+    },
+    {
+      "slide_number": 9,
+      "layout": "bullets",
+      "title": "Deep Dive: Business traction",
+      "subtitle": "Practical execution for ai with python",
+      "image_url": "/api/v1/ppt/a52561da29ed/slides/9.png",
+      "speaker_notes": "Discuss actionable recommendations around Business traction.",
+      "content": {
+        "slide_number": 9,
+        "layout": "bullets",
+        "title": "Deep Dive: Business traction",
+        "subtitle": "Practical execution for ai with python",
+        "bullets": [
+          "Prioritize business traction with clear success metrics",
+          "Tailor deliverables for Internal Team",
+          "Leverage sevenunique insights to sustain momentum"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Discuss actionable recommendations around Business traction."
+      }
+    },
+    {
+      "slide_number": 10,
+      "layout": "cta",
+      "title": "Next Steps with sevenunique",
+      "subtitle": "Book a demo at dhandagrow.com",
+      "image_url": "/api/v1/ppt/a52561da29ed/slides/10.png",
+      "speaker_notes": "Conclude with next steps and invite questions.",
+      "content": {
+        "slide_number": 10,
+        "layout": "cta",
+        "title": "Next Steps with sevenunique",
+        "subtitle": "Book a demo at dhandagrow.com",
+        "bullets": [
+          "Book a demo at dhandagrow.com",
+          "Align Internal Team stakeholders on Phase 1"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Conclude with next steps and invite questions."
+      }
+    }
+  ],
+  "download_url": "/api/v1/ppt/a52561da29ed/download",
+  "preview_url": "/api/v1/ppt/a52561da29ed/preview"
+}
