@@ -21,6 +21,7 @@ from fastapi import HTTPException, status
 
 from app.core.database import get_database
 from app.services.chat_service import ChatService
+from app.services.chat_ws_manager import chat_ws_manager
 from app.services.influencer_dashboard_service import (
     InfluencerDashboardService,
     STANDARD_BUSINESS_CATEGORIES,
@@ -238,9 +239,12 @@ class MarketplaceService:
     def _extract_verification_from_conns(
         conns: List[Dict[str, Any]],
         profile_doc: Dict[str, Any],
-    ) -> Tuple[str, bool, List[str], Dict[str, Any]]:
+        user_doc: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[str, bool, str, bool, List[str], Dict[str, Any]]:
+        """Separate OAuth social connection status from platform verification status."""
         connected_platforms: List[str] = []
-        pending_found = False
+        pending_social = False
+        explicit_oauth_verified = False
         sanitized_socials: Dict[str, Any] = {}
 
         raw_socials = profile_doc.get("social_accounts") if isinstance(profile_doc.get("social_accounts"), dict) else {}
@@ -258,27 +262,52 @@ class MarketplaceService:
                 continue
             status_low = str(conn.get("status") or "").strip().lower()
             conn_ver = str(conn.get("verification_status") or "").strip().upper()
-            if conn_ver == "VERIFIED" or status_low == "verified" or bool(conn.get("connected") and status_low != "pending"):
+            is_conn = bool(conn.get("connected")) or status_low in {"connected", "verified"}
+            is_oauth_ver = conn_ver == "VERIFIED" or status_low == "verified"
+
+            if is_conn or is_oauth_ver:
                 if plat not in connected_platforms:
                     connected_platforms.append(plat)
+                if is_oauth_ver:
+                    explicit_oauth_verified = True
                 existing = sanitized_socials.get(plat) if isinstance(sanitized_socials.get(plat), dict) else {}
                 sanitized_socials[plat] = {
                     **existing,
                     "connected": True,
-                    "verified": True,
-                    "verification_status": "VERIFIED",
+                    "verified": is_oauth_ver,
+                    "verification_status": "VERIFIED" if is_oauth_ver else "CONNECTED",
                     "username": conn.get("username") or conn.get("platform_username") or existing.get("username"),
                 }
                 if conn.get("followers_count") or conn.get("followers"):
                     sanitized_socials[plat]["followers"] = int(conn.get("followers_count") or conn.get("followers"))
-            elif conn_ver == "PENDING" or status_low == "pending":
-                pending_found = True
+            elif conn_ver in {"PENDING", "PENDING_REVIEW"} or status_low == "pending":
+                pending_social = True
 
-        if connected_platforms:
-            return "VERIFIED", True, connected_platforms, sanitized_socials
-        if pending_found:
-            return "PENDING", False, connected_platforms, sanitized_socials
-        return "UNVERIFIED", False, connected_platforms, sanitized_socials
+        social_connected = len(connected_platforms) > 0
+        social_connection_status = (
+            "CONNECTED" if social_connected else ("PENDING" if pending_social else "NOT_CONNECTED")
+        )
+
+        # Platform verification status (never confused with plain social connection)
+        raw_plat_ver = str(
+            profile_doc.get("platform_verification_status")
+            or profile_doc.get("verification_status")
+            or (user_doc.get("verification_status") if user_doc else "")
+            or ""
+        ).strip().upper()
+        if raw_plat_ver == "PENDING":
+            raw_plat_ver = "PENDING_REVIEW"
+
+        if raw_plat_ver in {"VERIFIED", "PENDING_REVIEW", "REJECTED"}:
+            ver_status = raw_plat_ver
+        elif explicit_oauth_verified:
+            ver_status = "VERIFIED"
+        elif pending_social:
+            ver_status = "PENDING_REVIEW"
+        else:
+            ver_status = "UNVERIFIED"
+
+        return ver_status, (ver_status == "VERIFIED"), social_connection_status, social_connected, connected_platforms, sanitized_socials
 
     @classmethod
     def _sanitize_influencer_card(
@@ -322,7 +351,9 @@ class MarketplaceService:
             or None
         )
 
-        ver_status, is_verified, connected_platforms, sanitized_socials = cls._extract_verification_from_conns(conns, profile_doc)
+        ver_status, is_verified, social_conn_status, social_connected, connected_platforms, sanitized_socials = (
+            cls._extract_verification_from_conns(conns, profile_doc, user_doc)
+        )
         comp = calculate_profile_completion_details(profile_doc, user_doc, conns)
 
         raw_portfolio = profile_doc.get("portfolio") if isinstance(profile_doc.get("portfolio"), list) else []
@@ -340,19 +371,23 @@ class MarketplaceService:
                     }
                 )
 
-        # Audience & engagement metrics ONLY when actual verified/recorded data exists
+        # Audience & engagement metrics ONLY when genuine connected/verified data exists
         conn_followers = sum(
             int(c.get("followers_count") or c.get("followers") or 0)
             for c in conns
             if str(c.get("status") or "").lower() in {"verified", "connected"} or c.get("connected") is True
         )
         stored_followers = int(profile_doc.get("follower_count") or profile_doc.get("followers") or 0)
-        real_followers: Optional[int] = (conn_followers if conn_followers > 0 else (stored_followers if (is_verified and stored_followers > 0) else None))
+        real_followers: Optional[int] = (
+            conn_followers
+            if conn_followers > 0
+            else (stored_followers if ((is_verified or social_connected) and stored_followers > 0) else None)
+        )
 
         stored_eng = profile_doc.get("engagement_rate")
         real_engagement: Optional[float] = (
             round(float(stored_eng), 2)
-            if (is_verified and stored_eng is not None and float(stored_eng) > 0)
+            if ((is_verified or social_connected) and stored_eng is not None and float(stored_eng) > 0)
             else None
         )
 
@@ -375,7 +410,8 @@ class MarketplaceService:
             "category": normalize_business_category(primary_niche) if primary_niche else "",
             "portfolio_preview": portfolio_preview,
             "portfolio_count": len(raw_portfolio),
-            "social_connection_status": "CONNECTED" if is_verified else ("PENDING" if ver_status == "PENDING" else "NOT_CONNECTED"),
+            "social_connected": social_connected,
+            "social_connection_status": social_conn_status,
             "verification_status": ver_status,
             "is_verified": is_verified,
             "connected_platforms": connected_platforms,
@@ -412,12 +448,12 @@ class MarketplaceService:
         min_engagement: Optional[float] = None,
         sort_by: Optional[str] = "completion",
         page: int = 1,
-        limit: int = 12,
+        limit: int = 24,
         db: Any = None,
     ) -> Dict[str, Any]:
         database = db if db is not None else get_database()
         page = max(1, int(page))
-        limit = max(1, min(50, int(limit)))
+        limit = max(1, min(100, int(limit)))
 
         biz_doc = await cls._find_business_for_owner(business_user_id, database)
         shortlisted_ids: Set[str] = set()
@@ -471,11 +507,15 @@ class MarketplaceService:
         plat_q = (platform or "").strip().lower()
 
         filtered: List[Dict[str, Any]] = []
+        seen_user_ids: Set[str] = set()
         for prof in profiles:
             uid = str(prof.get("user_id") or "")
+            if not uid or uid in seen_user_ids:
+                continue
             user_doc = user_map.get(uid)
             if not cls._is_influencer_eligible(prof, user_doc):
                 continue
+            seen_user_ids.add(uid)
 
             card = cls._sanitize_influencer_card(prof, user_doc, conns_by_user.get(uid, []), shortlisted_ids)
 
@@ -509,7 +549,8 @@ class MarketplaceService:
                     continue
 
             if ver_filter and ver_filter != "ALL":
-                if card["verification_status"] != ver_filter:
+                eff_ver_filter = "PENDING_REVIEW" if ver_filter == "PENDING" else ver_filter
+                if card["verification_status"] != eff_ver_filter:
                     continue
 
             if is_verified is not None:
@@ -537,10 +578,12 @@ class MarketplaceService:
             filtered.append(card)
 
         sort_key = (sort_by or "completion").strip().lower()
-        if sort_key == "followers":
+        if sort_key in {"followers", "followers_desc"}:
             filtered.sort(key=lambda x: (x.get("follower_count") or 0, x["completion_percentage"]), reverse=True)
-        elif sort_key == "engagement":
+        elif sort_key in {"engagement", "engagement_desc"}:
             filtered.sort(key=lambda x: (x.get("engagement_rate") or 0.0, x["completion_percentage"]), reverse=True)
+        elif sort_key == "name_asc":
+            filtered.sort(key=lambda x: (x.get("display_name") or "").lower())
         elif sort_key == "verified":
             filtered.sort(key=lambda x: (1 if x["is_verified"] else 0, x["completion_percentage"]), reverse=True)
         elif sort_key == "recent":
@@ -605,8 +648,10 @@ class MarketplaceService:
         if not biz:
             raise HTTPException(status_code=404, detail="Business not found")
 
-        kit = await database["brand_kits"].find_one({"business_id": str(oid)})
         raw_owner = str(biz.get("owner_id") or biz.get("ownerId") or biz.get("user_id") or biz.get("userId") or "")
+        kit = await database["brand_kits"].find_one({"business_id": str(oid)})
+        if not kit and raw_owner:
+            kit = await database["brand_kits"].find_one({"owner_id": raw_owner})
         owner_user = await database["users"].find_one({"_id": ObjectId(raw_owner)}) if ObjectId.is_valid(raw_owner) else None
         if not InfluencerDashboardService._is_business_eligible(biz, kit, owner_user):
             raise HTTPException(status_code=404, detail="Business profile is not currently available")
@@ -652,6 +697,71 @@ class MarketplaceService:
     def _extract_business_owner_id(biz: Dict[str, Any]) -> str:
         return str(biz.get("owner_id") or biz.get("ownerId") or biz.get("user_id") or biz.get("userId") or "")
 
+    @classmethod
+    async def _resolve_business_and_kit(
+        cls,
+        business_identifier: str,
+        database: Any,
+    ) -> tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        raw = str(business_identifier or "").strip()
+        if not raw:
+            return None, None, None
+        biz = None
+        if ObjectId.is_valid(raw):
+            biz = await database["businesses"].find_one({"_id": ObjectId(raw), "is_deleted": {"$ne": True}})
+        if not biz:
+            biz = await cls._find_business_for_owner(raw, database)
+        if not biz:
+            return None, None, None
+        biz_id = str(biz["_id"])
+        owner_id = cls._extract_business_owner_id(biz)
+        kit_or: List[Dict[str, Any]] = [{"business_id": biz_id}, {"business_id": biz["_id"]}]
+        if owner_id:
+            kit_or.append({"owner_id": owner_id})
+            if ObjectId.is_valid(owner_id):
+                kit_or.append({"owner_id": ObjectId(owner_id)})
+        kit = await database["brand_kits"].find_one({"$or": kit_or})
+        owner_user = (
+            await database["users"].find_one({"_id": ObjectId(owner_id)})
+            if owner_id and ObjectId.is_valid(owner_id)
+            else None
+        )
+        return biz, kit, owner_user
+
+    @classmethod
+    async def get_influencer_verification_status(
+        cls,
+        business_user_id: str,
+        influencer_id: str,
+        db: Any = None,
+    ) -> Dict[str, Any]:
+        database = db if db is not None else get_database()
+        card = await cls.get_public_influencer_detail(business_user_id, influencer_id, db=database)
+        return {
+            "influencer_id": card["id"],
+            "user_id": card["user_id"],
+            "full_name": card["full_name"],
+            "username": card["username"],
+            "verification_status": card["verification_status"],
+            "is_verified": card["is_verified"],
+            "social_connection_status": card.get("social_connection_status", "NOT_CONNECTED"),
+            "connected_platforms": card.get("connected_platforms", []),
+            "profile_completion_percentage": card.get("profile_completion_percentage", 0),
+        }
+
+    @staticmethod
+    async def _broadcast_ws_event(user_ids: List[str], event_type: str, payload: Dict[str, Any]) -> None:
+        seen = set()
+        for uid in user_ids:
+            u = str(uid or "").strip()
+            if not u or u in seen:
+                continue
+            seen.add(u)
+            try:
+                await chat_ws_manager.send_to_user(u, {"type": event_type, "data": payload})
+            except Exception as exc:
+                logger.debug("WS broadcast skipped for %s (%s): %s", u, event_type, exc)
+
     # ── Shared Collaboration Request System ──────────────────────────────────
 
     @classmethod
@@ -669,7 +779,10 @@ class MarketplaceService:
         if not biz:
             raise HTTPException(status_code=400, detail="Complete your business profile before sending collaboration requests.")
         biz_id = str(biz["_id"])
-        kit = await database["brand_kits"].find_one({"business_id": biz_id})
+        kit_or: List[Dict[str, Any]] = [{"business_id": biz_id}, {"business_id": biz["_id"]}]
+        if ObjectId.is_valid(str(business_user_id)):
+            kit_or.extend([{"owner_id": str(business_user_id)}, {"owner_id": ObjectId(str(business_user_id))}])
+        kit = await database["brand_kits"].find_one({"$or": kit_or})
         owner_user = await database["users"].find_one({"_id": ObjectId(business_user_id)}) if ObjectId.is_valid(business_user_id) else None
         if not InfluencerDashboardService._is_business_eligible(biz, kit, owner_user):
             raise HTTPException(status_code=400, detail="Business onboarding must be completed before initiating collaborations.")
@@ -749,6 +862,11 @@ class MarketplaceService:
         if not platforms:
             platforms = ["Instagram"]
 
+        start_dt = sanitize_text(payload_data.get("proposed_start_date") or payload_data.get("start_date"), 60) or None
+        end_dt = sanitize_text(payload_data.get("proposed_end_date") or payload_data.get("end_date"), 60) or None
+        notes_val = sanitize_text(payload_data.get("additional_notes") or payload_data.get("additional_requirements"), 2000) or None
+        collab_type = sanitize_text(payload_data.get("collaboration_type"), 100) or None
+
         hr_doc: Dict[str, Any] = {
             "business_id": biz_id,
             "hirer_id": str(business_user_id),
@@ -760,12 +878,18 @@ class MarketplaceService:
             "influencer_user_id": inf_user_id,
             "influencer_name": inf_name,
             "influencer_username": inf_username,
+            "direction": "BUSINESS_TO_INFLUENCER",
+            "initiator_user_id": str(business_user_id),
+            "initiator_role": "business",
+            "recipient_user_id": inf_user_id,
+            "recipient_role": "influencer",
             "campaign_id": campaign_id,
             "campaign_title": campaign_title,
             "campaign_name": campaign_title,
             "campaign_title_key": campaign_title_key,
             "campaign_description": campaign_description,
             "campaign_objectives": campaign_description,
+            "collaboration_type": collab_type,
             "product_or_service": sanitize_text(payload_data.get("product_or_service"), 400),
             "deliverables": deliverables,
             "social_platform": platforms[0],
@@ -775,10 +899,13 @@ class MarketplaceService:
             "agreed_budget": budget,
             "currency": sanitize_text(payload_data.get("currency") or "INR", 10) or "INR",
             "expected_timeline": sanitize_text(payload_data.get("expected_timeline"), 200) or None,
-            "start_date": sanitize_text(payload_data.get("start_date"), 60) or None,
-            "end_date": sanitize_text(payload_data.get("end_date"), 60) or None,
-            "additional_requirements": sanitize_text(payload_data.get("additional_requirements"), 2000) or None,
-            "special_instructions": sanitize_text(payload_data.get("additional_requirements"), 2000) or None,
+            "start_date": start_dt,
+            "end_date": end_dt,
+            "proposed_start_date": start_dt,
+            "proposed_end_date": end_dt,
+            "additional_requirements": notes_val,
+            "additional_notes": notes_val,
+            "special_instructions": notes_val,
             "status": "PENDING",
             "initiated_by": "business",
             "awaiting_response_from": "influencer",
@@ -796,6 +923,7 @@ class MarketplaceService:
                     "status": "PENDING",
                     "by_user_id": str(business_user_id),
                     "by_role": "business",
+                    "direction": "BUSINESS_TO_INFLUENCER",
                     "proposed_budget": budget,
                     "note": "Collaboration request sent to influencer.",
                     "timestamp": to_iso(now),
@@ -810,9 +938,10 @@ class MarketplaceService:
         hr_id = str(res.inserted_id)
         await database["hiring_requests"].update_one(
             {"_id": res.inserted_id},
-            {"$set": {"hiring_request_id": hr_id}},
+            {"$set": {"hiring_request_id": hr_id, "request_id": hr_id}},
         )
         hr_doc["hiring_request_id"] = hr_id
+        hr_doc["request_id"] = hr_id
 
         # Dual-sided idempotent notifications + activity
         await cls._emit_collaboration_notifications(
@@ -825,7 +954,214 @@ class MarketplaceService:
             db=database,
         )
 
-        return await cls.format_collaboration_request(hr_doc, viewer_user_id=str(business_user_id), viewer_role="business", db=database)
+        formatted = await cls.format_collaboration_request(hr_doc, viewer_user_id=str(business_user_id), viewer_role="business", db=database)
+        await cls._broadcast_ws_event([inf_user_id, str(business_user_id)], "collaboration_request_created", formatted)
+        return formatted
+
+    @classmethod
+    async def create_influencer_to_business_request(
+        cls,
+        influencer_user_id: str,
+        payload_data: Dict[str, Any],
+        db: Any = None,
+    ) -> Dict[str, Any]:
+        database = db if db is not None else get_database()
+        now = utc_now()
+
+        # 1. Verify influencer profile & eligibility
+        prof = await cls._find_influencer_profile(str(influencer_user_id), database)
+        if not prof:
+            raise HTTPException(status_code=400, detail="Complete your influencer profile before sending collaboration requests.")
+        inf_user_doc = (
+            await database["users"].find_one({"_id": ObjectId(str(influencer_user_id))})
+            if ObjectId.is_valid(str(influencer_user_id))
+            else None
+        )
+        if not cls._is_influencer_eligible(prof, inf_user_doc):
+            raise HTTPException(status_code=400, detail="Influencer onboarding must be completed before initiating collaborations.")
+        inf_user_id = str(prof.get("user_id") or influencer_user_id)
+        inf_profile_id = str(prof.get("_id"))
+
+        # 2. Verify target business exists & is eligible
+        raw_biz_id = str(payload_data.get("business_id") or "").strip()
+        if not raw_biz_id:
+            raise HTTPException(status_code=400, detail="business_id is required to send a collaboration request to a business.")
+        biz, kit, owner_user = await cls._resolve_business_and_kit(raw_biz_id, database)
+        if not biz:
+            raise HTTPException(status_code=404, detail="Target business profile not found.")
+        biz_id = str(biz["_id"])
+        biz_owner_id = cls._extract_business_owner_id(biz)
+        if not biz_owner_id:
+            raise HTTPException(status_code=400, detail="Target business does not have an active owner account.")
+        if biz_owner_id == inf_user_id:
+            raise HTTPException(status_code=400, detail="Cannot send a collaboration request to your own account.")
+        if not InfluencerDashboardService._is_business_eligible(biz, kit, owner_user):
+            raise HTTPException(status_code=400, detail="Target business profile is incomplete or unavailable for collaborations.")
+
+        # 3. Validate campaign & deliverables
+        campaign_title = sanitize_text(
+            payload_data.get("campaign_title") or payload_data.get("campaign_name") or payload_data.get("title") or "",
+            200,
+        )
+        if len(campaign_title) < 3:
+            raise HTTPException(status_code=400, detail="Campaign title must be at least 3 characters long.")
+
+        campaign_description = sanitize_text(
+            payload_data.get("campaign_description")
+            or payload_data.get("campaign_objectives")
+            or payload_data.get("description")
+            or "",
+            3000,
+        )
+        deliverables = sanitize_string_list(payload_data.get("deliverables"), max_items=20, max_item_len=160)
+        if not deliverables:
+            deliverables = ["1 Sponsored Post"]
+
+        budget = round(safe_float(payload_data.get("proposed_budget") or payload_data.get("proposed_compensation") or 0.0), 2)
+        if budget < 0:
+            raise HTTPException(status_code=400, detail="Proposed budget cannot be negative.")
+
+        campaign_id = sanitize_text(payload_data.get("campaign_id"), 100) or None
+        campaign_title_key = campaign_title.lower().strip()
+
+        # 4. Prevent duplicate active request for same campaign & business
+        existing_docs = await database["hiring_requests"].find(
+            {
+                "business_id": biz_id,
+                "influencer_user_id": inf_user_id,
+            }
+        ).to_list(length=50)
+        for ex in existing_docs:
+            ex_status = normalize_collab_status(ex.get("status"))
+            if ex_status not in ACTIVE_REQUEST_STATUSES:
+                continue
+            same_camp_id = bool(campaign_id and str(ex.get("campaign_id") or "") == campaign_id)
+            ex_title_key = str(ex.get("campaign_title_key") or ex.get("campaign_title") or ex.get("campaign_name") or "").lower().strip()
+            if same_camp_id or ex_title_key == campaign_title_key:
+                raise HTTPException(
+                    status_code=409,
+                    detail="An active collaboration request already exists for this campaign and business.",
+                )
+
+        biz_name = (
+            (kit.get("business_name") if kit else None)
+            or biz.get("business_name")
+            or biz.get("name")
+            or "Partner Business"
+        ).strip()
+        inf_name = (prof.get("full_name") or prof.get("fullName") or prof.get("name") or prof.get("username") or "").strip()
+        inf_username = (prof.get("username") or "").lstrip("@").strip()
+
+        platforms = sanitize_string_list(payload_data.get("platforms"), max_items=10, max_item_len=40)
+        social_platform = sanitize_text(payload_data.get("social_platform"), 40)
+        if social_platform and social_platform not in platforms:
+            platforms = [social_platform] + platforms
+        if not platforms:
+            platforms = ["Instagram"]
+
+        start_dt = sanitize_text(payload_data.get("proposed_start_date") or payload_data.get("start_date"), 60) or None
+        end_dt = sanitize_text(payload_data.get("proposed_end_date") or payload_data.get("end_date"), 60) or None
+        notes_val = sanitize_text(payload_data.get("additional_notes") or payload_data.get("additional_requirements"), 2000) or None
+        collab_type = sanitize_text(payload_data.get("collaboration_type"), 100) or None
+
+        hr_doc: Dict[str, Any] = {
+            "business_id": biz_id,
+            "hirer_id": biz_owner_id,
+            "business_name": biz_name,
+            "business_category": normalize_business_category((kit.get("business_category") if kit else None) or biz.get("category")),
+            "business_logo": (kit.get("logo_url") if kit else None) or biz.get("logo_url") or biz.get("logo") or None,
+            "business_location": biz.get("location") or biz.get("city") or "India",
+            "influencer_id": inf_profile_id,
+            "influencer_user_id": inf_user_id,
+            "influencer_name": inf_name,
+            "influencer_username": inf_username,
+            "direction": "INFLUENCER_TO_BUSINESS",
+            "initiator_user_id": inf_user_id,
+            "initiator_role": "influencer",
+            "recipient_user_id": biz_owner_id,
+            "recipient_role": "business",
+            "campaign_id": campaign_id,
+            "campaign_title": campaign_title,
+            "campaign_name": campaign_title,
+            "campaign_title_key": campaign_title_key,
+            "campaign_description": campaign_description,
+            "campaign_objectives": campaign_description,
+            "collaboration_type": collab_type,
+            "product_or_service": sanitize_text(payload_data.get("product_or_service"), 400),
+            "deliverables": deliverables,
+            "social_platform": platforms[0],
+            "platforms": platforms,
+            "proposed_budget": budget,
+            "proposed_compensation": budget,
+            "agreed_budget": budget,
+            "currency": sanitize_text(payload_data.get("currency") or "INR", 10) or "INR",
+            "expected_timeline": sanitize_text(payload_data.get("expected_timeline"), 200) or None,
+            "start_date": start_dt,
+            "end_date": end_dt,
+            "proposed_start_date": start_dt,
+            "proposed_end_date": end_dt,
+            "additional_requirements": notes_val,
+            "additional_notes": notes_val,
+            "special_instructions": notes_val,
+            "status": "PENDING",
+            "initiated_by": "influencer",
+            "awaiting_response_from": "business",
+            "negotiation_round": 0,
+            "counterproposal": None,
+            "negotiation_history": [],
+            "influencer_response": None,
+            "revision": 1,
+            "conversation_id": None,
+            "collaboration_id": None,
+            "chat_active": False,
+            "audit_trail": [
+                {
+                    "action": "created",
+                    "status": "PENDING",
+                    "by_user_id": inf_user_id,
+                    "by_role": "influencer",
+                    "direction": "INFLUENCER_TO_BUSINESS",
+                    "proposed_budget": budget,
+                    "note": "Collaboration pitch sent to business.",
+                    "timestamp": to_iso(now),
+                }
+            ],
+            "created_at": now,
+            "updated_at": now,
+        }
+
+        res = await database["hiring_requests"].insert_one(hr_doc)
+        hr_doc["_id"] = res.inserted_id
+        hr_id = str(res.inserted_id)
+        await database["hiring_requests"].update_one(
+            {"_id": res.inserted_id},
+            {"$set": {"hiring_request_id": hr_id, "request_id": hr_id}},
+        )
+        hr_doc["hiring_request_id"] = hr_id
+        hr_doc["request_id"] = hr_id
+
+        await cls._emit_collaboration_notifications(
+            hr_doc=hr_doc,
+            event_label="created",
+            inf_title=f"Collaboration Request Sent to {biz_name}",
+            inf_msg=f"Your collaboration request for '{campaign_title}' was sent to {biz_name}.",
+            biz_title=f"New Collaboration Request from {inf_name or inf_username}",
+            biz_msg=f"{inf_name or inf_username} pitched '{campaign_title}' (Proposed Budget: ₹{budget:,.0f}).",
+            db=database,
+        )
+
+        formatted = await cls.format_collaboration_request(hr_doc, viewer_user_id=inf_user_id, viewer_role="influencer", db=database)
+        await cls._broadcast_ws_event([biz_owner_id, inf_user_id], "collaboration_request_created", formatted)
+        return formatted
+
+    @staticmethod
+    def _infer_direction(doc: Dict[str, Any]) -> str:
+        raw_dir = str(doc.get("direction") or "").upper().strip()
+        if raw_dir in {"BUSINESS_TO_INFLUENCER", "INFLUENCER_TO_BUSINESS"}:
+            return raw_dir
+        if str(doc.get("initiated_by") or "").lower().strip() == "influencer":
+            return "INFLUENCER_TO_BUSINESS"
+        return "BUSINESS_TO_INFLUENCER"
 
     @classmethod
     async def list_collaboration_requests(
@@ -834,6 +1170,8 @@ class MarketplaceService:
         user_role: str,
         status_filter: Optional[str] = None,
         search: Optional[str] = None,
+        box: Optional[str] = None,
+        direction_filter: Optional[str] = None,
         page: int = 1,
         limit: int = 20,
         db: Any = None,
@@ -845,14 +1183,23 @@ class MarketplaceService:
         norm_role = (user_role or "").lower()
         if norm_role in {"businessman", "business", "merchant", "brand"}:
             biz = await cls._find_business_for_owner(user_id, database)
-            or_filters: List[Dict[str, Any]] = [{"hirer_id": str(user_id)}]
+            or_filters: List[Dict[str, Any]] = [
+                {"hirer_id": str(user_id)},
+                {"initiator_user_id": str(user_id)},
+                {"recipient_user_id": str(user_id)},
+            ]
             if biz:
                 or_filters.append({"business_id": str(biz["_id"])})
             query: Dict[str, Any] = {"$or": or_filters}
             viewer_role = "business"
         elif norm_role in {"influencer", "creator"}:
             prof = await database["influencer_profiles"].find_one({"user_id": str(user_id)})
-            or_filters = [{"influencer_user_id": str(user_id)}, {"influencer_id": str(user_id)}]
+            or_filters = [
+                {"influencer_user_id": str(user_id)},
+                {"influencer_id": str(user_id)},
+                {"initiator_user_id": str(user_id)},
+                {"recipient_user_id": str(user_id)},
+            ]
             if prof:
                 or_filters.append({"influencer_id": str(prof["_id"])})
             query = {"$or": or_filters}
@@ -864,6 +1211,8 @@ class MarketplaceService:
         docs = await database["hiring_requests"].find(query).sort("created_at", -1).to_list(length=500)
 
         target_status = normalize_collab_status(status_filter) if status_filter and status_filter.upper() != "ALL" else None
+        norm_box = (box or "").strip().lower()
+        norm_dir = (direction_filter or "").strip().upper()
         search_q = (search or "").strip().lower()
 
         formatted: List[Dict[str, Any]] = []
@@ -871,6 +1220,20 @@ class MarketplaceService:
             st = normalize_collab_status(doc.get("status"))
             if target_status and st != target_status:
                 continue
+            doc_dir = cls._infer_direction(doc)
+            if norm_dir in {"BUSINESS_TO_INFLUENCER", "INFLUENCER_TO_BUSINESS"} and doc_dir != norm_dir:
+                continue
+            if norm_box == "incoming":
+                if viewer_role == "business" and doc_dir != "INFLUENCER_TO_BUSINESS":
+                    continue
+                if viewer_role == "influencer" and doc_dir != "BUSINESS_TO_INFLUENCER":
+                    continue
+            elif norm_box == "sent":
+                if viewer_role == "business" and doc_dir != "BUSINESS_TO_INFLUENCER":
+                    continue
+                if viewer_role == "influencer" and doc_dir != "INFLUENCER_TO_BUSINESS":
+                    continue
+
             item = await cls.format_collaboration_request(doc, viewer_user_id=str(user_id), viewer_role=viewer_role, db=database)
             if search_q:
                 hay = " ".join(
@@ -929,11 +1292,12 @@ class MarketplaceService:
             "negotiate": "NEGOTIATION",
             "counter": "NEGOTIATION",
             "counterproposal": "NEGOTIATION",
+            "cancel": "CANCELLED",
         }
         if action not in mapping:
             raise HTTPException(
                 status_code=400,
-                detail="Invalid influencer action. Must be accept, decline, or negotiate.",
+                detail="Invalid influencer action. Must be accept, decline, negotiate, or cancel.",
             )
         return await cls.transition_status(
             request_id=request_id,
@@ -1022,19 +1386,36 @@ class MarketplaceService:
                 detail=f"Invalid transition from {current_status} to {next_status}.",
             )
 
-        # Role-based transition permissions
+        # Direction- & role-based transition permissions
+        doc_dir = cls._infer_direction(hr)
+        awaiting = str(hr.get("awaiting_response_from") or ("business" if doc_dir == "INFLUENCER_TO_BUSINESS" else "influencer"))
         if participant_role == "influencer":
-            if current_status in {"PENDING", "NEGOTIATION"} and next_status not in {"ACCEPTED", "DECLINED", "NEGOTIATION"}:
-                raise HTTPException(status_code=403, detail=f"Influencer cannot transition request to {next_status}.")
-            if current_status == "ACCEPTED" and next_status != "IN_PROGRESS":
+            if current_status == "PENDING":
+                if doc_dir == "INFLUENCER_TO_BUSINESS":
+                    if next_status != "CANCELLED":
+                        raise HTTPException(status_code=403, detail="Initiator can only cancel a PENDING request while awaiting business response.")
+                else:
+                    if next_status not in {"ACCEPTED", "DECLINED", "NEGOTIATION"}:
+                        raise HTTPException(status_code=403, detail=f"Influencer cannot transition incoming request to {next_status}.")
+            elif current_status == "NEGOTIATION":
+                if next_status not in {"ACCEPTED", "DECLINED", "NEGOTIATION", "CANCELLED"}:
+                    raise HTTPException(status_code=403, detail=f"Influencer cannot transition request to {next_status}.")
+                if next_status in {"ACCEPTED", "DECLINED"} and awaiting != "influencer":
+                    raise HTTPException(status_code=400, detail="Waiting for business response to the latest proposal.")
+            elif current_status == "ACCEPTED" and next_status != "IN_PROGRESS":
                 raise HTTPException(status_code=403, detail=f"Influencer cannot transition ACCEPTED request to {next_status}.")
-            if current_status == "IN_PROGRESS":
+            elif current_status == "IN_PROGRESS":
                 raise HTTPException(status_code=403, detail="Only business or admin can mark collaboration COMPLETED or CANCELLED.")
         elif participant_role == "business":
-            if current_status == "PENDING" and next_status != "CANCELLED":
-                raise HTTPException(status_code=403, detail="Business can only cancel a PENDING request while awaiting influencer response.")
-            if current_status == "NEGOTIATION":
-                if next_status in {"ACCEPTED", "DECLINED"} and str(hr.get("awaiting_response_from") or "") == "influencer":
+            if current_status == "PENDING":
+                if doc_dir == "BUSINESS_TO_INFLUENCER":
+                    if next_status != "CANCELLED":
+                        raise HTTPException(status_code=403, detail="Business can only cancel a PENDING request while awaiting influencer response.")
+                else:
+                    if next_status not in {"ACCEPTED", "DECLINED", "NEGOTIATION"}:
+                        raise HTTPException(status_code=403, detail=f"Business cannot transition incoming request to {next_status}.")
+            elif current_status == "NEGOTIATION":
+                if next_status in {"ACCEPTED", "DECLINED"} and awaiting != "business":
                     raise HTTPException(status_code=400, detail="Waiting for influencer response to your latest counterproposal.")
 
         now = utc_now()
@@ -1190,12 +1571,18 @@ class MarketplaceService:
             db=database,
         )
 
-        return await cls.format_collaboration_request(
+        formatted = await cls.format_collaboration_request(
             updated_hr,
             viewer_user_id=actor_user_id,
             viewer_role=participant_role,
             db=database,
         )
+        await cls._broadcast_ws_event(
+            [str(updated_hr.get("influencer_user_id") or ""), str(updated_hr.get("hirer_id") or "")],
+            "collaboration_status_updated",
+            formatted,
+        )
+        return formatted
 
     @classmethod
     async def _authorize_participant(
@@ -1410,41 +1797,65 @@ class MarketplaceService:
     ) -> Dict[str, Any]:
         hr_id = str(hr_doc["_id"])
         st = normalize_collab_status(hr_doc.get("status"))
+        doc_dir = cls._infer_direction(hr_doc)
 
         biz_id = str(hr_doc.get("business_id") or "")
+        hirer_id = str(hr_doc.get("hirer_id") or "")
+        biz_raw = None
+        kit = None
+        if biz_id or hirer_id:
+            biz_raw, kit, _ = await cls._resolve_business_and_kit(biz_id or hirer_id, db)
+
+        stored_biz_name = str(hr_doc.get("business_name") or "").strip()
+        if stored_biz_name.lower() in {"unknown business", "unknown", "my business"}:
+            stored_biz_name = ""
+
+        resolved_biz_name = (
+            (kit.get("business_name") if kit else None)
+            or (biz_raw.get("business_name") if biz_raw else None)
+            or (biz_raw.get("name") if biz_raw else None)
+            or stored_biz_name
+        )
+        if not resolved_biz_name:
+            logger.warning("Data integrity: missing business profile for hiring_request %s (business_id=%s, hirer_id=%s)", hr_id, biz_id, hirer_id)
+            resolved_biz_name = "Unavailable Business"
+
         biz_info = {
-            "id": biz_id,
-            "business_name": hr_doc.get("business_name") or "Partner Business",
-            "category": hr_doc.get("business_category") or "",
-            "logo_url": hr_doc.get("business_logo"),
-            "location": hr_doc.get("business_location") or "India",
+            "id": str(biz_raw["_id"]) if biz_raw else biz_id,
+            "owner_id": cls._extract_business_owner_id(biz_raw) if biz_raw else hirer_id,
+            "business_name": resolved_biz_name,
+            "category": normalize_business_category(
+                (kit.get("business_category") if kit else None)
+                or (biz_raw.get("category") if biz_raw else None)
+                or hr_doc.get("business_category")
+                or ""
+            ),
+            "logo_url": (
+                (kit.get("logo_url") if kit else None)
+                or (biz_raw.get("logo_url") if biz_raw else None)
+                or (biz_raw.get("logo") if biz_raw else None)
+                or hr_doc.get("business_logo")
+            ),
+            "location": (
+                (biz_raw.get("location") if biz_raw else None)
+                or (biz_raw.get("city") if biz_raw else None)
+                or hr_doc.get("business_location")
+                or "India"
+            ),
+            "is_verified": bool((biz_raw.get("is_verified") or biz_raw.get("verified")) if biz_raw else False),
         }
-        if biz_id and ObjectId.is_valid(biz_id):
-            biz_raw = await db["businesses"].find_one({"_id": ObjectId(biz_id)})
-            kit = await db["brand_kits"].find_one({"business_id": biz_id})
-            if biz_raw:
-                biz_info["business_name"] = (
-                    (kit.get("business_name") if kit else None)
-                    or biz_raw.get("business_name")
-                    or biz_raw.get("name")
-                    or biz_info["business_name"]
-                )
-                biz_info["category"] = normalize_business_category(
-                    (kit.get("business_category") if kit else None) or biz_raw.get("category")
-                )
-                biz_info["logo_url"] = (kit.get("logo_url") if kit else None) or biz_raw.get("logo_url") or biz_raw.get("logo") or biz_info["logo_url"]
-                biz_info["location"] = biz_raw.get("location") or biz_raw.get("city") or biz_info["location"]
-                biz_info["is_verified"] = bool(biz_raw.get("is_verified") or biz_raw.get("verified"))
 
         inf_uid = str(hr_doc.get("influencer_user_id") or hr_doc.get("influencer_id") or "")
         inf_prof = await cls._find_influencer_profile(inf_uid, db)
         inf_info = {
-            "user_id": inf_uid,
+            "id": str(inf_prof["_id"]) if inf_prof else str(hr_doc.get("influencer_id") or inf_uid),
+            "user_id": str(inf_prof.get("user_id") or inf_uid) if inf_prof else inf_uid,
             "full_name": hr_doc.get("influencer_name") or "",
             "username": (hr_doc.get("influencer_username") or "").lstrip("@"),
             "profile_image": None,
             "niches": [],
             "location": "",
+            "verification_status": str(inf_prof.get("verification_status") or "UNVERIFIED").upper() if inf_prof else "UNVERIFIED",
         }
         if inf_prof:
             inf_info["full_name"] = inf_prof.get("full_name") or inf_prof.get("fullName") or inf_info["full_name"]
@@ -1452,20 +1863,23 @@ class MarketplaceService:
             inf_info["profile_image"] = inf_prof.get("profile_image") or inf_prof.get("profileImageUrl")
             inf_info["niches"] = sanitize_string_list(inf_prof.get("niches"), max_items=10)
             inf_info["location"] = inf_prof.get("location") or ""
+        if not inf_info["full_name"]:
+            inf_info["full_name"] = inf_info["username"] or "Creator"
 
-        # Determine contextual allowed actions for viewer
-        awaiting = str(hr_doc.get("awaiting_response_from") or "")
+        # Determine contextual allowed actions for viewer (direction-aware)
+        default_awaiting = "business" if doc_dir == "INFLUENCER_TO_BUSINESS" else "influencer"
+        awaiting = str(hr_doc.get("awaiting_response_from") or default_awaiting)
         allowed_actions: List[str] = []
         if viewer_role == "influencer":
             if st == "PENDING":
-                allowed_actions = ["accept", "decline", "negotiate"]
+                allowed_actions = ["cancel"] if doc_dir == "INFLUENCER_TO_BUSINESS" else ["accept", "decline", "negotiate"]
             elif st == "NEGOTIATION":
-                allowed_actions = ["accept", "decline", "negotiate"] if awaiting == "influencer" else ["decline", "negotiate"]
+                allowed_actions = ["accept", "decline", "negotiate", "cancel"] if awaiting == "influencer" else ["decline", "negotiate", "cancel"]
             elif st == "ACCEPTED":
                 allowed_actions = ["in_progress"]
         elif viewer_role == "business":
             if st == "PENDING":
-                allowed_actions = ["cancel"]
+                allowed_actions = ["accept", "decline", "negotiate"] if doc_dir == "INFLUENCER_TO_BUSINESS" else ["cancel"]
             elif st == "NEGOTIATION":
                 allowed_actions = ["accept", "decline", "negotiate", "cancel"] if awaiting == "business" else ["negotiate", "cancel"]
             elif st == "ACCEPTED":
@@ -1473,16 +1887,27 @@ class MarketplaceService:
             elif st == "IN_PROGRESS":
                 allowed_actions = ["completed", "cancel"]
 
+        initiator_uid = str(hr_doc.get("initiator_user_id") or (inf_uid if doc_dir == "INFLUENCER_TO_BUSINESS" else hirer_id))
+        initiator_role = str(hr_doc.get("initiator_role") or ("influencer" if doc_dir == "INFLUENCER_TO_BUSINESS" else "business"))
+        recipient_uid = str(hr_doc.get("recipient_user_id") or (hirer_id if doc_dir == "INFLUENCER_TO_BUSINESS" else inf_uid))
+        recipient_role = str(hr_doc.get("recipient_role") or ("business" if doc_dir == "INFLUENCER_TO_BUSINESS" else "influencer"))
+
         return {
             "id": hr_id,
+            "request_id": str(hr_doc.get("request_id") or hr_id),
             "hiring_request_id": hr_id,
             "collaboration_id": str(hr_doc.get("collaboration_id") or hr_id),
-            "business_id": biz_id,
-            "hirer_id": str(hr_doc.get("hirer_id") or ""),
+            "direction": doc_dir,
+            "initiator_user_id": initiator_uid,
+            "initiator_role": initiator_role,
+            "recipient_user_id": recipient_uid,
+            "recipient_role": recipient_role,
+            "business_id": biz_info["id"] or biz_id,
+            "hirer_id": hirer_id,
             "business_name": biz_info["business_name"],
             "business": biz_info,
             "influencer_id": str(hr_doc.get("influencer_id") or inf_uid),
-            "influencer_user_id": inf_uid,
+            "influencer_user_id": inf_info["user_id"],
             "influencer_name": inf_info["full_name"],
             "influencer_username": inf_info["username"],
             "influencer": inf_info,
@@ -1490,17 +1915,21 @@ class MarketplaceService:
             "campaign_title": hr_doc.get("campaign_title") or hr_doc.get("campaign_name") or "",
             "campaign_name": hr_doc.get("campaign_title") or hr_doc.get("campaign_name") or "",
             "campaign_description": hr_doc.get("campaign_description") or hr_doc.get("campaign_objectives") or "",
+            "collaboration_type": hr_doc.get("collaboration_type"),
             "deliverables": hr_doc.get("deliverables") or [],
             "platforms": hr_doc.get("platforms") or ([hr_doc["social_platform"]] if hr_doc.get("social_platform") else ["Instagram"]),
             "proposed_budget": float(hr_doc.get("proposed_budget") or hr_doc.get("proposed_compensation") or 0.0),
             "agreed_budget": float(hr_doc.get("agreed_budget") or hr_doc.get("proposed_budget") or hr_doc.get("proposed_compensation") or 0.0),
             "currency": hr_doc.get("currency") or "INR",
             "expected_timeline": hr_doc.get("expected_timeline"),
-            "start_date": hr_doc.get("start_date"),
-            "end_date": hr_doc.get("end_date"),
-            "additional_requirements": hr_doc.get("additional_requirements") or hr_doc.get("special_instructions"),
+            "start_date": hr_doc.get("start_date") or hr_doc.get("proposed_start_date"),
+            "end_date": hr_doc.get("end_date") or hr_doc.get("proposed_end_date"),
+            "proposed_start_date": hr_doc.get("proposed_start_date") or hr_doc.get("start_date"),
+            "proposed_end_date": hr_doc.get("proposed_end_date") or hr_doc.get("end_date"),
+            "additional_requirements": hr_doc.get("additional_requirements") or hr_doc.get("additional_notes") or hr_doc.get("special_instructions"),
+            "additional_notes": hr_doc.get("additional_notes") or hr_doc.get("additional_requirements") or hr_doc.get("special_instructions"),
             "status": st,
-            "awaiting_response_from": hr_doc.get("awaiting_response_from"),
+            "awaiting_response_from": awaiting if st in {"PENDING", "NEGOTIATION"} else hr_doc.get("awaiting_response_from"),
             "negotiation_round": int(hr_doc.get("negotiation_round") or 0),
             "counterproposal": hr_doc.get("counterproposal"),
             "negotiation_history": hr_doc.get("negotiation_history") or [],
@@ -1511,6 +1940,60 @@ class MarketplaceService:
             "audit_trail": hr_doc.get("audit_trail") or [],
             "created_at": to_iso(hr_doc.get("created_at")),
             "updated_at": to_iso(hr_doc.get("updated_at")),
+        }
+
+    # ── Live Counts & Refresh Snapshot ───────────────────────────────────────
+
+    @classmethod
+    async def get_marketplace_counts(
+        cls,
+        user_id: str,
+        user_role: str,
+        db: Any = None,
+    ) -> Dict[str, Any]:
+        database = db if db is not None else get_database()
+        incoming = await cls.list_collaboration_requests(user_id, user_role, box="incoming", page=1, limit=50, db=database)
+        sent = await cls.list_collaboration_requests(user_id, user_role, box="sent", page=1, limit=50, db=database)
+        all_reqs = await cls.list_collaboration_requests(user_id, user_role, box="all", page=1, limit=50, db=database)
+
+        incoming_pending = sum(1 for item in incoming["items"] if item["status"] in {"PENDING", "NEGOTIATION"})
+        sent_pending = sum(1 for item in sent["items"] if item["status"] in {"PENDING", "NEGOTIATION"})
+        active_collabs = sum(1 for item in all_reqs["items"] if item["status"] in {"ACCEPTED", "IN_PROGRESS"})
+
+        unread_notifications = await database["notifications"].count_documents(
+            {"user_id": str(user_id), "is_read": False}
+        )
+        support_open = await database["support_conversations"].count_documents(
+            {"user_id": str(user_id), "status": {"$in": ["open", "in_progress", "waiting_user"]}}
+        )
+
+        return {
+            "incoming_requests_pending": incoming_pending,
+            "incoming_requests_total": incoming["pagination"]["total"],
+            "sent_requests_pending": sent_pending,
+            "sent_requests_total": sent["pagination"]["total"],
+            "active_collaborations": active_collabs,
+            "unread_notifications": unread_notifications,
+            "open_support_tickets": support_open,
+            "refreshed_at": to_iso(utc_now()),
+        }
+
+    @classmethod
+    async def get_refresh_snapshot(
+        cls,
+        user_id: str,
+        user_role: str,
+        db: Any = None,
+    ) -> Dict[str, Any]:
+        database = db if db is not None else get_database()
+        counts = await cls.get_marketplace_counts(user_id, user_role, db=database)
+        incoming = await cls.list_collaboration_requests(user_id, user_role, box="incoming", page=1, limit=10, db=database)
+        sent = await cls.list_collaboration_requests(user_id, user_role, box="sent", page=1, limit=10, db=database)
+        return {
+            "counts": counts,
+            "incoming_preview": incoming["items"],
+            "sent_preview": sent["items"],
+            "refreshed_at": counts["refreshed_at"],
         }
 
     # ── Collaboration Chat Helpers ───────────────────────────────────────────

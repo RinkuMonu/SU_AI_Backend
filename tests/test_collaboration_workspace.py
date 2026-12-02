@@ -166,7 +166,7 @@ async def test_collaboration_management_and_campaign_tracking_lifecycle():
             # 3. Business sets start_date & upcoming deadline (36 hours ahead)
             now = datetime.now(timezone.utc)
             dl_soon = (now + timedelta(hours=36)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-            start_iso = (now - timedelta(hours=2)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+            start_iso = (now - timedelta(hours=24)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
             # Invalid date & deadline < start rejected (400)
             bad_date = await ac.patch(

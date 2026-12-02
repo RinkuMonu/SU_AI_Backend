@@ -76,8 +76,12 @@ ALLOWED_UPLOAD_EXTENSIONS: Set[str] = {
 MAX_UPLOAD_SIZE_BYTES = 20 * 1024 * 1024  # 20 MB
 
 
-def parse_iso_datetime(raw: Optional[str], field_name: str = "date") -> Optional[datetime]:
-    if raw is None or not str(raw).strip():
+def parse_iso_datetime(raw: Any, field_name: str = "date") -> Optional[datetime]:
+    if raw is None:
+        return None
+    if isinstance(raw, datetime):
+        return raw.replace(tzinfo=timezone.utc) if raw.tzinfo is None else raw.astimezone(timezone.utc)
+    if not str(raw).strip():
         return None
     s = str(raw).strip()
     try:
@@ -444,7 +448,7 @@ class CollaborationWorkspaceService:
                 if not d_raw:
                     continue
                 try:
-                    d_dt = d_raw if isinstance(d_raw, datetime) else parse_iso_datetime(str(d_raw))
+                    d_dt = parse_iso_datetime(d_raw, "due_date")
                     if d_dt and d_dt < now:
                         overdue_deliverables.append(
                             {"id": item["id"], "title": item["title"], "due_date": to_iso(d_dt)}
@@ -617,12 +621,8 @@ class CollaborationWorkspaceService:
         old_start = primary.get("start_date") or (hr_doc or {}).get("start_date")
         old_deadline = primary.get("deadline") or (hr_doc or {}).get("deadline") or (hr_doc or {}).get("end_date")
 
-        new_start_dt = parse_iso_datetime(payload["start_date"], "start_date") if payload.get("start_date") else (
-            old_start if isinstance(old_start, datetime) else parse_iso_datetime(str(old_start)) if old_start else None
-        )
-        new_deadline_dt = parse_iso_datetime(payload["deadline"], "deadline") if payload.get("deadline") else (
-            old_deadline if isinstance(old_deadline, datetime) else parse_iso_datetime(str(old_deadline)) if old_deadline else None
-        )
+        new_start_dt = parse_iso_datetime(payload["start_date"], "start_date") if payload.get("start_date") else parse_iso_datetime(old_start, "start_date")
+        new_deadline_dt = parse_iso_datetime(payload["deadline"], "deadline") if payload.get("deadline") else parse_iso_datetime(old_deadline, "deadline")
 
         if new_start_dt and new_deadline_dt and new_deadline_dt < new_start_dt:
             raise HTTPException(status_code=400, detail="Campaign deadline cannot be earlier than start date.")
@@ -733,7 +733,7 @@ class CollaborationWorkspaceService:
         due_dt = parse_iso_datetime(payload.get("due_date"), "due_date") if payload.get("due_date") else None
         primary = collab_doc or hr_doc
         start_val = primary.get("start_date") or (hr_doc or {}).get("start_date")
-        start_dt = start_val if isinstance(start_val, datetime) else parse_iso_datetime(str(start_val)) if start_val else None
+        start_dt = parse_iso_datetime(start_val, "start_date") if start_val else None
         if due_dt and start_dt and due_dt < start_dt:
             raise HTTPException(status_code=400, detail="Deliverable due_date cannot precede campaign start date.")
 

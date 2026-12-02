@@ -1405,8 +1405,56 @@ async def get_opportunities(
     applied_apps = await db["campaign_applications"].find({"influencer_id": user_id}).to_list(200)
     applied_map = {str(a.get("campaign_id")): canonical_collaboration_status(a.get("status")) for a in applied_apps}
 
-    # 2. Gather active DB campaigns and opportunities
+    # 2. Gather active DB campaigns and real incoming collaboration opportunities
     db_items: List[Dict[str, Any]] = []
+    seen_opp_keys: set = set()
+
+    async def _resolve_opp_business(raw_biz_id: Any, raw_hirer_id: Any = None) -> Dict[str, Any]:
+        b_doc = None
+        kit_doc = None
+        bid_str = str(raw_biz_id or "").strip()
+        hid_str = str(raw_hirer_id or "").strip()
+        if bid_str and ObjectId.is_valid(bid_str):
+            b_doc = await db["businesses"].find_one({"_id": ObjectId(bid_str), "is_deleted": {"$ne": True}})
+        if not b_doc and (bid_str or hid_str):
+            lookup = hid_str or bid_str
+            or_q: List[Dict[str, Any]] = [{"owner_id": lookup}, {"ownerId": lookup}, {"user_id": lookup}]
+            if ObjectId.is_valid(lookup):
+                or_q.extend([{"owner_id": ObjectId(lookup)}, {"ownerId": ObjectId(lookup)}, {"user_id": ObjectId(lookup)}])
+            b_doc = await db["businesses"].find_one({"$or": or_q, "is_deleted": {"$ne": True}})
+        if b_doc:
+            real_bid = str(b_doc["_id"])
+            owner_id = str(b_doc.get("owner_id") or b_doc.get("ownerId") or b_doc.get("user_id") or hid_str or "")
+            kit_or: List[Dict[str, Any]] = [{"business_id": real_bid}, {"business_id": b_doc["_id"]}]
+            if owner_id:
+                kit_or.append({"owner_id": owner_id})
+                if ObjectId.is_valid(owner_id):
+                    kit_or.append({"owner_id": ObjectId(owner_id)})
+            kit_doc = await db["brand_kits"].find_one({"$or": kit_or})
+            b_name = (
+                (kit_doc.get("business_name") if kit_doc else None)
+                or b_doc.get("business_name")
+                or b_doc.get("name")
+                or ""
+            ).strip()
+            if b_name.lower() in {"unknown business", "unknown", "my business"}:
+                b_name = ""
+            return {
+                "id": real_bid,
+                "name": b_name or "Unavailable Business",
+                "logo": (kit_doc.get("logo_url") if kit_doc else None) or b_doc.get("logo_url") or b_doc.get("logo"),
+                "category": normalize_business_category((kit_doc.get("business_category") if kit_doc else None) or b_doc.get("category")),
+                "location": b_doc.get("city") or b_doc.get("location") or "India",
+                "description": (kit_doc.get("brand_story") if kit_doc else None) or b_doc.get("description") or "",
+            }
+        return {
+            "id": bid_str or "unavailable",
+            "name": "Unavailable Business",
+            "logo": None,
+            "category": "Other",
+            "location": "India",
+            "description": "",
+        }
 
     # Query influencer_campaigns
     cursor = db["influencer_campaigns"].find({
@@ -1417,42 +1465,23 @@ async def get_opportunities(
     for c in db_camps:
         cid = str(c["_id"])
         b_id = c.get("business_id")
-        business_name = "Local Business Partner"
-        business_cat = "Boutique and Fashion"
-        business_loc = "India"
-        business_logo = "https://images.unsplash.com/photo-1544816155-12df9643f363?auto=format&fit=crop&w=200&q=80"
-        business_desc = "Verified Business Partner on DhandaGrow"
-
-        if b_id and ObjectId.is_valid(b_id):
-            b_doc = await db["businesses"].find_one({"_id": ObjectId(b_id)})
-            if b_doc:
-                business_name = b_doc.get("name") or b_doc.get("business_name") or business_name
-                business_cat = normalize_business_category(b_doc.get("category"))
-                business_loc = b_doc.get("city") or b_doc.get("location") or business_loc
-                business_logo = b_doc.get("logo") or b_doc.get("logo_url") or business_logo
-                business_desc = b_doc.get("description") or business_desc
-
-        b_val = float(c.get("budget", 5000))
+        biz_meta = await _resolve_opp_business(b_id, c.get("user_id") or c.get("owner_id"))
+        b_val = float(c.get("budget") or 0.0)
+        seen_opp_keys.add(cid)
         db_items.append({
             "id": cid,
-            "business": {
-                "id": str(b_id or "biz-default"),
-                "name": business_name,
-                "logo": business_logo,
-                "category": business_cat,
-                "location": business_loc,
-                "description": business_desc
-            },
+            "source": "campaign",
+            "business": biz_meta,
             "campaign": {
                 "id": cid,
-                "title": c.get("name") or c.get("title") or f"Commercial Showcase with {business_name}",
-                "description": c.get("ai_pitch_message") or "Collaborate on sponsored reels, stories, and authentic reviews.",
-                "niche": [business_cat],
-                "platforms": ["Instagram"],
-                "collaboration_type": "Paid",
+                "title": c.get("name") or c.get("title") or f"Commercial Showcase with {biz_meta['name']}",
+                "description": c.get("ai_pitch_message") or c.get("description") or "Collaborate on sponsored reels, stories, and authentic reviews.",
+                "niche": [biz_meta["category"]],
+                "platforms": c.get("platforms") or ["Instagram"],
+                "collaboration_type": c.get("collaboration_type") or "Paid",
                 "budget": b_val,
                 "budget_display": f"₹{int(b_val):,}",
-                "duration": "14 Days",
+                "duration": c.get("duration") or "14 Days",
                 "target_audience": "Engaged local and online shoppers",
                 "deliverables": c.get("deliverables") or ["1 Dedicated Reel", "2 Stories"],
                 "status": "active",
@@ -1460,6 +1489,51 @@ async def get_opportunities(
             },
             "is_applied": cid in applied_map,
             "application_status": applied_map.get(cid)
+        })
+
+    # Include real incoming BUSINESS_TO_INFLUENCER collaboration requests
+    inf_prof = await db["influencer_profiles"].find_one({"user_id": user_id})
+    hr_or: List[Dict[str, Any]] = [{"influencer_user_id": user_id}, {"influencer_id": user_id}]
+    if inf_prof:
+        hr_or.append({"influencer_id": str(inf_prof["_id"])})
+    incoming_hrs = await db["hiring_requests"].find({"$or": hr_or}).sort("created_at", -1).to_list(50)
+    for hr in incoming_hrs:
+        hr_dir = str(hr.get("direction") or ("INFLUENCER_TO_BUSINESS" if str(hr.get("initiated_by") or "").lower() == "influencer" else "BUSINESS_TO_INFLUENCER")).upper()
+        if hr_dir != "BUSINESS_TO_INFLUENCER":
+            continue
+        hr_status = canonical_collaboration_status(hr.get("status"))
+        if hr_status not in {"PENDING", "NEGOTIATION"}:
+            continue
+        hr_id = str(hr["_id"])
+        camp_ref = str(hr.get("campaign_id") or "")
+        if camp_ref and camp_ref in seen_opp_keys:
+            continue
+        biz_meta = await _resolve_opp_business(hr.get("business_id"), hr.get("hirer_id"))
+        if biz_meta["name"] == "Unavailable Business" and hr.get("business_name") and str(hr.get("business_name")).strip().lower() not in {"unknown business", "unknown", "my business"}:
+            biz_meta["name"] = str(hr["business_name"]).strip()
+        b_val = float(hr.get("proposed_budget") or hr.get("proposed_compensation") or 0.0)
+        db_items.append({
+            "id": hr_id,
+            "hiring_request_id": hr_id,
+            "source": "collaboration_request",
+            "business": biz_meta,
+            "campaign": {
+                "id": camp_ref or hr_id,
+                "title": hr.get("campaign_title") or hr.get("campaign_name") or f"Collaboration with {biz_meta['name']}",
+                "description": hr.get("campaign_description") or hr.get("campaign_objectives") or "",
+                "niche": [biz_meta["category"]],
+                "platforms": hr.get("platforms") or ["Instagram"],
+                "collaboration_type": hr.get("collaboration_type") or "Paid",
+                "budget": b_val,
+                "budget_display": f"₹{int(b_val):,}",
+                "duration": hr.get("expected_timeline") or "Flexible",
+                "target_audience": "Brand Audience",
+                "deliverables": hr.get("deliverables") or ["1 Sponsored Post"],
+                "status": hr_status.lower(),
+                "created_at": hr.get("created_at", datetime.now(timezone.utc)).isoformat() if isinstance(hr.get("created_at"), datetime) else str(hr.get("created_at"))
+            },
+            "is_applied": True,
+            "application_status": hr_status
         })
 
     all_items = list(db_items)

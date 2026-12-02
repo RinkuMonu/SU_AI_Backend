@@ -8,6 +8,7 @@ from app.schemas.marketplace import (
     BusinessRespondPayload,
     CollaborationRequestCreate,
     InfluencerRespondPayload,
+    InfluencerToBusinessRequestCreate,
     MarketplaceChatMessageCreate,
     StatusTransitionPayload,
 )
@@ -65,6 +66,18 @@ async def discover_influencers_for_business(
         limit=limit,
     )
     return {"success": True, "data": result}
+
+
+@router.get("/influencers/{influencer_id}/verification-status")
+async def get_influencer_verification_status(
+    influencer_id: str,
+    current_user: CurrentUser = Depends(require_businessman),
+):
+    status_info = await MarketplaceService.get_influencer_verification_status(
+        business_user_id=str(current_user.id),
+        influencer_id=influencer_id,
+    )
+    return {"success": True, "data": status_info}
 
 
 @router.get("/influencers/{influencer_id}")
@@ -128,6 +141,50 @@ async def get_discoverable_business_detail(
 @router.post("/hiring", status_code=status.HTTP_201_CREATED)
 async def create_collaboration_request(
     payload: CollaborationRequestCreate,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    role = str(getattr(current_user, "role", "") or "").lower()
+    data = payload.model_dump()
+    if role in {"influencer", "creator"}:
+        created = await MarketplaceService.create_influencer_to_business_request(
+            influencer_user_id=str(current_user.id),
+            payload_data=data,
+        )
+    elif role in {"businessman", "business", "merchant", "brand", "admin"}:
+        created = await MarketplaceService.create_collaboration_request(
+            business_user_id=str(current_user.id),
+            payload_data=data,
+        )
+    else:
+        raise HTTPException(status_code=403, detail="Business or Influencer role required to send collaboration requests.")
+    return {
+        "success": True,
+        "message": "Collaboration request sent successfully",
+        "data": created,
+    }
+
+
+@router.post("/collaborations/to-business", status_code=status.HTTP_201_CREATED)
+@router.post("/hiring/to-business", status_code=status.HTTP_201_CREATED)
+async def create_influencer_to_business_collaboration_request(
+    payload: InfluencerToBusinessRequestCreate,
+    current_user: CurrentUser = Depends(require_influencer),
+):
+    created = await MarketplaceService.create_influencer_to_business_request(
+        influencer_user_id=str(current_user.id),
+        payload_data=payload.model_dump(),
+    )
+    return {
+        "success": True,
+        "message": "Collaboration request sent to business successfully",
+        "data": created,
+    }
+
+
+@router.post("/collaborations/to-influencer", status_code=status.HTTP_201_CREATED)
+@router.post("/hiring/to-influencer", status_code=status.HTTP_201_CREATED)
+async def create_business_to_influencer_collaboration_request(
+    payload: CollaborationRequestCreate,
     current_user: CurrentUser = Depends(require_businessman),
 ):
     created = await MarketplaceService.create_collaboration_request(
@@ -136,14 +193,14 @@ async def create_collaboration_request(
     )
     return {
         "success": True,
-        "message": "Collaboration request sent successfully",
+        "message": "Collaboration request sent to influencer successfully",
         "data": created,
     }
 
 
-@router.get("/collaborations")
-@router.get("/hiring")
-async def list_my_collaborations_and_requests(
+@router.get("/collaborations/incoming")
+@router.get("/hiring/incoming")
+async def list_incoming_collaboration_requests(
     status_filter: Optional[str] = Query(None, alias="status"),
     search: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
@@ -158,6 +215,58 @@ async def list_my_collaborations_and_requests(
         user_role=role,
         status_filter=status_filter,
         search=search,
+        box="incoming",
+        page=page,
+        limit=limit,
+    )
+    return {"success": True, "data": res["items"], "items": res["items"], "pagination": res["pagination"]}
+
+
+@router.get("/collaborations/sent")
+@router.get("/hiring/sent")
+async def list_sent_collaboration_requests(
+    status_filter: Optional[str] = Query(None, alias="status"),
+    search: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=50),
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    role = str(getattr(current_user, "role", "") or "").lower()
+    if role not in {"businessman", "business", "merchant", "brand", "influencer", "creator", "admin"}:
+        raise HTTPException(status_code=403, detail="Role selection required to view collaborations.")
+    res = await MarketplaceService.list_collaboration_requests(
+        user_id=str(current_user.id),
+        user_role=role,
+        status_filter=status_filter,
+        search=search,
+        box="sent",
+        page=page,
+        limit=limit,
+    )
+    return {"success": True, "data": res["items"], "items": res["items"], "pagination": res["pagination"]}
+
+
+@router.get("/collaborations")
+@router.get("/hiring")
+async def list_my_collaborations_and_requests(
+    status_filter: Optional[str] = Query(None, alias="status"),
+    search: Optional[str] = Query(None),
+    box: Optional[str] = Query(None, description="incoming, sent, or all"),
+    direction: Optional[str] = Query(None, description="BUSINESS_TO_INFLUENCER or INFLUENCER_TO_BUSINESS"),
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=50),
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    role = str(getattr(current_user, "role", "") or "").lower()
+    if role not in {"businessman", "business", "merchant", "brand", "influencer", "creator", "admin"}:
+        raise HTTPException(status_code=403, detail="Role selection required to view collaborations.")
+    res = await MarketplaceService.list_collaboration_requests(
+        user_id=str(current_user.id),
+        user_role=role,
+        status_filter=status_filter,
+        search=search,
+        box=box,
+        direction_filter=direction,
         page=page,
         limit=limit,
     )
@@ -303,6 +412,25 @@ async def send_collaboration_chat_message(
         attachments=payload.attachments,
     )
     return {"success": True, "data": msg}
+
+
+@router.get("/counts")
+async def get_marketplace_counts(
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    role = str(getattr(current_user, "role", "") or "").lower()
+    counts = await MarketplaceService.get_marketplace_counts(str(current_user.id), role)
+    return {"success": True, "data": counts, **counts}
+
+
+@router.get("/refresh")
+@router.post("/refresh")
+async def refresh_marketplace_snapshot(
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    role = str(getattr(current_user, "role", "") or "").lower()
+    snap = await MarketplaceService.get_refresh_snapshot(str(current_user.id), role)
+    return {"success": True, "data": snap}
 
 
 # =====================================================================
