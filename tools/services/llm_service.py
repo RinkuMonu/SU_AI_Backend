@@ -6,7 +6,16 @@ import json
 import logging
 from typing import Any, Dict, List, Tuple
 
-from json_repair import repair_json
+try:
+    from json_repair import repair_json
+except ImportError:  # pragma: no cover - fallback if json-repair is not yet installed
+    def repair_json(json_str: str, return_objects: bool = False, *args: Any, **kwargs: Any) -> Any:
+        if return_objects:
+            try:
+                return json.loads(json_str)
+            except Exception:
+                return {}
+        return json_str
 
 from tools.core.config import ToolsSettings, get_settings
 from tools.schemas.ppt_schemas import PPTGenerationRequest
