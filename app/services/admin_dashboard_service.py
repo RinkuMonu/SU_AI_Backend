@@ -46,14 +46,22 @@ class AdminDashboardService:
         return businesses
 
     @staticmethod
-    async def get_subscription_stats() -> Any:
-        # Not implemented in existing schema
-        return None
+    async def get_subscription_stats() -> int:
+        db = get_database()
+        return await db["subscriptions"].count_documents({
+            "status": "active",
+            "plan_id": {"$nin": [None, "", "FREE"]},
+        })
 
     @staticmethod
-    async def get_credit_stats() -> Any:
-        # Not implemented in existing schema
-        return None
+    async def get_credit_stats() -> int:
+        db = get_database()
+        pipeline = [
+            {"$match": {"credits": {"$lt": 0}, "action": {"$not": {"$regex": "_refund$"}}}},
+            {"$group": {"_id": None, "total": {"$sum": {"$abs": "$credits"}}}},
+        ]
+        result = await db["credit_transactions"].aggregate(pipeline).to_list(length=1)
+        return int(result[0]["total"]) if result else 0
 
     @staticmethod
     async def get_ai_usage() -> Dict[str, Any]:

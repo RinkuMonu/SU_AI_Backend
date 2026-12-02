@@ -20,6 +20,7 @@ from app.api.endpoints import (
     influencer_social,
     chats,
     blogs,
+    settings as settings_endpoint,
 )
 
 api_router = APIRouter()
@@ -44,3 +45,4 @@ api_router.include_router(linkedin.router, prefix="/linkedin", tags=["LinkedIn"]
 api_router.include_router(chats.router, prefix="/chats", tags=["Chats & Messaging"])
 api_router.include_router(leads.router, prefix="/leads", tags=["Leads"])
 api_router.include_router(leads.router, prefix="/contact", tags=["Contact"], include_in_schema=False)
+api_router.include_router(settings_endpoint.router, prefix="/settings", tags=["Settings"])

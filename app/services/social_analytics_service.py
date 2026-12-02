@@ -60,11 +60,31 @@ class SocialAnalyticsService:
             business = await self.db["businesses"].find_one(
                 {"_id": ObjectId(business_id)}
             )
+        if not business and user_id:
+            business = await self.db["businesses"].find_one({
+                "$or": [{"owner_id": user_id}, {"ownerId": user_id}, {"user_id": user_id}]
+            })
 
         ig_account_id = business.get("ig_account_id") if business else None
         ig_access_token = business.get("ig_access_token") if business else None
         fb_page_id = business.get("fb_page_id") if business else None
         fb_access_token = business.get("fb_access_token") if business else None
+
+        # Fallback to instagram_connections collection if not on business doc
+        if not ig_access_token or not ig_account_id:
+            ig_conn = await self.db["instagram_connections"].find_one(
+                {"user_id": user_id, "platform": "instagram", "connected": True}
+            )
+            if ig_conn:
+                ig_account_id = ig_account_id or ig_conn.get("instagram_user_id")
+                if ig_conn.get("encrypted_access_token"):
+                    try:
+                        from app.core.security import decrypt_token
+                        ig_access_token = decrypt_token(ig_conn["encrypted_access_token"])
+                    except Exception:
+                        pass
+                if not ig_access_token:
+                    ig_access_token = ig_conn.get("ig_access_token") or ig_conn.get("access_token")
 
         # Step 3: Try real API
         real_metrics = None
@@ -121,7 +141,8 @@ class SocialAnalyticsService:
         return result
 
     async def force_sync(self, business_id: Optional[str], user_id: str, days: int = 30) -> dict:
-        """Force refresh metrics from real API."""
+        """Clears the 1-hour cache and force-refreshes metrics from real API."""
+        await self.db["social_metrics"].delete_many({"user_id": user_id})
         return await self.get_external_metrics(business_id, user_id, days)
 
     # ------------------------------------------------------------------
@@ -153,21 +174,21 @@ class SocialAnalyticsService:
                 response.raise_for_status()
                 data = response.json()
 
-            metrics_by_name = {}
-            for item in data.get("data", []):
-                name = item.get("name")
-                values = item.get("values", [])
-                total = sum(v.get("value", 0) for v in values if isinstance(v.get("value"), (int, float)))
-                metrics_by_name[name] = int(total)
+                metrics_by_name = {}
+                for item in data.get("data", []):
+                    name = item.get("name")
+                    values = item.get("values", [])
+                    total = sum(v.get("value", 0) for v in values if isinstance(v.get("value"), (int, float)))
+                    metrics_by_name[name] = int(total)
 
-            # Also fetch follower count
-            profile_url = f"https://graph.facebook.com/v19.0/{ig_account_id}"
-            profile_params = {
-                "fields": "followers_count,media_count",
-                "access_token": access_token,
-            }
-            profile_res = await client.get(profile_url, params=profile_params)
-            profile_data = profile_res.json() if profile_res.status_code == 200 else {}
+                # Also fetch follower count inside the same open client session
+                profile_url = f"https://graph.facebook.com/v19.0/{ig_account_id}"
+                profile_params = {
+                    "fields": "followers_count,media_count",
+                    "access_token": access_token,
+                }
+                profile_res = await client.get(profile_url, params=profile_params)
+                profile_data = profile_res.json() if profile_res.status_code == 200 else {}
 
             reach = metrics_by_name.get("reach", 0)
             impressions = metrics_by_name.get("impressions", 0)

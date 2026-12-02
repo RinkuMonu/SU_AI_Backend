@@ -60,6 +60,9 @@ async def get_analytics_overview(
         # CurrentUser is a dict subclass — both .get() and attribute access are safe
         user_id = str(current_user.get("id") or current_user.id)
         business_id = current_user.get("business_id")
+        if not business_id:
+            biz = await db["businesses"].find_one({"$or": [{"owner_id": user_id}, {"ownerId": user_id}, {"user_id": user_id}]})
+            business_id = str(biz["_id"]) if biz else None
         result = await service.get_overview(
             user_id=user_id,
             business_id=business_id,
@@ -99,6 +102,9 @@ async def sync_social_metrics(
         db = get_database()
         user_id = str(current_user.get("id") or current_user.id)
         business_id = current_user.get("business_id")
+        if not business_id:
+            biz = await db["businesses"].find_one({"$or": [{"owner_id": user_id}, {"ownerId": user_id}, {"user_id": user_id}]})
+            business_id = str(biz["_id"]) if biz else None
 
         social_svc = SocialAnalyticsService(db)
         metrics = await social_svc.force_sync(
@@ -131,6 +137,9 @@ async def get_visual_forecast(
         service = AnalyticsService(db)
         user_id = str(current_user.get("id") or current_user.id)
         business_id = current_user.get("business_id")
+        if not business_id:
+            biz = await db["businesses"].find_one({"$or": [{"owner_id": user_id}, {"ownerId": user_id}, {"user_id": user_id}]})
+            business_id = str(biz["_id"]) if biz else None
 
         range_days = 30
         if range_param == "7d":
