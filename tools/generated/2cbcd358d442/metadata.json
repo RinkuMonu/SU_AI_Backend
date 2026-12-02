@@ -1,0 +1,598 @@
+{
+  "presentation_id": "2cbcd358d442",
+  "filename": "data_science_course.pptx",
+  "created_at": "2026-12-01T09:52:24.050498+00:00",
+  "llm_provider": "fallback-template",
+  "llm_model": "deterministic-v1",
+  "llm_notice": "Live LLM unavailable (gemini: gemini-2.5-pro HTTP 400: {\n  \"error\": {\n    \"code\": 400,\n    \"message\": \"API key not valid. Please pass a valid API key.\",\n    \"status\": \"INVALID_ARGUMENT\",\n    \"details\": [\n      {\n        \"@type\": \"type.googleapis.com/google.rpc.ErrorInfo\",\n   | openai: Error code: 401 - Incorrect API key provided: string. You can find your API key at https://platform.openai.com/account/api-keys. | groq: Error code: 401 - {'error': {'message': 'Invalid API Key', 'type': 'invalid_request_error', 'code': 'invalid_api_key'}}). Generated using structured topic-aware fallback so you can test validation, preview, and .pptx download.",
+  "request": {
+    "topic": "data science course",
+    "presentation_type": "Pitch Deck",
+    "target_audience": "Professionals",
+    "description": "it should be best for sellling ",
+    "category": "Business",
+    "number_of_slides": 8,
+    "language": "English",
+    "tone": "Professional",
+    "content_density": "Balanced",
+    "key_focus_points": "",
+    "include_cta": true,
+    "cta_text": "Book a demo at dhandagrow.com",
+    "design_theme": "Deep Midnight",
+    "font_style": "Modern Sans",
+    "aspect_ratio": "16:9 Widescreen",
+    "layout_style": "Modern Gradient",
+    "include_charts": true,
+    "include_tables": true,
+    "include_speaker_notes": true,
+    "include_brand_logo": true,
+    "brand_name": "DhandaGrow AI",
+    "llm_provider": "auto",
+    "fallback_on_llm_error": true
+  },
+  "context": {
+    "deck_title": "data science course",
+    "deck_subtitle": "Pitch Deck for Professionals",
+    "summary": "it should be best for sellling",
+    "slides": [
+      {
+        "slide_number": 1,
+        "layout": "title",
+        "title": "data science course",
+        "subtitle": "Pitch Deck for Professionals (Business)",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Welcome Professionals to this professional overview of data science course."
+      },
+      {
+        "slide_number": 2,
+        "layout": "stats",
+        "title": "data science course: Key Opportunity Metrics",
+        "subtitle": "Benchmarks aligned for Professionals",
+        "bullets": [
+          "Focus area: Market Opportunity drives measurable business outcomes.",
+          "it should be best for sellling"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [
+          {
+            "label": "Target Impact",
+            "value": "3.2x",
+            "detail": "Projected efficiency uplift"
+          },
+          {
+            "label": "Adoption Focus",
+            "value": "85%",
+            "detail": "Key Business priority"
+          },
+          {
+            "label": "Time Saved",
+            "value": "60%",
+            "detail": "Faster execution cycle"
+          }
+        ],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Highlight the headline metrics for data science course."
+      },
+      {
+        "slide_number": 3,
+        "layout": "two_column",
+        "title": "Market Opportunity vs. Execution Strategy",
+        "subtitle": "Bridging current gaps in Business",
+        "bullets": [],
+        "left_heading": "Current Challenges",
+        "left_points": [
+          "Fragmented workflows slowing down data science course",
+          "Limited visibility for Professionals",
+          "Manual processes increasing turnaround cost"
+        ],
+        "right_heading": "DhandaGrow AI Approach",
+        "right_points": [
+          "Structured focus on Market Opportunity",
+          "Validated data-backed decision workflows",
+          "Consistent professional execution across teams"
+        ],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Contrast existing bottlenecks against the proposed framework."
+      },
+      {
+        "slide_number": 4,
+        "layout": "chart",
+        "title": "data science course Performance Trajectory",
+        "subtitle": "Quarterly impact projection across core initiatives",
+        "bullets": [
+          "Accelerates Core Challenges adoption across Q1-Q4.",
+          "Compounding gains driven by standardized workflows."
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": {
+          "title": "Projected Growth Index",
+          "chart_type": "column",
+          "categories": [
+            "Q1",
+            "Q2",
+            "Q3",
+            "Q4"
+          ],
+          "series": [
+            {
+              "name": "With Strategy",
+              "values": [
+                100.0,
+                145.0,
+                210.0,
+                295.0
+              ]
+            },
+            {
+              "name": "Baseline",
+              "values": [
+                90.0,
+                102.0,
+                115.0,
+                128.0
+              ]
+            }
+          ]
+        },
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Walk through quarterly trajectory and expected inflection in Q3-Q4."
+      },
+      {
+        "slide_number": 5,
+        "layout": "table",
+        "title": "Business Execution Matrix",
+        "subtitle": "Prioritized pillars for Professionals",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": {
+          "headers": [
+            "Focus Area",
+            "Owner",
+            "Impact",
+            "Priority"
+          ],
+          "rows": [
+            [
+              "Market Opportunity",
+              "DhandaGrow AI",
+              "High ROI",
+              "P1"
+            ],
+            [
+              "Core Challenges",
+              "Growth Team",
+              "Scale",
+              "P1"
+            ],
+            [
+              "Solution Architecture",
+              "Operations",
+              "Efficiency",
+              "P2"
+            ]
+          ]
+        },
+        "timeline": [],
+        "speaker_notes": "Review priority tiers and ownership across workstreams."
+      },
+      {
+        "slide_number": 6,
+        "layout": "timeline",
+        "title": "data science course: Phased Rollout Roadmap",
+        "subtitle": "90-day implementation plan from kickoff to scale",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [
+          {
+            "phase": "Phase 1",
+            "title": "Discovery & Setup",
+            "description": "Align goals for Market Opportunity"
+          },
+          {
+            "phase": "Phase 2",
+            "title": "Pilot Execution",
+            "description": "Deploy workflows for Professionals"
+          },
+          {
+            "phase": "Phase 3",
+            "title": "Optimization & Scale",
+            "description": "Measure KPIs and expand adoption"
+          }
+        ],
+        "speaker_notes": "Outline clear phase gates and accountability milestones."
+      },
+      {
+        "slide_number": 7,
+        "layout": "bullets",
+        "title": "Deep Dive: Strategic Advantages",
+        "subtitle": "Practical execution for data science course",
+        "bullets": [
+          "Prioritize strategic advantages with clear success metrics",
+          "Tailor deliverables for Professionals",
+          "Leverage DhandaGrow AI insights to sustain momentum"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Discuss actionable recommendations around Strategic Advantages."
+      },
+      {
+        "slide_number": 8,
+        "layout": "cta",
+        "title": "Next Steps with DhandaGrow AI",
+        "subtitle": "Book a demo at dhandagrow.com",
+        "bullets": [
+          "Book a demo at dhandagrow.com",
+          "Align Professionals stakeholders on Phase 1"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Conclude with next steps and invite questions."
+      }
+    ]
+  },
+  "validation": {
+    "is_valid": true,
+    "score": 100,
+    "checks_passed": [
+      "JSON structure and slides array present",
+      "Verified exact slide count (8 slides)",
+      "Validated slide layouts, chart series alignment, and table columns",
+      "Enforced title slide, CTA closing slide, and density constraints",
+      "Verified speaker notes presence across slides"
+    ],
+    "warnings": [
+      "Live LLM unavailable (gemini: gemini-2.5-pro HTTP 400: {\n  \"error\": {\n    \"code\": 400,\n    \"message\": \"API key not valid. Please pass a valid API key.\",\n    \"status\": \"INVALID_ARGUMENT\",\n    \"details\": [\n      {\n        \"@type\": \"type.googleapis.com/google.rpc.ErrorInfo\",\n   | openai: Error code: 401 - Incorrect API key provided: string. You can find your API key at https://platform.openai.com/account/api-keys. | groq: Error code: 401 - {'error': {'message': 'Invalid API Key', 'type': 'invalid_request_error', 'code': 'invalid_api_key'}}). Generated using structured topic-aware fallback so you can test validation, preview, and .pptx download."
+    ],
+    "repairs_applied": [],
+    "errors": []
+  },
+  "previews": [
+    {
+      "slide_number": 1,
+      "layout": "title",
+      "title": "data science course",
+      "subtitle": "Pitch Deck for Professionals (Business)",
+      "image_url": "/api/v1/ppt/2cbcd358d442/slides/1.png",
+      "speaker_notes": "Welcome Professionals to this professional overview of data science course.",
+      "content": {
+        "slide_number": 1,
+        "layout": "title",
+        "title": "data science course",
+        "subtitle": "Pitch Deck for Professionals (Business)",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Welcome Professionals to this professional overview of data science course."
+      }
+    },
+    {
+      "slide_number": 2,
+      "layout": "stats",
+      "title": "data science course: Key Opportunity Metrics",
+      "subtitle": "Benchmarks aligned for Professionals",
+      "image_url": "/api/v1/ppt/2cbcd358d442/slides/2.png",
+      "speaker_notes": "Highlight the headline metrics for data science course.",
+      "content": {
+        "slide_number": 2,
+        "layout": "stats",
+        "title": "data science course: Key Opportunity Metrics",
+        "subtitle": "Benchmarks aligned for Professionals",
+        "bullets": [
+          "Focus area: Market Opportunity drives measurable business outcomes.",
+          "it should be best for sellling"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [
+          {
+            "label": "Target Impact",
+            "value": "3.2x",
+            "detail": "Projected efficiency uplift"
+          },
+          {
+            "label": "Adoption Focus",
+            "value": "85%",
+            "detail": "Key Business priority"
+          },
+          {
+            "label": "Time Saved",
+            "value": "60%",
+            "detail": "Faster execution cycle"
+          }
+        ],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Highlight the headline metrics for data science course."
+      }
+    },
+    {
+      "slide_number": 3,
+      "layout": "two_column",
+      "title": "Market Opportunity vs. Execution Strategy",
+      "subtitle": "Bridging current gaps in Business",
+      "image_url": "/api/v1/ppt/2cbcd358d442/slides/3.png",
+      "speaker_notes": "Contrast existing bottlenecks against the proposed framework.",
+      "content": {
+        "slide_number": 3,
+        "layout": "two_column",
+        "title": "Market Opportunity vs. Execution Strategy",
+        "subtitle": "Bridging current gaps in Business",
+        "bullets": [],
+        "left_heading": "Current Challenges",
+        "left_points": [
+          "Fragmented workflows slowing down data science course",
+          "Limited visibility for Professionals",
+          "Manual processes increasing turnaround cost"
+        ],
+        "right_heading": "DhandaGrow AI Approach",
+        "right_points": [
+          "Structured focus on Market Opportunity",
+          "Validated data-backed decision workflows",
+          "Consistent professional execution across teams"
+        ],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Contrast existing bottlenecks against the proposed framework."
+      }
+    },
+    {
+      "slide_number": 4,
+      "layout": "chart",
+      "title": "data science course Performance Trajectory",
+      "subtitle": "Quarterly impact projection across core initiatives",
+      "image_url": "/api/v1/ppt/2cbcd358d442/slides/4.png",
+      "speaker_notes": "Walk through quarterly trajectory and expected inflection in Q3-Q4.",
+      "content": {
+        "slide_number": 4,
+        "layout": "chart",
+        "title": "data science course Performance Trajectory",
+        "subtitle": "Quarterly impact projection across core initiatives",
+        "bullets": [
+          "Accelerates Core Challenges adoption across Q1-Q4.",
+          "Compounding gains driven by standardized workflows."
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": {
+          "title": "Projected Growth Index",
+          "chart_type": "column",
+          "categories": [
+            "Q1",
+            "Q2",
+            "Q3",
+            "Q4"
+          ],
+          "series": [
+            {
+              "name": "With Strategy",
+              "values": [
+                100.0,
+                145.0,
+                210.0,
+                295.0
+              ]
+            },
+            {
+              "name": "Baseline",
+              "values": [
+                90.0,
+                102.0,
+                115.0,
+                128.0
+              ]
+            }
+          ]
+        },
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Walk through quarterly trajectory and expected inflection in Q3-Q4."
+      }
+    },
+    {
+      "slide_number": 5,
+      "layout": "table",
+      "title": "Business Execution Matrix",
+      "subtitle": "Prioritized pillars for Professionals",
+      "image_url": "/api/v1/ppt/2cbcd358d442/slides/5.png",
+      "speaker_notes": "Review priority tiers and ownership across workstreams.",
+      "content": {
+        "slide_number": 5,
+        "layout": "table",
+        "title": "Business Execution Matrix",
+        "subtitle": "Prioritized pillars for Professionals",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": {
+          "headers": [
+            "Focus Area",
+            "Owner",
+            "Impact",
+            "Priority"
+          ],
+          "rows": [
+            [
+              "Market Opportunity",
+              "DhandaGrow AI",
+              "High ROI",
+              "P1"
+            ],
+            [
+              "Core Challenges",
+              "Growth Team",
+              "Scale",
+              "P1"
+            ],
+            [
+              "Solution Architecture",
+              "Operations",
+              "Efficiency",
+              "P2"
+            ]
+          ]
+        },
+        "timeline": [],
+        "speaker_notes": "Review priority tiers and ownership across workstreams."
+      }
+    },
+    {
+      "slide_number": 6,
+      "layout": "timeline",
+      "title": "data science course: Phased Rollout Roadmap",
+      "subtitle": "90-day implementation plan from kickoff to scale",
+      "image_url": "/api/v1/ppt/2cbcd358d442/slides/6.png",
+      "speaker_notes": "Outline clear phase gates and accountability milestones.",
+      "content": {
+        "slide_number": 6,
+        "layout": "timeline",
+        "title": "data science course: Phased Rollout Roadmap",
+        "subtitle": "90-day implementation plan from kickoff to scale",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [
+          {
+            "phase": "Phase 1",
+            "title": "Discovery & Setup",
+            "description": "Align goals for Market Opportunity"
+          },
+          {
+            "phase": "Phase 2",
+            "title": "Pilot Execution",
+            "description": "Deploy workflows for Professionals"
+          },
+          {
+            "phase": "Phase 3",
+            "title": "Optimization & Scale",
+            "description": "Measure KPIs and expand adoption"
+          }
+        ],
+        "speaker_notes": "Outline clear phase gates and accountability milestones."
+      }
+    },
+    {
+      "slide_number": 7,
+      "layout": "bullets",
+      "title": "Deep Dive: Strategic Advantages",
+      "subtitle": "Practical execution for data science course",
+      "image_url": "/api/v1/ppt/2cbcd358d442/slides/7.png",
+      "speaker_notes": "Discuss actionable recommendations around Strategic Advantages.",
+      "content": {
+        "slide_number": 7,
+        "layout": "bullets",
+        "title": "Deep Dive: Strategic Advantages",
+        "subtitle": "Practical execution for data science course",
+        "bullets": [
+          "Prioritize strategic advantages with clear success metrics",
+          "Tailor deliverables for Professionals",
+          "Leverage DhandaGrow AI insights to sustain momentum"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Discuss actionable recommendations around Strategic Advantages."
+      }
+    },
+    {
+      "slide_number": 8,
+      "layout": "cta",
+      "title": "Next Steps with DhandaGrow AI",
+      "subtitle": "Book a demo at dhandagrow.com",
+      "image_url": "/api/v1/ppt/2cbcd358d442/slides/8.png",
+      "speaker_notes": "Conclude with next steps and invite questions.",
+      "content": {
+        "slide_number": 8,
+        "layout": "cta",
+        "title": "Next Steps with DhandaGrow AI",
+        "subtitle": "Book a demo at dhandagrow.com",
+        "bullets": [
+          "Book a demo at dhandagrow.com",
+          "Align Professionals stakeholders on Phase 1"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Conclude with next steps and invite questions."
+      }
+    }
+  ],
+  "download_url": "/api/v1/ppt/2cbcd358d442/download",
+  "preview_url": "/api/v1/ppt/2cbcd358d442/preview"
+}

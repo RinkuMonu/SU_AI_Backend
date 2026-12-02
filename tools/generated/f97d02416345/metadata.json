@@ -1,0 +1,408 @@
+{
+  "presentation_id": "f97d02416345",
+  "filename": "dhandagrow_ai_growth_playbook.pptx",
+  "created_at": "2026-12-01T09:40:16.154759+00:00",
+  "llm_provider": "gemini",
+  "llm_model": "gemini-2.5-flash",
+  "llm_notice": null,
+  "request": {
+    "topic": "DhandaGrow AI Growth Playbook",
+    "presentation_type": "Pitch Deck",
+    "target_audience": "Investors",
+    "description": "",
+    "category": "Business",
+    "number_of_slides": 5,
+    "language": "English",
+    "tone": "Persuasive",
+    "content_density": "In-Depth",
+    "key_focus_points": "Market gap, AI solution, ROI, Roadmap",
+    "include_cta": true,
+    "cta_text": "Book a demo at dhandagrow.com",
+    "design_theme": "Sunset Glow",
+    "font_style": "Executive Serif",
+    "aspect_ratio": "16:9 Widescreen",
+    "layout_style": "Modern Gradient",
+    "include_charts": true,
+    "include_tables": true,
+    "include_speaker_notes": true,
+    "include_brand_logo": true,
+    "brand_name": "DhandaGrow AI",
+    "llm_provider": "auto",
+    "fallback_on_llm_error": false
+  },
+  "context": {
+    "deck_title": "DhandaGrow AI Growth Playbook",
+    "deck_subtitle": "Revolutionizing Business Growth with Intelligent Automation",
+    "summary": "DhandaGrow AI is an innovative platform designed to revolutionize business growth by leveraging intelligent automation. This pitch deck outlines the significant market opportunity, our AI-powered solution delivering substantial ROI, our strategic roadmap for scaling, and invites investors to partner in shaping the future of business growth.",
+    "slides": [
+      {
+        "slide_number": 1,
+        "layout": "title",
+        "title": "DhandaGrow AI Growth Playbook",
+        "subtitle": "Revolutionizing Business Growth with Intelligent Automation",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Welcome investors to the DhandaGrow AI pitch deck. We're here to present a transformative solution for business growth."
+      },
+      {
+        "slide_number": 2,
+        "layout": "chart",
+        "title": "The Untapped Potential: Bridging the Growth Gap",
+        "subtitle": "Businesses struggle with inefficient, manual growth strategies in a dynamic market.",
+        "bullets": [
+          "Current growth strategies are often fragmented, leading to significant wasted resources and missed opportunities.",
+          "Businesses face increasing pressure to scale rapidly while maintaining lean operational structures.",
+          "Traditional marketing and sales approaches lack the precision and personalization required today.",
+          "The market demands intelligent, data-driven solutions that can adapt and optimize in real-time.",
+          "There's a clear, urgent need for an integrated AI platform to unlock true growth potential."
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": {
+          "title": "Business Growth Efficiency Gap (2023-2027)",
+          "chart_type": "column",
+          "categories": [
+            "Manual Efforts",
+            "Legacy Tools",
+            "DhandaGrow AI"
+          ],
+          "series": [
+            {
+              "name": "Growth Potential Realized (%)",
+              "values": [
+                35.0,
+                55.0,
+                90.0
+              ]
+            },
+            {
+              "name": "Operational Overhead (%)",
+              "values": [
+                60.0,
+                40.0,
+                15.0
+              ]
+            }
+          ]
+        },
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "This chart illustrates the stark contrast between current growth methods and the potential DhandaGrow AI unlocks. We see a massive market ready for disruption."
+      },
+      {
+        "slide_number": 3,
+        "layout": "table",
+        "title": "DhandaGrow AI: The Intelligent Growth Engine",
+        "subtitle": "Our AI-powered platform delivers unparalleled efficiency and measurable ROI for businesses.",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": {
+          "headers": [
+            "Feature",
+            "Traditional Methods",
+            "DhandaGrow AI"
+          ],
+          "rows": [
+            [
+              "Lead Generation",
+              "Manual prospecting, generic outreach",
+              "AI-driven targeting, personalized campaigns"
+            ],
+            [
+              "Customer Engagement",
+              "Batch emails, reactive support",
+              "Proactive AI chatbots, dynamic content delivery"
+            ],
+            [
+              "Sales Conversion",
+              "Inconsistent follow-ups, manual nurturing",
+              "Automated pipeline management, predictive insights"
+            ],
+            [
+              "ROI Measurement",
+              "Lagging indicators, complex attribution",
+              "Real-time analytics, clear performance metrics"
+            ],
+            [
+              "Scalability",
+              "Resource-intensive, linear growth",
+              "Exponential growth with minimal added overhead"
+            ]
+          ]
+        },
+        "timeline": [],
+        "speaker_notes": "DhandaGrow AI isn't just an improvement; it's a paradigm shift, offering superior capabilities across every growth function. Our platform directly addresses the inefficiencies highlighted earlier."
+      },
+      {
+        "slide_number": 4,
+        "layout": "bullets",
+        "title": "ROI: Strategic Breakdown",
+        "subtitle": "Actionable insights for Investors",
+        "bullets": [
+          "Align roi priorities with measurable business goals",
+          "Leverage DhandaGrow AI Growth Playbook capabilities to accelerate execution",
+          "Track weekly milestones with clear ownership and KPIs"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Walk through how ROI reinforces the core goals of DhandaGrow AI Growth Playbook."
+      },
+      {
+        "slide_number": 5,
+        "layout": "cta",
+        "title": "Scaling Innovation: Our Strategic Growth Roadmap",
+        "subtitle": "A phased approach to market leadership and continuous product evolution.",
+        "bullets": [
+          "Book a demo at dhandagrow.com",
+          "Connect with DhandaGrow AI for next steps"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Present key points for 'Scaling Innovation: Our Strategic Growth Roadmap' tailored to Investors."
+      }
+    ]
+  },
+  "validation": {
+    "is_valid": true,
+    "score": 82,
+    "checks_passed": [
+      "JSON structure and slides array present",
+      "Verified exact slide count (5 slides)",
+      "Validated slide layouts, chart series alignment, and table columns",
+      "Enforced title slide, CTA closing slide, and density constraints",
+      "Verified speaker notes presence across slides"
+    ],
+    "warnings": [
+      "LLM returned fewer slides than requested; padded remaining slides."
+    ],
+    "repairs_applied": [
+      "Added 1 fallback slide(s) to reach requested 5 slides.",
+      "Slide 5: enforced 'cta' layout for closing slide.",
+      "Slide 5: generated fallback speaker notes."
+    ],
+    "errors": []
+  },
+  "previews": [
+    {
+      "slide_number": 1,
+      "layout": "title",
+      "title": "DhandaGrow AI Growth Playbook",
+      "subtitle": "Revolutionizing Business Growth with Intelligent Automation",
+      "image_url": "/api/v1/ppt/f97d02416345/slides/1.png",
+      "speaker_notes": "Welcome investors to the DhandaGrow AI pitch deck. We're here to present a transformative solution for business growth.",
+      "content": {
+        "slide_number": 1,
+        "layout": "title",
+        "title": "DhandaGrow AI Growth Playbook",
+        "subtitle": "Revolutionizing Business Growth with Intelligent Automation",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Welcome investors to the DhandaGrow AI pitch deck. We're here to present a transformative solution for business growth."
+      }
+    },
+    {
+      "slide_number": 2,
+      "layout": "chart",
+      "title": "The Untapped Potential: Bridging the Growth Gap",
+      "subtitle": "Businesses struggle with inefficient, manual growth strategies in a dynamic market.",
+      "image_url": "/api/v1/ppt/f97d02416345/slides/2.png",
+      "speaker_notes": "This chart illustrates the stark contrast between current growth methods and the potential DhandaGrow AI unlocks. We see a massive market ready for disruption.",
+      "content": {
+        "slide_number": 2,
+        "layout": "chart",
+        "title": "The Untapped Potential: Bridging the Growth Gap",
+        "subtitle": "Businesses struggle with inefficient, manual growth strategies in a dynamic market.",
+        "bullets": [
+          "Current growth strategies are often fragmented, leading to significant wasted resources and missed opportunities.",
+          "Businesses face increasing pressure to scale rapidly while maintaining lean operational structures.",
+          "Traditional marketing and sales approaches lack the precision and personalization required today.",
+          "The market demands intelligent, data-driven solutions that can adapt and optimize in real-time.",
+          "There's a clear, urgent need for an integrated AI platform to unlock true growth potential."
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": {
+          "title": "Business Growth Efficiency Gap (2023-2027)",
+          "chart_type": "column",
+          "categories": [
+            "Manual Efforts",
+            "Legacy Tools",
+            "DhandaGrow AI"
+          ],
+          "series": [
+            {
+              "name": "Growth Potential Realized (%)",
+              "values": [
+                35.0,
+                55.0,
+                90.0
+              ]
+            },
+            {
+              "name": "Operational Overhead (%)",
+              "values": [
+                60.0,
+                40.0,
+                15.0
+              ]
+            }
+          ]
+        },
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "This chart illustrates the stark contrast between current growth methods and the potential DhandaGrow AI unlocks. We see a massive market ready for disruption."
+      }
+    },
+    {
+      "slide_number": 3,
+      "layout": "table",
+      "title": "DhandaGrow AI: The Intelligent Growth Engine",
+      "subtitle": "Our AI-powered platform delivers unparalleled efficiency and measurable ROI for businesses.",
+      "image_url": "/api/v1/ppt/f97d02416345/slides/3.png",
+      "speaker_notes": "DhandaGrow AI isn't just an improvement; it's a paradigm shift, offering superior capabilities across every growth function. Our platform directly addresses the inefficiencies highlighted earlier.",
+      "content": {
+        "slide_number": 3,
+        "layout": "table",
+        "title": "DhandaGrow AI: The Intelligent Growth Engine",
+        "subtitle": "Our AI-powered platform delivers unparalleled efficiency and measurable ROI for businesses.",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": {
+          "headers": [
+            "Feature",
+            "Traditional Methods",
+            "DhandaGrow AI"
+          ],
+          "rows": [
+            [
+              "Lead Generation",
+              "Manual prospecting, generic outreach",
+              "AI-driven targeting, personalized campaigns"
+            ],
+            [
+              "Customer Engagement",
+              "Batch emails, reactive support",
+              "Proactive AI chatbots, dynamic content delivery"
+            ],
+            [
+              "Sales Conversion",
+              "Inconsistent follow-ups, manual nurturing",
+              "Automated pipeline management, predictive insights"
+            ],
+            [
+              "ROI Measurement",
+              "Lagging indicators, complex attribution",
+              "Real-time analytics, clear performance metrics"
+            ],
+            [
+              "Scalability",
+              "Resource-intensive, linear growth",
+              "Exponential growth with minimal added overhead"
+            ]
+          ]
+        },
+        "timeline": [],
+        "speaker_notes": "DhandaGrow AI isn't just an improvement; it's a paradigm shift, offering superior capabilities across every growth function. Our platform directly addresses the inefficiencies highlighted earlier."
+      }
+    },
+    {
+      "slide_number": 4,
+      "layout": "bullets",
+      "title": "ROI: Strategic Breakdown",
+      "subtitle": "Actionable insights for Investors",
+      "image_url": "/api/v1/ppt/f97d02416345/slides/4.png",
+      "speaker_notes": "Walk through how ROI reinforces the core goals of DhandaGrow AI Growth Playbook.",
+      "content": {
+        "slide_number": 4,
+        "layout": "bullets",
+        "title": "ROI: Strategic Breakdown",
+        "subtitle": "Actionable insights for Investors",
+        "bullets": [
+          "Align roi priorities with measurable business goals",
+          "Leverage DhandaGrow AI Growth Playbook capabilities to accelerate execution",
+          "Track weekly milestones with clear ownership and KPIs"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Walk through how ROI reinforces the core goals of DhandaGrow AI Growth Playbook."
+      }
+    },
+    {
+      "slide_number": 5,
+      "layout": "cta",
+      "title": "Scaling Innovation: Our Strategic Growth Roadmap",
+      "subtitle": "A phased approach to market leadership and continuous product evolution.",
+      "image_url": "/api/v1/ppt/f97d02416345/slides/5.png",
+      "speaker_notes": "Present key points for 'Scaling Innovation: Our Strategic Growth Roadmap' tailored to Investors.",
+      "content": {
+        "slide_number": 5,
+        "layout": "cta",
+        "title": "Scaling Innovation: Our Strategic Growth Roadmap",
+        "subtitle": "A phased approach to market leadership and continuous product evolution.",
+        "bullets": [
+          "Book a demo at dhandagrow.com",
+          "Connect with DhandaGrow AI for next steps"
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Present key points for 'Scaling Innovation: Our Strategic Growth Roadmap' tailored to Investors."
+      }
+    }
+  ],
+  "download_url": "/api/v1/ppt/f97d02416345/download",
+  "preview_url": "/api/v1/ppt/f97d02416345/preview"
+}

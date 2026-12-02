@@ -1,0 +1,420 @@
+{
+  "presentation_id": "21962d62417e",
+  "filename": "ai_in_digital_marketing_unlocking_growth_with_dh.pptx",
+  "created_at": "2026-12-01T09:43:44.529158+00:00",
+  "llm_provider": "gemini",
+  "llm_model": "gemini-2.5-flash",
+  "llm_notice": null,
+  "request": {
+    "topic": "AI in Digital Marketing",
+    "presentation_type": "Marketing Strategy",
+    "target_audience": "Professionals",
+    "description": "Generate professional, customized PowerPoint presentations instantly using AI.",
+    "category": "Marketing",
+    "number_of_slides": 5,
+    "language": "English",
+    "tone": "Conversational",
+    "content_density": "Balanced",
+    "key_focus_points": "Market size, Problem statement, Solution, Business traction",
+    "include_cta": false,
+    "cta_text": "Book a demo at dhandagrow.com",
+    "design_theme": "Minimalist Slate",
+    "font_style": "Modern Sans",
+    "aspect_ratio": "16:9 Widescreen",
+    "layout_style": "Modern Gradient",
+    "include_charts": true,
+    "include_tables": true,
+    "include_speaker_notes": true,
+    "include_brand_logo": true,
+    "brand_name": "DhandaGrow AI",
+    "llm_provider": "auto",
+    "fallback_on_llm_error": true
+  },
+  "context": {
+    "deck_title": "AI in Digital Marketing: Unlocking Growth with DhandaGrow AI",
+    "deck_subtitle": "Revolutionizing Presentation Creation for Marketing Professionals",
+    "summary": "This presentation explores the significant market opportunity for AI in digital marketing, identifies key challenges faced by professionals, and introduces DhandaGrow AI as an innovative solution. We will showcase our platform's ability to generate professional, customized presentations instantly, backed by real-world traction and user impact.",
+    "slides": [
+      {
+        "slide_number": 1,
+        "layout": "title",
+        "title": "AI in Digital Marketing: Unlocking Growth with DhandaGrow AI",
+        "subtitle": "Revolutionizing Presentation Creation for Marketing Professionals",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Welcome everyone to this presentation on how AI is transforming digital marketing, specifically focusing on how DhandaGrow AI empowers marketing teams to create impactful presentations."
+      },
+      {
+        "slide_number": 2,
+        "layout": "stats",
+        "title": "The Digital Marketing Landscape: A Growing Opportunity",
+        "subtitle": "Addressing Inefficiencies in Content and Presentation Creation",
+        "bullets": [
+          "Manual presentation creation is often time-consuming and resource-intensive for marketing teams.",
+          "Achieving consistent brand messaging across diverse presentations remains a significant hurdle.",
+          "Tailoring content for specific audiences requires substantial effort and iterative revisions.",
+          "Outdated tools limit creativity and the ability to quickly adapt to market changes."
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [
+          {
+            "label": "Global Digital Marketing Spend",
+            "value": "$600B+",
+            "detail": "Projected for 2024, indicating massive market potential."
+          },
+          {
+            "label": "Time Spent on Presentations",
+            "value": "4+ Hours",
+            "detail": "Average time for marketers to create a single deck."
+          },
+          {
+            "label": "Customization Challenge",
+            "value": "70%",
+            "detail": "Marketers struggle to tailor content effectively."
+          }
+        ],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "We're operating in a booming digital marketing sector, yet marketers face significant challenges in efficiently creating impactful presentations that truly resonate."
+      },
+      {
+        "slide_number": 3,
+        "layout": "table",
+        "title": "DhandaGrow AI: The Smart Solution for Marketing Teams",
+        "subtitle": "Transforming Presentation Workflow with Intelligent Automation",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": {
+          "headers": [
+            "Feature",
+            "Traditional Method",
+            "DhandaGrow AI"
+          ],
+          "rows": [
+            [
+              "Creation Speed",
+              "Hours/Days",
+              "Minutes"
+            ],
+            [
+              "Customization",
+              "Manual, Limited",
+              "AI-Driven, Tailored"
+            ],
+            [
+              "Brand Consistency",
+              "Prone to Variation",
+              "Automated, Unified"
+            ],
+            [
+              "Data Integration",
+              "Manual Copy/Paste",
+              "Seamless, Dynamic"
+            ]
+          ]
+        },
+        "timeline": [],
+        "speaker_notes": "DhandaGrow AI directly addresses these pain points by offering a streamlined, intelligent platform for presentation generation, saving time and ensuring quality."
+      },
+      {
+        "slide_number": 4,
+        "layout": "chart",
+        "title": "Demonstrating Real-World Impact and User Adoption",
+        "subtitle": "Key Metrics from DhandaGrow AI's Growing User Base",
+        "bullets": [
+          "Rapid user adoption demonstrates strong market demand for AI-powered presentation tools.",
+          "Our platform consistently delivers significant time savings for marketing professionals.",
+          "Clients report enhanced presentation quality and improved audience engagement.",
+          "Positive feedback drives continuous product development and feature enhancements."
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": {
+          "title": "Quarterly User Growth (Thousands)",
+          "chart_type": "column",
+          "categories": [
+            "Q1 2023",
+            "Q2 2023",
+            "Q3 2023",
+            "Q4 2023",
+            "Q1 2024"
+          ],
+          "series": [
+            {
+              "name": "Active Users",
+              "values": [
+                15.5,
+                28.2,
+                45.1,
+                72.8,
+                110.5
+              ]
+            }
+          ]
+        },
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Our growth trajectory clearly shows that DhandaGrow AI is resonating with marketing professionals, delivering tangible benefits and efficiency across their workflows."
+      },
+      {
+        "slide_number": 5,
+        "layout": "bullets",
+        "title": "Empowering Your Marketing Strategy with AI",
+        "subtitle": "DhandaGrow AI: The Future of Professional Presentations",
+        "bullets": [
+          "DhandaGrow AI instantly generates professional, customized presentations, saving valuable time.",
+          "Ensure brand consistency and tailor content precisely for every target audience.",
+          "Leverage AI to transform complex data into compelling, visually engaging narratives.",
+          "Join leading marketing teams who are already experiencing enhanced productivity and impact."
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "DhandaGrow AI is more than just a tool; it's a strategic partner for every marketing professional looking to elevate their presentations and achieve greater success."
+      }
+    ]
+  },
+  "validation": {
+    "is_valid": true,
+    "score": 100,
+    "checks_passed": [
+      "JSON structure and slides array present",
+      "Verified exact slide count (5 slides)",
+      "Validated slide layouts, chart series alignment, and table columns",
+      "Enforced title slide, CTA closing slide, and density constraints",
+      "Verified speaker notes presence across slides"
+    ],
+    "warnings": [],
+    "repairs_applied": [],
+    "errors": []
+  },
+  "previews": [
+    {
+      "slide_number": 1,
+      "layout": "title",
+      "title": "AI in Digital Marketing: Unlocking Growth with DhandaGrow AI",
+      "subtitle": "Revolutionizing Presentation Creation for Marketing Professionals",
+      "image_url": "/api/v1/ppt/21962d62417e/slides/1.png",
+      "speaker_notes": "Welcome everyone to this presentation on how AI is transforming digital marketing, specifically focusing on how DhandaGrow AI empowers marketing teams to create impactful presentations.",
+      "content": {
+        "slide_number": 1,
+        "layout": "title",
+        "title": "AI in Digital Marketing: Unlocking Growth with DhandaGrow AI",
+        "subtitle": "Revolutionizing Presentation Creation for Marketing Professionals",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Welcome everyone to this presentation on how AI is transforming digital marketing, specifically focusing on how DhandaGrow AI empowers marketing teams to create impactful presentations."
+      }
+    },
+    {
+      "slide_number": 2,
+      "layout": "stats",
+      "title": "The Digital Marketing Landscape: A Growing Opportunity",
+      "subtitle": "Addressing Inefficiencies in Content and Presentation Creation",
+      "image_url": "/api/v1/ppt/21962d62417e/slides/2.png",
+      "speaker_notes": "We're operating in a booming digital marketing sector, yet marketers face significant challenges in efficiently creating impactful presentations that truly resonate.",
+      "content": {
+        "slide_number": 2,
+        "layout": "stats",
+        "title": "The Digital Marketing Landscape: A Growing Opportunity",
+        "subtitle": "Addressing Inefficiencies in Content and Presentation Creation",
+        "bullets": [
+          "Manual presentation creation is often time-consuming and resource-intensive for marketing teams.",
+          "Achieving consistent brand messaging across diverse presentations remains a significant hurdle.",
+          "Tailoring content for specific audiences requires substantial effort and iterative revisions.",
+          "Outdated tools limit creativity and the ability to quickly adapt to market changes."
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [
+          {
+            "label": "Global Digital Marketing Spend",
+            "value": "$600B+",
+            "detail": "Projected for 2024, indicating massive market potential."
+          },
+          {
+            "label": "Time Spent on Presentations",
+            "value": "4+ Hours",
+            "detail": "Average time for marketers to create a single deck."
+          },
+          {
+            "label": "Customization Challenge",
+            "value": "70%",
+            "detail": "Marketers struggle to tailor content effectively."
+          }
+        ],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "We're operating in a booming digital marketing sector, yet marketers face significant challenges in efficiently creating impactful presentations that truly resonate."
+      }
+    },
+    {
+      "slide_number": 3,
+      "layout": "table",
+      "title": "DhandaGrow AI: The Smart Solution for Marketing Teams",
+      "subtitle": "Transforming Presentation Workflow with Intelligent Automation",
+      "image_url": "/api/v1/ppt/21962d62417e/slides/3.png",
+      "speaker_notes": "DhandaGrow AI directly addresses these pain points by offering a streamlined, intelligent platform for presentation generation, saving time and ensuring quality.",
+      "content": {
+        "slide_number": 3,
+        "layout": "table",
+        "title": "DhandaGrow AI: The Smart Solution for Marketing Teams",
+        "subtitle": "Transforming Presentation Workflow with Intelligent Automation",
+        "bullets": [],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": {
+          "headers": [
+            "Feature",
+            "Traditional Method",
+            "DhandaGrow AI"
+          ],
+          "rows": [
+            [
+              "Creation Speed",
+              "Hours/Days",
+              "Minutes"
+            ],
+            [
+              "Customization",
+              "Manual, Limited",
+              "AI-Driven, Tailored"
+            ],
+            [
+              "Brand Consistency",
+              "Prone to Variation",
+              "Automated, Unified"
+            ],
+            [
+              "Data Integration",
+              "Manual Copy/Paste",
+              "Seamless, Dynamic"
+            ]
+          ]
+        },
+        "timeline": [],
+        "speaker_notes": "DhandaGrow AI directly addresses these pain points by offering a streamlined, intelligent platform for presentation generation, saving time and ensuring quality."
+      }
+    },
+    {
+      "slide_number": 4,
+      "layout": "chart",
+      "title": "Demonstrating Real-World Impact and User Adoption",
+      "subtitle": "Key Metrics from DhandaGrow AI's Growing User Base",
+      "image_url": "/api/v1/ppt/21962d62417e/slides/4.png",
+      "speaker_notes": "Our growth trajectory clearly shows that DhandaGrow AI is resonating with marketing professionals, delivering tangible benefits and efficiency across their workflows.",
+      "content": {
+        "slide_number": 4,
+        "layout": "chart",
+        "title": "Demonstrating Real-World Impact and User Adoption",
+        "subtitle": "Key Metrics from DhandaGrow AI's Growing User Base",
+        "bullets": [
+          "Rapid user adoption demonstrates strong market demand for AI-powered presentation tools.",
+          "Our platform consistently delivers significant time savings for marketing professionals.",
+          "Clients report enhanced presentation quality and improved audience engagement.",
+          "Positive feedback drives continuous product development and feature enhancements."
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": {
+          "title": "Quarterly User Growth (Thousands)",
+          "chart_type": "column",
+          "categories": [
+            "Q1 2023",
+            "Q2 2023",
+            "Q3 2023",
+            "Q4 2023",
+            "Q1 2024"
+          ],
+          "series": [
+            {
+              "name": "Active Users",
+              "values": [
+                15.5,
+                28.2,
+                45.1,
+                72.8,
+                110.5
+              ]
+            }
+          ]
+        },
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "Our growth trajectory clearly shows that DhandaGrow AI is resonating with marketing professionals, delivering tangible benefits and efficiency across their workflows."
+      }
+    },
+    {
+      "slide_number": 5,
+      "layout": "bullets",
+      "title": "Empowering Your Marketing Strategy with AI",
+      "subtitle": "DhandaGrow AI: The Future of Professional Presentations",
+      "image_url": "/api/v1/ppt/21962d62417e/slides/5.png",
+      "speaker_notes": "DhandaGrow AI is more than just a tool; it's a strategic partner for every marketing professional looking to elevate their presentations and achieve greater success.",
+      "content": {
+        "slide_number": 5,
+        "layout": "bullets",
+        "title": "Empowering Your Marketing Strategy with AI",
+        "subtitle": "DhandaGrow AI: The Future of Professional Presentations",
+        "bullets": [
+          "DhandaGrow AI instantly generates professional, customized presentations, saving valuable time.",
+          "Ensure brand consistency and tailor content precisely for every target audience.",
+          "Leverage AI to transform complex data into compelling, visually engaging narratives.",
+          "Join leading marketing teams who are already experiencing enhanced productivity and impact."
+        ],
+        "left_heading": "",
+        "left_points": [],
+        "right_heading": "",
+        "right_points": [],
+        "stats": [],
+        "chart": null,
+        "table": null,
+        "timeline": [],
+        "speaker_notes": "DhandaGrow AI is more than just a tool; it's a strategic partner for every marketing professional looking to elevate their presentations and achieve greater success."
+      }
+    }
+  ],
+  "download_url": "/api/v1/ppt/21962d62417e/download",
+  "preview_url": "/api/v1/ppt/21962d62417e/preview"
+}
