@@ -37,6 +37,11 @@ class InfluencerOnboardingService:
                 detail="Username is required."
             )
         normalized = username.strip().lstrip("@").lower()
+        if not normalized:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Username cannot be just '@'. Please enter a valid handle."
+            )
         if len(normalized) < 3 or len(normalized) > 30:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -55,15 +60,58 @@ class InfluencerOnboardingService:
         return normalized
 
     @classmethod
+    async def generate_username_suggestions(cls, base_username: str, user_id: Optional[str] = None) -> List[str]:
+        """Generate alternative available username recommendations when handle is taken."""
+        import random
+        base = base_username.strip().lstrip("@").lower()
+        if not base:
+            base = "creator"
+        base = base[:20]
+
+        candidates = [
+            f"{base}_official",
+            f"{base}_creator",
+            f"{base}101",
+            f"the_{base}",
+            f"{base}2026",
+            f"{base}_hq",
+            f"{base}_vibe",
+            f"{base}{random.randint(10, 99)}",
+            f"{base}_{random.randint(1, 99)}",
+            f"{base}{random.randint(100, 999)}",
+        ]
+
+        suggestions: List[str] = []
+        for cand in candidates:
+            if len(cand) < 3 or len(cand) > 30 or cand in RESERVED_USERNAMES or not USERNAME_REGEX.match(cand):
+                continue
+            is_taken = await InfluencerOnboardingRepository.check_username_exists(cand, exclude_user_id=user_id)
+            if not is_taken and cand not in suggestions:
+                suggestions.append(cand)
+                if len(suggestions) >= 4:
+                    break
+        return suggestions
+
+    @classmethod
     async def check_username_availability(cls, raw_username: str, user_id: Optional[str] = None) -> UsernameCheckResponse:
         """Check format and database availability for a creator username."""
+        clean = raw_username.strip().lstrip("@").lower()
+        if not clean:
+            return UsernameCheckResponse(
+                available=False,
+                username=raw_username,
+                message="Username cannot be just '@'. Please enter a valid handle.",
+                suggestions=[]
+            )
+
         try:
             normalized = cls.validate_username_format(raw_username)
         except HTTPException as exc:
             return UsernameCheckResponse(
                 available=False,
                 username=raw_username,
-                message=exc.detail
+                message=exc.detail,
+                suggestions=[]
             )
 
         exists = await InfluencerOnboardingRepository.check_username_exists(
@@ -71,16 +119,19 @@ class InfluencerOnboardingService:
             exclude_user_id=user_id
         )
         if exists:
+            suggestions = await cls.generate_username_suggestions(normalized, user_id=user_id)
             return UsernameCheckResponse(
                 available=False,
                 username=normalized,
-                message=f"The username '@{normalized}' is already taken."
+                message=f"The username '@{normalized}' is already taken.",
+                suggestions=suggestions
             )
 
         return UsernameCheckResponse(
             available=True,
             username=normalized,
-            message=f"The username '@{normalized}' is available!"
+            message=f"The username '@{normalized}' is available!",
+            suggestions=[]
         )
 
     @classmethod

@@ -16,6 +16,10 @@ from app.schemas.influencer_dashboard import (
 from bson import ObjectId
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any
+import re
+from app.schemas.influencer_onboarding import UsernameCheckResponse
+from app.services.influencer_onboarding_service import InfluencerOnboardingService
+from app.repositories.influencer_onboarding_repository import InfluencerOnboardingRepository
 
 router = APIRouter(tags=["Influencer Profile & Dashboard"])
 
@@ -558,6 +562,16 @@ async def get_my_profile(current_user: CurrentUser = Depends(get_current_user)):
 # 2. PROFILE UPDATE
 # =====================================================================
 
+@router.get("/influencer/check-username", response_model=UsernameCheckResponse)
+@router.get("/influencers/check-username", response_model=UsernameCheckResponse)
+async def check_creator_username(
+    username: str = Query(..., min_length=1, max_length=50, description="Proposed creator handle"),
+    current_user: CurrentUser = Depends(get_current_user)
+):
+    user_id = str(getattr(current_user, "id", None) or (current_user.get("id") if isinstance(current_user, dict) else None))
+    return await InfluencerOnboardingService.check_username_availability(username, user_id=user_id)
+
+
 @router.put("/influencer/profile/me")
 @router.post("/influencer/profile/me")
 @router.put("/influencer/profile")
@@ -604,6 +618,92 @@ async def update_my_profile(profile_data: dict, current_user: CurrentUser = Depe
 
     if clean_input.get("location") and any(bad in str(clean_input["location"]).lower() for bad in ["none", "null"]):
         clean_input["location"] = "India"
+
+    # =========================================================================
+    # BACKEND VALIDATION RULES
+    # =========================================================================
+    # 1. Full Name validation (2-100 characters)
+    name_check = clean_input.get("fullName") or clean_input.get("full_name")
+    if name_check is not None:
+        trimmed_name = str(name_check).strip()
+        if len(trimmed_name) < 2:
+            raise HTTPException(status_code=400, detail="Full name must be at least 2 characters long.")
+        if len(trimmed_name) > 100:
+            raise HTTPException(status_code=400, detail="Full name cannot exceed 100 characters.")
+        clean_input["fullName"] = trimmed_name
+        clean_input["full_name"] = trimmed_name
+
+    # 2. Username validation (required, 3-30 chars, alphanumeric + dots/underscores, uniqueness)
+    if "username" in clean_input:
+        raw_u = clean_input.get("username")
+        if raw_u is None or str(raw_u).strip() == "":
+            raise HTTPException(status_code=400, detail="Username is required.")
+        u_name = str(raw_u).lstrip("@").strip()
+        if not u_name:
+            raise HTTPException(status_code=400, detail="Username cannot be just '@'. Please enter a valid handle.")
+        if len(u_name) < 3 or len(u_name) > 30:
+            raise HTTPException(status_code=400, detail="Username must be between 3 and 30 characters long.")
+        if not re.match(r"^[a-zA-Z0-9._]+$", u_name):
+            raise HTTPException(status_code=400, detail="Username can only contain alphanumeric characters, dots, and underscores.")
+        # Duplicate check across influencer_profiles and users
+        is_taken = await InfluencerOnboardingRepository.check_username_exists(username=u_name, exclude_user_id=user_id)
+        if is_taken:
+            raise HTTPException(status_code=400, detail=f"The username '@{u_name}' is already taken by another creator.")
+        clean_input["username"] = u_name
+
+    # 3. Bio validation (max 1000 characters)
+    if "bio" in clean_input and clean_input["bio"]:
+        if len(str(clean_input["bio"])) > 1000:
+            raise HTTPException(status_code=400, detail="Bio cannot exceed 1000 characters.")
+
+    # 4. Average Engagement Rate validation (0% - 100% ONLY)
+    if "engagement_rate" in clean_input and clean_input["engagement_rate"] not in (None, ""):
+        try:
+            eng_val = float(clean_input["engagement_rate"])
+            if eng_val < 0 or eng_val > 100:
+                raise HTTPException(
+                    status_code=400, 
+                    detail="Average Engagement Rate must be a valid percentage between 0% and 100%."
+                )
+            clean_input["engagement_rate"] = round(eng_val, 2)
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="Invalid value for Average Engagement Rate.")
+
+    # 5. Total Follower Count validation (0 - 1,000,000,000)
+    if "follower_count" in clean_input and clean_input["follower_count"] not in (None, ""):
+        try:
+            followers_val = int(clean_input["follower_count"])
+            if followers_val < 0:
+                raise HTTPException(status_code=400, detail="Follower count cannot be negative.")
+            if followers_val > 1_000_000_000:
+                raise HTTPException(status_code=400, detail="Follower count cannot exceed 1,000,000,000.")
+            clean_input["follower_count"] = followers_val
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="Invalid value for Follower count.")
+
+    # 6. Expected Rate per Reel validation (0 - 50,000,000)
+    for price_key in ["expectedPricePerPost", "expected_rate", "expected_price_per_post"]:
+        if price_key in clean_input and clean_input[price_key] not in (None, ""):
+            try:
+                rate_val = float(clean_input[price_key])
+                if rate_val < 0:
+                    raise HTTPException(status_code=400, detail="Expected rate per reel cannot be negative.")
+                if rate_val > 50_000_000:
+                    raise HTTPException(status_code=400, detail="Expected rate per reel cannot exceed ₹5,00,00,000.")
+                clean_input[price_key] = rate_val
+            except (ValueError, TypeError):
+                raise HTTPException(status_code=400, detail=f"Invalid value for {price_key}.")
+
+    # 7. Social profile URLs format validation
+    url_pattern = re.compile(r"^https?://[^\s/$.?#].[^\s]*$", re.IGNORECASE)
+    for social_url_key in ["instagram_url", "facebook_url", "linkedin_url", "youtube_url"]:
+        if clean_input.get(social_url_key):
+            raw_url = str(clean_input[social_url_key]).strip()
+            if raw_url and not url_pattern.match(raw_url) and not raw_url.startswith("@"):
+                raise HTTPException(
+                    status_code=400, 
+                    detail=f"Invalid URL format for {social_url_key.replace('_', ' ').title()}."
+                )
 
     merged = dict(existing) if existing else {
         "user_id": user_id,
