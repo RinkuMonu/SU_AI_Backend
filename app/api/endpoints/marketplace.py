@@ -1,0 +1,368 @@
+"""Business-Influencer Marketplace Connection API endpoints."""
+
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+
+from app.core.security import CurrentUser, get_current_user, require_businessman, require_influencer
+from app.schemas.marketplace import (
+    BusinessRespondPayload,
+    CollaborationRequestCreate,
+    InfluencerRespondPayload,
+    MarketplaceChatMessageCreate,
+    StatusTransitionPayload,
+)
+from app.services.influencer_dashboard_service import (
+    InfluencerDashboardService,
+    STANDARD_BUSINESS_CATEGORIES,
+    sanitize_string_list,
+)
+from app.services.marketplace_service import MarketplaceService
+from app.core.database import get_database
+
+router = APIRouter(tags=["Marketplace Connection"])
+notifications_router = APIRouter(tags=["User Notifications"])
+
+
+# =====================================================================
+# 1. DYNAMIC DISCOVERY (BUSINESS <-> INFLUENCER)
+# =====================================================================
+
+@router.get("/categories")
+async def get_marketplace_categories():
+    return {"success": True, "data": STANDARD_BUSINESS_CATEGORIES}
+
+
+@router.get("/discover")
+async def discover_influencers_for_business(
+    search: Optional[str] = Query(None, description="Search by influencer name, username, or bio"),
+    niche: Optional[str] = Query(None, description="Filter by niche/category"),
+    category: Optional[str] = Query(None, description="Alias for niche filter"),
+    location: Optional[str] = Query(None, description="Filter by location"),
+    verification_status: Optional[str] = Query(None, description="VERIFIED, PENDING, or UNVERIFIED"),
+    is_verified: Optional[bool] = Query(None, description="Filter strictly verified influencers"),
+    platform: Optional[str] = Query(None, description="instagram, youtube, facebook, linkedin"),
+    min_followers: Optional[int] = Query(None, ge=0),
+    max_followers: Optional[int] = Query(None, ge=0),
+    min_engagement: Optional[float] = Query(None, ge=0, le=100),
+    sort_by: Optional[str] = Query("completion", description="completion, followers, engagement, verified, recent"),
+    page: int = Query(1, ge=1),
+    limit: int = Query(12, ge=1, le=50),
+    current_user: CurrentUser = Depends(require_businessman),
+):
+    result = await MarketplaceService.discover_influencers(
+        business_user_id=str(current_user.id),
+        search=search,
+        niche=niche or category,
+        location=location,
+        verification_status=verification_status,
+        is_verified=is_verified,
+        platform=platform,
+        min_followers=min_followers,
+        max_followers=max_followers,
+        min_engagement=min_engagement,
+        sort_by=sort_by,
+        page=page,
+        limit=limit,
+    )
+    return {"success": True, "data": result}
+
+
+@router.get("/influencers/{influencer_id}")
+async def get_discoverable_influencer_detail(
+    influencer_id: str,
+    current_user: CurrentUser = Depends(require_businessman),
+):
+    card = await MarketplaceService.get_public_influencer_detail(
+        business_user_id=str(current_user.id),
+        influencer_id=influencer_id,
+    )
+    return {"success": True, "data": card}
+
+
+@router.get("/businesses")
+async def discover_businesses_for_influencer(
+    category: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    location: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    limit: int = Query(12, ge=1, le=50),
+    current_user: CurrentUser = Depends(require_influencer),
+):
+    user_id = str(current_user.id)
+    db = get_database()
+    profile_doc = await db["influencer_profiles"].find_one({"user_id": user_id}) or {}
+    niches = sanitize_string_list(profile_doc.get("niches"), max_items=10)
+    if not niches and profile_doc.get("primary_niche"):
+        niches = [str(profile_doc["primary_niche"])]
+
+    res = await InfluencerDashboardService.list_recommended_businesses(
+        user_id=user_id,
+        category=category,
+        search=search,
+        location=location,
+        page=page,
+        limit=limit,
+        creator_niches=niches,
+        db=db,
+    )
+    return {"success": True, **res, "data": res}
+
+
+@router.get("/businesses/{business_id}")
+async def get_discoverable_business_detail(
+    business_id: str,
+    current_user: CurrentUser = Depends(require_influencer),
+):
+    card = await MarketplaceService.get_public_business_detail(
+        influencer_user_id=str(current_user.id),
+        business_id=business_id,
+    )
+    return {"success": True, "data": card}
+
+
+# =====================================================================
+# 2. SHARED COLLABORATION REQUESTS & STATUS LIFECYCLE
+# =====================================================================
+
+@router.post("/collaborations", status_code=status.HTTP_201_CREATED)
+@router.post("/hiring", status_code=status.HTTP_201_CREATED)
+async def create_collaboration_request(
+    payload: CollaborationRequestCreate,
+    current_user: CurrentUser = Depends(require_businessman),
+):
+    created = await MarketplaceService.create_collaboration_request(
+        business_user_id=str(current_user.id),
+        payload_data=payload.model_dump(),
+    )
+    return {
+        "success": True,
+        "message": "Collaboration request sent successfully",
+        "data": created,
+    }
+
+
+@router.get("/collaborations")
+@router.get("/hiring")
+async def list_my_collaborations_and_requests(
+    status_filter: Optional[str] = Query(None, alias="status"),
+    search: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=50),
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    role = str(getattr(current_user, "role", "") or "").lower()
+    if role not in {"businessman", "business", "merchant", "brand", "influencer", "creator", "admin"}:
+        raise HTTPException(status_code=403, detail="Role selection required to view collaborations.")
+    res = await MarketplaceService.list_collaboration_requests(
+        user_id=str(current_user.id),
+        user_role=role,
+        status_filter=status_filter,
+        search=search,
+        page=page,
+        limit=limit,
+    )
+    return {"success": True, "data": res["items"], "items": res["items"], "pagination": res["pagination"]}
+
+
+@router.get("/collaborations/{request_id}")
+@router.get("/hiring/{request_id}")
+async def get_collaboration_request_detail(
+    request_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    role = str(getattr(current_user, "role", "") or "").lower()
+    detail = await MarketplaceService.get_collaboration_request_detail(
+        request_id=request_id,
+        user_id=str(current_user.id),
+        user_role=role,
+    )
+    return {"success": True, "data": detail}
+
+
+@router.put("/collaborations/{request_id}/respond")
+@router.post("/collaborations/{request_id}/respond")
+@router.put("/hiring/{request_id}/respond")
+@router.post("/hiring/{request_id}/respond")
+async def influencer_respond_to_request(
+    request_id: str,
+    payload: InfluencerRespondPayload,
+    current_user: CurrentUser = Depends(require_influencer),
+):
+    updated = await MarketplaceService.respond_as_influencer(
+        request_id=request_id,
+        user_id=str(current_user.id),
+        payload_data=payload.model_dump(),
+    )
+    return {
+        "success": True,
+        "message": f"Collaboration request updated to {updated['status']}",
+        "data": updated,
+        "hiring_request": updated,
+    }
+
+
+@router.put("/collaborations/{request_id}/business-respond")
+@router.post("/collaborations/{request_id}/business-respond")
+@router.put("/hiring/{request_id}/business-respond")
+@router.post("/hiring/{request_id}/business-respond")
+async def business_respond_to_request(
+    request_id: str,
+    payload: BusinessRespondPayload,
+    current_user: CurrentUser = Depends(require_businessman),
+):
+    updated = await MarketplaceService.respond_as_business(
+        request_id=request_id,
+        user_id=str(current_user.id),
+        payload_data=payload.model_dump(),
+    )
+    return {
+        "success": True,
+        "message": f"Collaboration request updated to {updated['status']}",
+        "data": updated,
+        "hiring_request": updated,
+    }
+
+
+@router.patch("/collaborations/{request_id}/status")
+@router.put("/collaborations/{request_id}/status")
+async def update_collaboration_request_status(
+    request_id: str,
+    payload: StatusTransitionPayload,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    role = str(getattr(current_user, "role", "") or "").lower()
+    updated = await MarketplaceService.transition_status(
+        request_id=request_id,
+        actor_user_id=str(current_user.id),
+        actor_role=role,
+        target_status=payload.status,
+        proposed_budget=payload.proposed_budget,
+        proposed_terms=payload.proposed_terms,
+        proposed_deliverables=payload.proposed_deliverables,
+        proposed_timeline=payload.proposed_timeline,
+        note=payload.note,
+    )
+    return {
+        "success": True,
+        "message": f"Collaboration status updated to {updated['status']}",
+        "data": updated,
+    }
+
+
+# =====================================================================
+# 3. COLLABORATION CHAT ACCESS (UNLOCKED AFTER ACCEPTANCE)
+# =====================================================================
+
+@router.get("/collaborations/{request_id}/chat")
+@router.get("/hiring/{request_id}/chat")
+async def get_collaboration_chat(
+    request_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    role = str(getattr(current_user, "role", "") or "").lower()
+    conv = await MarketplaceService.get_collaboration_chat_room(
+        request_id=request_id,
+        user_id=str(current_user.id),
+        user_role=role,
+    )
+    return {"success": True, "data": conv}
+
+
+@router.get("/collaborations/{request_id}/messages")
+@router.get("/hiring/{request_id}/messages")
+async def list_collaboration_chat_messages(
+    request_id: str,
+    limit: int = Query(50, ge=1, le=100),
+    before_id: Optional[str] = Query(None),
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    role = str(getattr(current_user, "role", "") or "").lower()
+    msgs = await MarketplaceService.list_collaboration_messages(
+        request_id=request_id,
+        user_id=str(current_user.id),
+        user_role=role,
+        limit=limit,
+        before_id=before_id,
+    )
+    return {"success": True, "data": msgs}
+
+
+@router.post("/collaborations/{request_id}/messages")
+@router.post("/hiring/{request_id}/messages")
+async def send_collaboration_chat_message(
+    request_id: str,
+    payload: MarketplaceChatMessageCreate,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    role = str(getattr(current_user, "role", "") or "").lower()
+    msg = await MarketplaceService.send_collaboration_message(
+        request_id=request_id,
+        user_id=str(current_user.id),
+        user_role=role,
+        message=payload.message,
+        attachments=payload.attachments,
+    )
+    return {"success": True, "data": msg}
+
+
+# =====================================================================
+# 4. SHARED USER NOTIFICATIONS (BUSINESS & INFLUENCER)
+# =====================================================================
+
+@notifications_router.get("")
+async def list_my_notifications(
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=50),
+    unread_only: bool = Query(False),
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    res = await InfluencerDashboardService.list_notifications(
+        user_id=str(current_user.id),
+        page=page,
+        limit=limit,
+        unread_only=unread_only,
+    )
+    return {"success": True, **res, "data": res}
+
+
+@notifications_router.get("/unread-count")
+async def get_my_unread_notifications_count(
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    unread_count = await InfluencerDashboardService.get_unread_notification_count(str(current_user.id))
+    return {"success": True, "unread_count": unread_count, "data": {"unread_count": unread_count}}
+
+
+@notifications_router.post("/read-all")
+@notifications_router.patch("/read-all")
+async def mark_all_my_notifications_read(
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    res = await InfluencerDashboardService.mark_all_notifications_read(str(current_user.id))
+    return {"success": True, **res, "data": res}
+
+
+@notifications_router.get("/{notification_id}")
+async def get_my_notification_detail(
+    notification_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    notif = await InfluencerDashboardService.get_notification_detail(
+        user_id=str(current_user.id),
+        notification_id=notification_id,
+    )
+    return {"success": True, "notification": notif, "data": notif}
+
+
+@notifications_router.patch("/{notification_id}/read")
+@notifications_router.post("/{notification_id}/read")
+async def mark_my_notification_read(
+    notification_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    res = await InfluencerDashboardService.mark_notification_read(
+        user_id=str(current_user.id),
+        notification_id=notification_id,
+    )
+    return {"success": True, **res, "data": res}
+

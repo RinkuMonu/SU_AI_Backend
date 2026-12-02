@@ -1,66 +1,114 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from app.core.security import get_current_user, CurrentUser
-from app.core.database import get_database
+from fastapi import APIRouter, Depends
 from bson import ObjectId
+
+from app.core.security import require_influencer, CurrentUser
+from app.core.database import get_database
+from app.services.influencer_dashboard_service import (
+    InfluencerDashboardService,
+    COMPLETED_COLLABORATION_STATUSES,
+    VERIFIED_PAID_EARNING_STATUSES,
+    EXCLUDED_EARNING_STATUSES,
+    safe_float,
+    to_iso,
+)
 
 router = APIRouter(prefix="/influencer/earnings", tags=["Influencer Earnings"])
 
+
 @router.get("")
-async def get_my_earnings(current_user: CurrentUser = Depends(get_current_user)):
-    if current_user.role != "influencer":
-        return {"success": False, "message": "Only influencers can access", "data": {"earnings": [], "summary": {"total_pending": 0, "total_paid": 0, "total_earned": 0}}}
-        
+async def get_my_earnings(current_user: CurrentUser = Depends(require_influencer)):
+    """Return authoritative verified/paid and pending earnings for the authenticated influencer."""
+    user_id = str(current_user.id)
     db = get_database()
-    collabs_cursor = db["collaborations"].find({"influencer_id": current_user.id}).sort("created_at", -1)
-    collabs = await collabs_cursor.to_list(length=100)
-    
+    profile_doc = await db["influencer_profiles"].find_one({"user_id": user_id})
+
+    stats = await InfluencerDashboardService.compute_statistics(
+        user_id=user_id,
+        profile_doc=profile_doc,
+        db=db,
+    )
+
     earnings = []
-    total_pending = 0
-    total_paid = 0
-    
-    for c in collabs:
-        status_val = "pending"
-        if c.get("status") in ["published", "completed"]:
-            status_val = "approved"  # or paid
-            
-        camp_name = "Unknown Campaign"
-        business_name = "Unknown Brand"
-        
-        camp = await db["campaigns"].find_one({"_id": ObjectId(c["campaign_id"])})
-        if camp:
-            camp_name = camp.get("name", camp.get("title", "Unnamed Campaign"))
-            biz_id = camp.get("business_id")
-            if biz_id and ObjectId.is_valid(biz_id):
-                biz = await db["businesses"].find_one({"_id": ObjectId(biz_id)})
-                if biz:
-                    business_name = biz.get("name", "Unknown Brand")
-                    
-        amt = c.get("agreed_price", 0)
-        
-        if status_val == "pending":
-            total_pending += amt
+    seen_ids = set()
+
+    # 1. Verified/tracked records in influencer_earnings
+    e_docs = await db["influencer_earnings"].find(
+        {"influencer_id": {"$in": list(stats["candidate_strings"])}}
+    ).sort("created_at", -1).to_list(length=200)
+    for e in e_docs:
+        eid = str(e["_id"])
+        st = str(e.get("status") or "pending").lower()
+        amt = safe_float(e.get("amount") or e.get("net_amount"), 0.0)
+        if e.get("collaboration_id"):
+            seen_ids.add(str(e["collaboration_id"]))
+        earnings.append(
+            {
+                "id": eid,
+                "collaboration_id": str(e.get("collaboration_id") or ""),
+                "campaign_name": e.get("campaign_title") or e.get("campaign_name") or "Brand Collaboration",
+                "business_name": e.get("business_name") or "Brand Partner",
+                "amount": amt,
+                "status": st,
+                "created_at": to_iso(e.get("created_at")),
+            }
+        )
+
+    # 2. Collaborations not already represented in influencer_earnings
+    for c in stats["raw_collabs"]:
+        cid = str(c["_id"])
+        if cid in seen_ids:
+            continue
+        st = str(c.get("status") or "").lower()
+        pay_st = str(c.get("payment_status") or "").lower()
+        if st in COMPLETED_COLLABORATION_STATUSES and pay_st not in EXCLUDED_EARNING_STATUSES:
+            display_status = "paid"
+        elif pay_st in VERIFIED_PAID_EARNING_STATUSES:
+            display_status = "paid"
+        elif st in EXCLUDED_EARNING_STATUSES or pay_st in EXCLUDED_EARNING_STATUSES:
+            display_status = pay_st or st or "cancelled"
         else:
-            total_paid += amt
-            
-        earnings.append({
-            "id": str(c["_id"]),
-            "collaboration_id": str(c["_id"]),
-            "campaign_name": camp_name,
-            "business_name": business_name,
-            "amount": amt,
-            "status": status_val,
-            "created_at": c.get("created_at")
-        })
-        
+            display_status = "pending"
+
+        camp_name = c.get("title") or "Brand Collaboration"
+        business_name = c.get("brand_name") or "Brand Partner"
+
+        camp_id = str(c.get("campaign_id") or "")
+        if camp_id and ObjectId.is_valid(camp_id):
+            camp = await db["campaigns"].find_one({"_id": ObjectId(camp_id)})
+            if camp:
+                camp_name = camp.get("name") or camp.get("title") or camp_name
+                biz_id = str(camp.get("business_id") or c.get("business_id") or "")
+                if biz_id and ObjectId.is_valid(biz_id):
+                    biz = await db["businesses"].find_one({"_id": ObjectId(biz_id)})
+                    if biz:
+                        business_name = biz.get("business_name") or biz.get("name") or business_name
+
+        amt = safe_float(c.get("payout_amount") or c.get("agreed_price") or c.get("amount"), 0.0)
+        earnings.append(
+            {
+                "id": cid,
+                "collaboration_id": cid,
+                "campaign_name": camp_name,
+                "business_name": business_name,
+                "amount": amt,
+                "status": display_status,
+                "created_at": to_iso(c.get("created_at")),
+            }
+        )
+
+    total_paid = stats["total_earnings"]
+    total_pending = stats["pending_payouts"]
+
     return {
-        "success": True, 
+        "success": True,
         "data": {
             "earnings": earnings,
             "summary": {
                 "total_pending": total_pending,
                 "total_paid": total_paid,
-                "total_earned": total_pending + total_paid
-            }
-        }
+                "total_earned": total_paid,
+                "currency": "INR",
+            },
+        },
     }
 

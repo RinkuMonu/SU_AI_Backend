@@ -60,42 +60,17 @@ async def submit_content(
     payload: dict,
     current_user: CurrentUser = Depends(get_current_user)
 ):
-    if current_user.role != "influencer":
-        return {"success": False, "message": "Only influencers can access", "data": []}
-        
-    db = get_database()
-    
-    if not ObjectId.is_valid(collaboration_id):
-        raise HTTPException(status_code=400, detail="Invalid ID")
-        
-    collab = await db["collaborations"].find_one({"_id": ObjectId(collaboration_id)})
-    if not collab:
-        raise HTTPException(status_code=404, detail="Collaboration not found")
-        
-    if collab["influencer_id"] != current_user.id:
-        raise HTTPException(status_code=403, detail="Not your collaboration")
-        
-    sub = ContentSubmission(
-        collaboration_id=collaboration_id,
-        influencer_id=current_user.id,
-        business_id=collab["business_id"],
-        content_type=payload.get("content_type", "image"),
-        media_url=payload.get("media_url", ""),
-        caption=payload.get("caption", ""),
-        hashtags=payload.get("hashtags", ""),
-        platform=payload.get("platform", "instagram")
+    if current_user.role not in {"influencer", "creator"}:
+        raise HTTPException(status_code=403, detail="Only influencers can submit campaign content")
+
+    from app.services.collaboration_workspace_service import CollaborationWorkspaceService
+    sub = await CollaborationWorkspaceService.submit_content(
+        collab_or_hr_id=collaboration_id,
+        user_id=str(current_user.id),
+        user_role=str(current_user.role),
+        payload=payload,
     )
-    
-    doc = sub.model_dump(by_alias=True, exclude={"id"})
-    await db["content_submissions"].insert_one(doc)
-    
-    # Update collaboration status
-    await db["collaborations"].update_one(
-        {"_id": ObjectId(collaboration_id)},
-        {"$set": {"status": "content_submitted", "updated_at": datetime.now(timezone.utc)}}
-    )
-    
-    return {"success": True, "message": "Content submitted for review"}
+    return {"success": True, "message": "Content submitted for review", "data": sub}
 
 @router.put("/{submission_id}/live-url")
 async def update_live_url(
@@ -103,31 +78,42 @@ async def update_live_url(
     payload: dict,
     current_user: CurrentUser = Depends(get_current_user)
 ):
-    if current_user.role != "influencer":
-        return {"success": False, "message": "Only influencers can access", "data": []}
-        
+    if current_user.role not in {"influencer", "creator"}:
+        raise HTTPException(status_code=403, detail="Only influencers can update live URLs")
+
     db = get_database()
+    if not ObjectId.is_valid(submission_id):
+        raise HTTPException(status_code=400, detail="Invalid submission ID")
     sub = await db["content_submissions"].find_one({"_id": ObjectId(submission_id)})
-    
-    if not sub or sub["influencer_id"] != current_user.id:
+
+    if not sub or str(sub.get("influencer_id")) != str(current_user.id):
         raise HTTPException(status_code=404, detail="Submission not found")
-        
+
+    from app.services.collaboration_workspace_service import validate_safe_file_url
+    live_url = validate_safe_file_url(str(payload.get("live_url") or ""), "live_url")
+    now = datetime.now(timezone.utc)
     await db["content_submissions"].update_one(
         {"_id": ObjectId(submission_id)},
         {
             "$set": {
-                "live_url": payload.get("live_url"),
-                "status": "published",
-                "published_at": datetime.now(timezone.utc)
+                "live_url": live_url,
+                "status": "PUBLISHED",
+                "published_at": now,
+                "updated_at": now,
             }
         }
     )
-    
-    # Update collaboration
-    await db["collaborations"].update_one(
-        {"_id": ObjectId(sub["collaboration_id"])},
-        {"$set": {"status": "completed", "updated_at": datetime.now(timezone.utc)}}
-    )
-    
+
+    if sub.get("collaboration_id") and ObjectId.is_valid(str(sub["collaboration_id"])):
+        await db["collaborations"].update_one(
+            {"_id": ObjectId(str(sub["collaboration_id"]))},
+            {"$set": {"status": "completed", "canonical_status": "COMPLETED", "updated_at": now}}
+        )
+    if sub.get("hiring_request_id") and ObjectId.is_valid(str(sub["hiring_request_id"])):
+        await db["hiring_requests"].update_one(
+            {"_id": ObjectId(str(sub["hiring_request_id"]))},
+            {"$set": {"status": "COMPLETED", "completed_at": now, "updated_at": now}}
+        )
+
     return {"success": True, "message": "Live URL saved and collaboration marked as completed"}
 

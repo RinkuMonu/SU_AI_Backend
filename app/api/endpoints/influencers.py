@@ -1,35 +1,61 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from typing import Optional, List
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_businessman
 from app.core.database import get_database
 from app.services.influencer_service import InfluencerService
 from app.services.business_service import BusinessService
+from app.services.marketplace_service import MarketplaceService
 
 router = APIRouter(prefix="/influencers", tags=["Influencers"])
 
 @router.get("/discover")
 async def discover_influencers(
+    search: Optional[str] = None,
+    niche: Optional[str] = None,
     category: Optional[str] = None,
-    min_followers: Optional[int] = None,
+    min_followers: Optional[int] = Query(None, ge=0),
+    max_followers: Optional[int] = Query(None, ge=0),
+    min_engagement: Optional[float] = Query(None, ge=0, le=100),
     location: Optional[str] = None,
     platform: Optional[str] = None,
-    current_user = Depends(get_current_user)
+    verification_status: Optional[str] = None,
+    is_verified: Optional[bool] = None,
+    sort_by: Optional[str] = Query("completion"),
+    page: int = Query(1, ge=1),
+    limit: int = Query(12, ge=1, le=50),
+    current_user = Depends(require_businessman)
 ):
     business = await BusinessService.get_business_by_owner(str(current_user.id))
-    b_id = str(business.id) if business else None
-    if not b_id:
-        return {"success": False, "message": "No business profile found."}
-        
-    filters = {
-        "category": category,
-        "min_followers": min_followers,
-        "location": location,
-        "platform": platform
+    if not business:
+        return {
+            "success": True,
+            "data": [],
+            "items": [],
+            "pagination": {"page": page, "limit": limit, "total": 0, "total_pages": 1, "has_more": False},
+        }
+
+    result = await MarketplaceService.discover_influencers(
+        business_user_id=str(current_user.id),
+        search=search,
+        niche=niche or category,
+        location=location,
+        verification_status=verification_status,
+        is_verified=is_verified,
+        platform=platform,
+        min_followers=min_followers,
+        max_followers=max_followers,
+        min_engagement=min_engagement,
+        sort_by=sort_by,
+        page=page,
+        limit=limit,
+    )
+    return {
+        "success": True,
+        "data": result["items"],
+        "items": result["items"],
+        "pagination": result["pagination"],
     }
-    
-    influencers = await InfluencerService.discover_influencers(b_id, filters)
-    return {"success": True, "data": influencers}
 
 class InfluencerCreate(BaseModel):
     name: str
