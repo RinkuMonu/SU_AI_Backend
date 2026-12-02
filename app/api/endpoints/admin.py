@@ -1,53 +1,69 @@
-from fastapi import APIRouter, Depends
-from typing import List, Any
+from fastapi import APIRouter, Depends, HTTPException, Body
+from typing import List, Any, Dict
 from app.core.security import require_admin, CurrentUser
 from app.core.database import get_database
-from app.schemas.admin import AdminDashboardOverview, DashboardStats, AIUsageStats
+from app.schemas.admin import AdminDashboardOverview
 from app.services.admin_dashboard_service import AdminDashboardService
 
 router = APIRouter()
 
+
 @router.get("/dashboard/overview", response_model=AdminDashboardOverview)
 async def get_dashboard_overview(current_user: CurrentUser = Depends(require_admin)):
-    total_users = await AdminDashboardService.get_total_users()
-    total_businesses = await AdminDashboardService.get_total_businesses()
-    active_subscriptions = await AdminDashboardService.get_subscription_stats()
-    credits_used = await AdminDashboardService.get_credit_stats()
-    recent_users = await AdminDashboardService.get_recent_users()
-    recent_businesses = await AdminDashboardService.get_recent_businesses()
-    ai_usage = await AdminDashboardService.get_ai_usage()
-    
-    return AdminDashboardOverview(
-        stats=DashboardStats(
-            total_users=total_users,
-            total_businesses=total_businesses,
-            active_subscriptions=active_subscriptions,
-            credits_used=credits_used,
-        ),
-        ai_usage=AIUsageStats(**ai_usage),
-        recent_registrations=recent_users,
-        recent_businesses=recent_businesses
-    )
+    overview = await AdminDashboardService.get_full_dashboard_overview()
+    return AdminDashboardOverview(**overview)
+
 
 @router.get("/users")
 async def get_all_users(current_user: CurrentUser = Depends(require_admin)) -> Any:
-    db = get_database()
-    users_cursor = db["users"].find({}, {"hashed_password": 0})
-    users = await users_cursor.to_list(length=500)
-    for u in users:
-        u["id"] = str(u["_id"])
-        del u["_id"]
-    return users
+    return await AdminDashboardService.get_enriched_users()
+
+
+@router.get("/users/{user_id}")
+async def get_user_detail(user_id: str, current_user: CurrentUser = Depends(require_admin)) -> Any:
+    user = await AdminDashboardService.get_enriched_user_detail(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return user
+
 
 @router.get("/businesses")
 async def get_all_businesses(current_user: CurrentUser = Depends(require_admin)) -> Any:
-    db = get_database()
-    businesses_cursor = db["businesses"].find({})
-    businesses = await businesses_cursor.to_list(length=100)
-    for business in businesses:
-        business["id"] = str(business["_id"])
-        del business["_id"]
-    return businesses
+    return await AdminDashboardService.get_recent_businesses(limit=200)
+
+
+@router.get("/ai-analytics")
+async def get_admin_ai_analytics(current_user: CurrentUser = Depends(require_admin)) -> Any:
+    from app.core.config import settings
+    analytics = await AdminDashboardService.get_ai_analytics()
+    return {
+        **analytics,
+        "config": {
+            "provider": "openai",
+            "text_model": getattr(settings, "OPENAI_TEXT_MODEL", "gpt-4.1-mini"),
+            "image_model": getattr(settings, "OPENAI_IMAGE_MODEL", "gpt-image-1-mini"),
+            "reasoning_model": getattr(settings, "OPENAI_REASONING_MODEL", "gpt-4.1-mini"),
+        },
+    }
+
+
+@router.get("/billing/overview")
+async def get_admin_billing_overview(current_user: CurrentUser = Depends(require_admin)) -> Any:
+    return await AdminDashboardService.get_billing_overview()
+
+
+@router.get("/security/overview")
+async def get_admin_security_overview(current_user: CurrentUser = Depends(require_admin)) -> Any:
+    return await AdminDashboardService.get_security_and_activity(limit=30)
+
+
+@router.post("/security/audit")
+async def create_admin_security_audit(
+    payload: Dict[str, Any] = Body(...),
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    return await AdminDashboardService.record_admin_audit(payload)
+
 
 @router.get("/ai-config")
 async def get_admin_ai_config(current_user: CurrentUser = Depends(require_admin)) -> Any:
@@ -103,7 +119,6 @@ async def test_admin_ai_connectivity(current_user: CurrentUser = Depends(require
     except Exception as e:
         elapsed_ms = round((time.time() - t0) * 1000, 2)
         err_msg = str(e)
-        # Redact any accidental keys
         from app.ai.providers.openai_provider import sanitize_secrets
         return {
             "success": False,
