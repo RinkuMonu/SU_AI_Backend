@@ -1,8 +1,19 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from app.core.security import get_current_user, CurrentUser
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Body, status
+from app.core.security import get_current_user, require_influencer, CurrentUser
 from app.core.database import get_database
 from app.services.chat_service import ChatService
 from app.services.chat_ws_manager import chat_ws_manager
+from app.services.influencer_dashboard_service import (
+    InfluencerDashboardService,
+    STANDARD_BUSINESS_CATEGORIES,
+    calculate_profile_completion_details,
+    calculate_profile_score,
+    sanitize_text,
+    sanitize_string_list,
+    validate_object_id,
+    utc_now,
+    to_iso,
+)
 from app.schemas.influencer_dashboard import (
     InfluencerDashboardResponse,
     InfluencerDashboardData,
@@ -11,12 +22,21 @@ from app.schemas.influencer_dashboard import (
     BrandOfferSummary,
     EarningsSummary,
     PerformanceMetrics,
-    RecentActivityItem
+    RecentActivityItem,
+    DashboardStatistics,
+    SaveBusinessRequest,
+    ActivityListResponse,
+    NotificationListResponse,
+    ProfileCompletionResponse,
+    ProfileVerificationResponse,
 )
 from bson import ObjectId
 from datetime import datetime, timezone, timedelta
+from pathlib import Path
 from typing import Optional, List, Dict, Any
+import os
 import re
+import uuid
 from app.schemas.influencer_onboarding import UsernameCheckResponse
 from app.services.influencer_onboarding_service import InfluencerOnboardingService
 from app.repositories.influencer_onboarding_repository import InfluencerOnboardingRepository
@@ -400,64 +420,57 @@ PLATFORM_DEFAULT_OPPORTUNITIES = [
 # DYNAMIC PROFILE COMPLETION
 # =====================================================================
 
-def calculate_profile_completion(data: Dict[str, Any]) -> int:
-    score = 0
-    if data.get("full_name") or data.get("fullName"):
-        score += 15
-    if data.get("username"):
-        score += 15
-    bio = data.get("bio")
-    if bio and len(str(bio).strip()) >= 3:
-        score += 15
-    if data.get("category") or data.get("primary_niche") or (data.get("niches") and len(data.get("niches")) > 0):
-        score += 15
-    loc = data.get("location")
-    if loc and len(str(loc).strip()) >= 2:
-        score += 10
-    img = data.get("profile_image") or data.get("profileImageUrl")
-    if img and len(str(img).strip()) >= 4:
-        score += 15
-    if data.get("gender"):
-        score += 5
-
-    has_social = False
-    if any(data.get(f) for f in ["instagram_url", "facebook_url", "linkedin_url", "youtube_url", "tiktok_url"]):
-        has_social = True
-    else:
-        socials = data.get("social_accounts") or {}
-        if isinstance(socials, dict):
-            for p, info in socials.items():
-                if isinstance(info, dict) and (info.get("connected") or info.get("url") or info.get("handle") or info.get("verified")):
-                    has_social = True
-                    break
-    if has_social:
-        score += 10
-
-    return min(max(score, 0), 100)
+def calculate_profile_completion(
+    data: Dict[str, Any],
+    user_doc: Optional[Dict[str, Any]] = None,
+    social_connections: Optional[List[Dict[str, Any]]] = None,
+) -> int:
+    details = calculate_profile_completion_details(data, user_doc, social_connections)
+    return details["completion_percentage"]
 
 
-def format_influencer_profile(doc: Dict[str, Any], user_doc: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def format_influencer_profile(
+    doc: Dict[str, Any],
+    user_doc: Optional[Dict[str, Any]] = None,
+    completion_details: Optional[Dict[str, Any]] = None,
+    ver_status: Optional[str] = None,
+    connected_platforms: Optional[List[str]] = None,
+) -> Dict[str, Any]:
     u = user_doc or {}
     user_id = str(doc.get("user_id") or u.get("_id") or "")
     profile_id = str(doc.get("_id") or doc.get("id") or user_id)
 
-    full_name = doc.get("full_name") or doc.get("fullName") or u.get("name") or u.get("fullName") or ""
+    full_name = doc.get("full_name") or doc.get("fullName") or doc.get("name") or u.get("name") or u.get("fullName") or ""
     username = doc.get("username") or u.get("username") or ""
     if username and isinstance(username, str):
         username = username.lstrip("@")
 
     bio = doc.get("bio") or ""
-    niches = doc.get("niches", [])
-    primary_niche = doc.get("primary_niche") or doc.get("category") or (niches[0] if niches else "Boutique and Fashion")
-    category = normalize_business_category(primary_niche)
+    niches = doc.get("niches") if isinstance(doc.get("niches"), list) else []
+    niches = [str(n).strip() for n in niches if str(n).strip()]
+    primary_niche = doc.get("primary_niche") or doc.get("category") or (niches[0] if niches else "")
+    category = doc.get("category") or (normalize_business_category(primary_niche) if primary_niche else "")
 
-    location = doc.get("location") or "India"
+    location = doc.get("location") or doc.get("city") or ""
     if any(bad in str(location).lower() for bad in ["none", "null"]):
-        location = "India"
+        location = ""
 
     gender = doc.get("gender") or ""
-    profile_image = doc.get("profile_image") or doc.get("profileImageUrl") or u.get("profileImageUrl") or u.get("image") or ""
-    cover_image = doc.get("cover_image") or ""
+    profile_image = (
+        doc.get("profile_image")
+        or doc.get("profileImageUrl")
+        or u.get("profile_image")
+        or u.get("profileImageUrl")
+        or u.get("image")
+        or ""
+    )
+    banner_image = (
+        doc.get("banner_image")
+        or doc.get("cover_image")
+        or doc.get("bannerImageUrl")
+        or doc.get("coverImageUrl")
+        or ""
+    )
 
     social_accounts = doc.get("social_accounts") or {}
     ig_data = social_accounts.get("instagram") or {}
@@ -470,60 +483,62 @@ def format_influencer_profile(doc: Dict[str, Any], user_doc: Optional[Dict[str, 
     linkedin_url = doc.get("linkedin_url") or li_data.get("url") or ""
     youtube_url = doc.get("youtube_url") or yt_data.get("url") or ""
 
-    followers = doc.get("follower_count") or doc.get("followers") or 25000
-    engagement_rate = doc.get("engagement_rate") or 4.2
-    profile_completion = calculate_profile_completion(doc)
+    followers = int(doc.get("follower_count") or doc.get("followers") or 0)
+    engagement_rate = float(doc.get("engagement_rate") or 0.0)
+    comp = completion_details or calculate_profile_completion_details(doc, user_doc)
+    profile_completion = comp["completion_percentage"]
+    portfolio = doc.get("portfolio") if isinstance(doc.get("portfolio"), list) else []
+    effective_ver = (ver_status or doc.get("verification_status") or "UNVERIFIED").upper()
+    conn_plats = connected_platforms if connected_platforms is not None else []
+    expected_rate = float(doc.get("expectedPricePerPost") or doc.get("expected_rate") or 0)
 
     return {
         "id": profile_id,
         "user_id": user_id,
+        "name": full_name,
         "fullName": full_name,
         "full_name": full_name,
         "username": username,
         "bio": bio,
-        "niches": niches if niches else [primary_niche],
+        "niches": niches if niches else ([primary_niche] if primary_niche else []),
         "primary_niche": primary_niche,
         "category": category,
         "location": location,
         "gender": gender,
         "profileImageUrl": profile_image,
         "profile_image": profile_image,
-        "coverImageUrl": cover_image,
-        "cover_image": cover_image,
+        "banner_image": banner_image or None,
+        "bannerImageUrl": banner_image,
+        "coverImageUrl": banner_image,
+        "cover_image": banner_image,
         "instagram_url": instagram_url,
         "facebook_url": facebook_url,
         "linkedin_url": linkedin_url,
         "youtube_url": youtube_url,
         "social_accounts": social_accounts,
+        "connected_platforms": conn_plats,
+        "verification_status": effective_ver,
+        "is_social_verified": effective_ver == "VERIFIED",
+        "portfolio": portfolio,
+        "portfolio_count": len(portfolio),
         "followers": followers,
         "follower_count": followers,
         "engagement_rate": engagement_rate,
-        "expectedPricePerPost": doc.get("expectedPricePerPost") or doc.get("expected_rate") or 5000,
-        "expected_rate": doc.get("expectedPricePerPost") or doc.get("expected_rate") or 5000,
+        "expectedPricePerPost": expected_rate,
+        "expected_rate": expected_rate,
         "avatar_url": profile_image,
+        "completion_percentage": profile_completion,
         "profile_completion": profile_completion,
         "profileCompletion": profile_completion,
-        "onboarding_status": doc.get("onboarding_status", "COMPLETED"),
-        "onboardingCompleted": doc.get("onboardingCompleted", True),
-        "status": doc.get("status", "ACTIVE")
+        "completion_breakdown": comp["breakdown"],
+        "onboarding_status": doc.get("onboarding_status", "COMPLETED" if username else "IN_PROGRESS"),
+        "onboardingCompleted": bool(doc.get("onboardingCompleted", bool(username))),
+        "status": doc.get("status", "ACTIVE"),
     }
 
 
-# =====================================================================
-# 1. PROFILE RETRIEVAL
-# =====================================================================
-
-@router.get("/influencer/profile/me")
-@router.get("/influencer/profile")
-@router.get("/influencers/profile")
-@router.get("/influencer/me")
-@router.get("/influencer")
-@router.get("/influencers/me")
-@router.get("/influencers/profile/me")
-async def get_my_profile(current_user: CurrentUser = Depends(get_current_user)):
-    user_id = str(getattr(current_user, "id", None) or (current_user.get("id") if isinstance(current_user, dict) else None))
+async def _get_or_create_influencer_context(user_id: str):
     db = get_database()
-
     user_doc = None
     if ObjectId.is_valid(user_id):
         user_doc = await db["users"].find_one({"_id": ObjectId(user_id)})
@@ -535,27 +550,140 @@ async def get_my_profile(current_user: CurrentUser = Depends(get_current_user)):
         profile_doc = await db["influencer_profiles"].find_one({"_id": ObjectId(user_id)})
 
     if not profile_doc:
-        now = datetime.now(timezone.utc)
+        now = utc_now()
         u_name = (user_doc.get("name") if user_doc else None) or (user_doc.get("fullName") if user_doc else None) or ""
         u_user = (user_doc.get("username") if user_doc else None) or ""
+        u_img = (user_doc.get("profileImageUrl") if user_doc else None) or (user_doc.get("image") if user_doc else None) or ""
         initial_doc = {
             "user_id": user_id,
             "full_name": u_name,
             "fullName": u_name,
             "username": u_user,
-            "category": "Boutique and Fashion",
-            "location": "India",
+            "category": "",
+            "primary_niche": "",
+            "niches": [],
+            "location": "",
             "bio": "",
+            "profile_image": u_img,
+            "banner_image": "",
+            "cover_image": "",
+            "portfolio": [],
             "social_accounts": {},
+            "onboarding_status": "COMPLETED" if u_user else "IN_PROGRESS",
             "status": "ACTIVE",
             "created_at": now,
-            "updated_at": now
+            "updated_at": now,
         }
         res = await db["influencer_profiles"].insert_one(initial_doc)
         profile_doc = await db["influencer_profiles"].find_one({"_id": res.inserted_id})
 
-    formatted = format_influencer_profile(profile_doc, user_doc)
+    ver_info = await InfluencerDashboardService.get_verification_and_social_status(
+        user_id=user_id,
+        profile_doc=profile_doc,
+        db=db,
+    )
+    comp = calculate_profile_completion_details(profile_doc, user_doc, ver_info["raw_connections"])
+    return db, user_doc, profile_doc, ver_info, comp
+
+
+async def _extract_image_value_from_request(request: Request, user_id: str, kind: str, fallback_keys: List[str]) -> str:
+    content_type = (request.headers.get("content-type") or "").lower()
+    if "multipart/form-data" in content_type:
+        form = await request.form()
+        upload = None
+        for fk in ["file", "image", *fallback_keys]:
+            candidate = form.get(fk)
+            if candidate is not None and hasattr(candidate, "read"):
+                upload = candidate
+                break
+            if isinstance(candidate, str) and candidate.strip():
+                return sanitize_text(candidate, 1000)
+
+        if upload is None:
+            raise HTTPException(status_code=400, detail="No image file or URL provided")
+
+        allowed_types = {"image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"}
+        if getattr(upload, "content_type", None) and upload.content_type.lower() not in allowed_types:
+            raise HTTPException(status_code=400, detail="Unsupported image format. Allowed: PNG, JPEG, WEBP, GIF.")
+
+        raw_bytes = await upload.read()
+        if not raw_bytes:
+            raise HTTPException(status_code=400, detail="Uploaded image file is empty")
+        if len(raw_bytes) > 5 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="Image size cannot exceed 5MB")
+
+        orig_name = getattr(upload, "filename", "") or "image.png"
+        ext = os.path.splitext(orig_name)[1].lower()
+        if ext not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+            ext = ".png"
+        save_dir = Path("uploads") / "influencers" / user_id
+        save_dir.mkdir(parents=True, exist_ok=True)
+        fname = f"{kind}_{uuid.uuid4().hex[:12]}{ext}"
+        with open(save_dir / fname, "wb") as f:
+            f.write(raw_bytes)
+        return f"/uploads/influencers/{user_id}/{fname}"
+
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+
+    if isinstance(payload, dict):
+        for k in [*fallback_keys, "url", "image_url", "imageUrl"]:
+            val = payload.get(k)
+            if isinstance(val, str) and val.strip():
+                cleaned = sanitize_text(val, 1200)
+                if cleaned.startswith(("http://", "https://", "/uploads/", "data:image/")):
+                    return cleaned
+                raise HTTPException(status_code=400, detail="Invalid image URL format")
+
+    raise HTTPException(status_code=400, detail="No valid image URL or file provided")
+
+
+# =====================================================================
+# 1. PROFILE RETRIEVAL & STATUS
+# =====================================================================
+
+@router.get("/influencer/profile/me")
+@router.get("/influencer/profile")
+@router.get("/influencers/profile")
+@router.get("/influencer/me")
+@router.get("/influencer")
+@router.get("/influencers/me")
+@router.get("/influencers/profile/me")
+async def get_my_profile(current_user: CurrentUser = Depends(require_influencer)):
+    user_id = str(getattr(current_user, "id", None) or (current_user.get("id") if isinstance(current_user, dict) else None))
+    _, user_doc, profile_doc, ver_info, comp = await _get_or_create_influencer_context(user_id)
+    formatted = format_influencer_profile(
+        profile_doc,
+        user_doc,
+        completion_details=comp,
+        ver_status=ver_info["verification_status"],
+        connected_platforms=ver_info["connected_platforms"],
+    )
     return {"success": True, "data": formatted}
+
+
+@router.get("/influencer/profile/completion", response_model=ProfileCompletionResponse)
+@router.get("/influencers/profile/completion", response_model=ProfileCompletionResponse)
+async def get_profile_completion_status(current_user: CurrentUser = Depends(require_influencer)):
+    user_id = str(current_user.id)
+    _, _, _, _, comp = await _get_or_create_influencer_context(user_id)
+    return ProfileCompletionResponse(success=True, **comp)
+
+
+@router.get("/influencer/profile/verification-status", response_model=ProfileVerificationResponse)
+@router.get("/influencers/profile/verification-status", response_model=ProfileVerificationResponse)
+async def get_profile_verification_status(current_user: CurrentUser = Depends(require_influencer)):
+    user_id = str(current_user.id)
+    _, _, _, ver_info, _ = await _get_or_create_influencer_context(user_id)
+    return ProfileVerificationResponse(
+        success=True,
+        verification_status=ver_info["verification_status"],
+        is_social_verified=ver_info["is_social_verified"],
+        connected_platforms=ver_info["connected_platforms"],
+        social_accounts=ver_info["social_accounts"],
+    )
 
 
 # =====================================================================
@@ -574,50 +702,187 @@ async def check_creator_username(
 
 @router.put("/influencer/profile/me")
 @router.post("/influencer/profile/me")
+@router.patch("/influencer/profile/me")
 @router.put("/influencer/profile")
 @router.post("/influencer/profile")
+@router.patch("/influencer/profile")
 @router.put("/influencers/profile")
 @router.post("/influencers/profile")
+@router.patch("/influencers/profile")
 @router.put("/influencer/me")
 @router.post("/influencer/me")
+@router.patch("/influencer/me")
 @router.put("/influencer")
 @router.post("/influencer")
+@router.patch("/influencer")
 @router.put("/influencers/me")
 @router.post("/influencers/me")
+@router.patch("/influencers/me")
 @router.put("/influencers/profile/me")
 @router.post("/influencers/profile/me")
-async def update_my_profile(profile_data: dict, current_user: CurrentUser = Depends(get_current_user)):
+@router.patch("/influencers/profile/me")
+async def update_my_profile(profile_data: dict, current_user: CurrentUser = Depends(require_influencer)):
     user_id = str(getattr(current_user, "id", None) or (current_user.get("id") if isinstance(current_user, dict) else None))
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = utc_now()
 
     existing = await db["influencer_profiles"].find_one({"user_id": user_id})
 
     clean_input: Dict[str, Any] = {}
     for k, v in profile_data.items():
-        if k in ["_id", "id", "user_id", "created_at"]:
+        if k in ["_id", "id", "user_id", "created_at", "verification_status", "is_social_verified"]:
             continue
         if v is None:
             continue
-        if isinstance(v, str) and not v.strip() and existing and existing.get(k):
+        if isinstance(v, str) and not v.strip():
+            # Never overwrite existing saved fields with empty strings
+            continue
+        if isinstance(v, list) and len(v) == 0 and existing and existing.get(k):
+            # Never overwrite existing list fields with empty arrays in partial updates
             continue
         clean_input[k] = v
 
-    if "fullName" in clean_input and not clean_input.get("full_name"):
+    # Map name aliases
+    if "name" in clean_input and not clean_input.get("full_name") and not clean_input.get("fullName"):
+        clean_input["full_name"] = clean_input["name"]
+        clean_input["fullName"] = clean_input["name"]
+    elif "fullName" in clean_input and not clean_input.get("full_name"):
         clean_input["full_name"] = clean_input["fullName"]
     elif "full_name" in clean_input and not clean_input.get("fullName"):
         clean_input["fullName"] = clean_input["full_name"]
 
+    # Map image & banner aliases
+    if "profileImageUrl" in clean_input and not clean_input.get("profile_image"):
+        clean_input["profile_image"] = clean_input["profileImageUrl"]
+    elif "profile_image" in clean_input and not clean_input.get("profileImageUrl"):
+        clean_input["profileImageUrl"] = clean_input["profile_image"]
+
+    banner_val = (
+        clean_input.get("banner_image")
+        or clean_input.get("cover_image")
+        or clean_input.get("bannerImageUrl")
+        or clean_input.get("coverImageUrl")
+    )
+    if banner_val:
+        sanitized_banner = sanitize_text(str(banner_val), 1200)
+        clean_input["banner_image"] = sanitized_banner
+        clean_input["cover_image"] = sanitized_banner
+        clean_input["bannerImageUrl"] = sanitized_banner
+        clean_input["coverImageUrl"] = sanitized_banner
+
+    # Niches sanitization & primary_niche sync
+    if "niches" in clean_input:
+        sanitized_niches = sanitize_string_list(clean_input["niches"], max_items=10, max_item_len=60)
+        if sanitized_niches:
+            clean_input["niches"] = sanitized_niches
+            if not clean_input.get("primary_niche") and not clean_input.get("category"):
+                clean_input["primary_niche"] = sanitized_niches[0]
+                clean_input["category"] = sanitized_niches[0]
+        else:
+            clean_input.pop("niches", None)
+
     if "category" in clean_input and not clean_input.get("primary_niche"):
-        clean_input["primary_niche"] = clean_input["category"]
+        clean_input["primary_niche"] = sanitize_text(str(clean_input["category"]), 80)
     elif "primary_niche" in clean_input and not clean_input.get("category"):
-        clean_input["category"] = clean_input["primary_niche"]
+        clean_input["category"] = sanitize_text(str(clean_input["primary_niche"]), 80)
 
     if clean_input.get("username") and isinstance(clean_input["username"], str):
         clean_input["username"] = clean_input["username"].lstrip("@")
 
-    if clean_input.get("location") and any(bad in str(clean_input["location"]).lower() for bad in ["none", "null"]):
-        clean_input["location"] = "India"
+    if "location" in clean_input:
+        loc_cleaned = sanitize_text(str(clean_input["location"]), 120)
+        if not loc_cleaned or any(bad in loc_cleaned.lower() for bad in ["none", "null"]):
+            clean_input.pop("location", None)
+        else:
+            clean_input["location"] = loc_cleaned
+
+    # =========================================================================
+    # BACKEND VALIDATION RULES
+    # =========================================================================
+    # 1. Full Name validation (2-100 characters)
+    name_check = clean_input.get("fullName") or clean_input.get("full_name")
+    if name_check is not None:
+        trimmed_name = sanitize_text(str(name_check), 120)
+        if len(trimmed_name) < 2:
+            raise HTTPException(status_code=400, detail="Full name must be at least 2 characters long.")
+        if len(trimmed_name) > 100:
+            raise HTTPException(status_code=400, detail="Full name cannot exceed 100 characters.")
+        clean_input["name"] = trimmed_name
+        clean_input["fullName"] = trimmed_name
+        clean_input["full_name"] = trimmed_name
+
+    # 2. Username validation (required, 3-30 chars, alphanumeric + dots/underscores, uniqueness)
+    if "username" in clean_input:
+        raw_u = clean_input.get("username")
+        if raw_u is None or str(raw_u).strip() == "":
+            raise HTTPException(status_code=400, detail="Username is required.")
+        u_name = str(raw_u).lstrip("@").strip()
+        if not u_name:
+            raise HTTPException(status_code=400, detail="Username cannot be just '@'. Please enter a valid handle.")
+        if len(u_name) < 3 or len(u_name) > 30:
+            raise HTTPException(status_code=400, detail="Username must be between 3 and 30 characters long.")
+        if not re.match(r"^[a-zA-Z0-9._]+$", u_name):
+            raise HTTPException(status_code=400, detail="Username can only contain alphanumeric characters, dots, and underscores.")
+        is_taken = await InfluencerOnboardingRepository.check_username_exists(username=u_name, exclude_user_id=user_id)
+        if is_taken:
+            raise HTTPException(status_code=400, detail=f"The username '@{u_name}' is already taken by another creator.")
+        clean_input["username"] = u_name
+
+    # 3. Bio validation (max 1000 characters) & sanitization
+    if "bio" in clean_input and clean_input["bio"]:
+        bio_cleaned = sanitize_text(str(clean_input["bio"]), max_len=1001)
+        if len(bio_cleaned) > 1000:
+            raise HTTPException(status_code=400, detail="Bio cannot exceed 1000 characters.")
+        clean_input["bio"] = bio_cleaned
+
+    # 4. Average Engagement Rate validation (0% - 100% ONLY)
+    if "engagement_rate" in clean_input and clean_input["engagement_rate"] not in (None, ""):
+        try:
+            eng_val = float(clean_input["engagement_rate"])
+            if eng_val < 0 or eng_val > 100:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Average Engagement Rate must be a valid percentage between 0% and 100%."
+                )
+            clean_input["engagement_rate"] = round(eng_val, 2)
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="Invalid value for Average Engagement Rate.")
+
+    # 5. Total Follower Count validation (0 - 1,000,000,000)
+    if "follower_count" in clean_input and clean_input["follower_count"] not in (None, ""):
+        try:
+            followers_val = int(clean_input["follower_count"])
+            if followers_val < 0:
+                raise HTTPException(status_code=400, detail="Follower count cannot be negative.")
+            if followers_val > 1_000_000_000:
+                raise HTTPException(status_code=400, detail="Follower count cannot exceed 1,000,000,000.")
+            clean_input["follower_count"] = followers_val
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="Invalid value for Follower count.")
+
+    # 6. Expected Rate per Reel validation (0 - 50,000,000)
+    for price_key in ["expectedPricePerPost", "expected_rate", "expected_price_per_post"]:
+        if price_key in clean_input and clean_input[price_key] not in (None, ""):
+            try:
+                rate_val = float(clean_input[price_key])
+                if rate_val < 0:
+                    raise HTTPException(status_code=400, detail="Expected rate per reel cannot be negative.")
+                if rate_val > 50_000_000:
+                    raise HTTPException(status_code=400, detail="Expected rate per reel cannot exceed ₹5,00,00,000.")
+                clean_input[price_key] = rate_val
+            except (ValueError, TypeError):
+                raise HTTPException(status_code=400, detail=f"Invalid value for {price_key}.")
+
+    # 7. Social profile URLs format validation
+    url_pattern = re.compile(r"^https?://[^\s/$.?#].[^\s]*$", re.IGNORECASE)
+    for social_url_key in ["instagram_url", "facebook_url", "linkedin_url", "youtube_url"]:
+        if clean_input.get(social_url_key):
+            raw_url = str(clean_input[social_url_key]).strip()
+            if raw_url and not url_pattern.match(raw_url) and not raw_url.startswith("@"):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invalid URL format for {social_url_key.replace('_', ' ').title()}."
+                )
 
     # =========================================================================
     # BACKEND VALIDATION RULES
@@ -707,17 +972,26 @@ async def update_my_profile(profile_data: dict, current_user: CurrentUser = Depe
 
     merged = dict(existing) if existing else {
         "user_id": user_id,
-        "created_at": now
+        "created_at": now,
     }
     merged.update(clean_input)
     merged["user_id"] = user_id
     merged["updated_at"] = now
-    merged["profile_completion"] = calculate_profile_completion(merged)
+
+    user_doc = await db["users"].find_one({"_id": ObjectId(user_id)}) if ObjectId.is_valid(user_id) else None
+    ver_info = await InfluencerDashboardService.get_verification_and_social_status(
+        user_id=user_id,
+        profile_doc=merged,
+        db=db,
+    )
+    comp = calculate_profile_completion_details(merged, user_doc, ver_info["raw_connections"])
+    merged["profile_completion"] = comp["completion_percentage"]
+    merged["completion_percentage"] = comp["completion_percentage"]
 
     if existing:
         await db["influencer_profiles"].update_one(
             {"_id": existing["_id"]},
-            {"$set": merged}
+            {"$set": merged},
         )
         updated = await db["influencer_profiles"].find_one({"_id": existing["_id"]})
     else:
@@ -739,147 +1013,261 @@ async def update_my_profile(profile_data: dict, current_user: CurrentUser = Depe
 
     if ObjectId.is_valid(user_id):
         await db["users"].update_one({"_id": ObjectId(user_id)}, {"$set": user_updates})
+        user_doc = await db["users"].find_one({"_id": ObjectId(user_id)})
 
-    user_doc = await db["users"].find_one({"_id": ObjectId(user_id)}) if ObjectId.is_valid(user_id) else None
-    formatted = format_influencer_profile(updated, user_doc)
+    if clean_input:
+        changed_fields = sorted(
+            {
+                k for k in clean_input.keys()
+                if k not in {"fullName", "profileImageUrl", "bannerImageUrl", "coverImageUrl", "updated_at"}
+            }
+        )
+        await InfluencerDashboardService.record_activity(
+            user_id=user_id,
+            activity_type="profile_updated",
+            title="Profile Updated",
+            description=f"Updated creator profile ({', '.join(changed_fields[:5])})",
+            meta={"updated_fields": changed_fields, "completion_percentage": comp["completion_percentage"]},
+            db=db,
+        )
+
+    formatted = format_influencer_profile(
+        updated,
+        user_doc,
+        completion_details=comp,
+        ver_status=ver_info["verification_status"],
+        connected_platforms=ver_info["connected_platforms"],
+    )
     return {"success": True, "data": formatted, "message": "Profile updated successfully"}
+
+
+@router.post("/influencer/profile/image")
+@router.put("/influencer/profile/image")
+@router.post("/influencers/profile/image")
+@router.put("/influencers/profile/image")
+async def update_profile_image(request: Request, current_user: CurrentUser = Depends(require_influencer)):
+    user_id = str(current_user.id)
+    image_url = await _extract_image_value_from_request(
+        request,
+        user_id=user_id,
+        kind="avatar",
+        fallback_keys=["profile_image", "profileImageUrl", "avatar_url"],
+    )
+    db, user_doc, profile_doc, ver_info, _ = await _get_or_create_influencer_context(user_id)
+    now = utc_now()
+    merged = dict(profile_doc)
+    merged["profile_image"] = image_url
+    merged["profileImageUrl"] = image_url
+    merged["updated_at"] = now
+    comp = calculate_profile_completion_details(merged, user_doc, ver_info["raw_connections"])
+    merged["profile_completion"] = comp["completion_percentage"]
+    merged["completion_percentage"] = comp["completion_percentage"]
+
+    await db["influencer_profiles"].update_one(
+        {"_id": profile_doc["_id"]},
+        {"$set": {
+            "profile_image": image_url,
+            "profileImageUrl": image_url,
+            "profile_completion": comp["completion_percentage"],
+            "completion_percentage": comp["completion_percentage"],
+            "updated_at": now,
+        }},
+    )
+    if ObjectId.is_valid(user_id):
+        await db["users"].update_one(
+            {"_id": ObjectId(user_id)},
+            {"$set": {"profileImageUrl": image_url, "image": image_url, "updated_at": now}},
+        )
+    await InfluencerDashboardService.record_activity(
+        user_id=user_id,
+        activity_type="profile_updated",
+        title="Profile Photo Updated",
+        description="Updated your creator profile picture.",
+        meta={"field": "profile_image"},
+        db=db,
+    )
+    updated = await db["influencer_profiles"].find_one({"_id": profile_doc["_id"]})
+    formatted = format_influencer_profile(
+        updated,
+        user_doc,
+        completion_details=comp,
+        ver_status=ver_info["verification_status"],
+        connected_platforms=ver_info["connected_platforms"],
+    )
+    return {"success": True, "data": formatted, "message": "Profile image updated successfully"}
+
+
+@router.post("/influencer/profile/banner")
+@router.put("/influencer/profile/banner")
+@router.post("/influencers/profile/banner")
+@router.put("/influencers/profile/banner")
+async def update_banner_image(request: Request, current_user: CurrentUser = Depends(require_influencer)):
+    user_id = str(current_user.id)
+    banner_url = await _extract_image_value_from_request(
+        request,
+        user_id=user_id,
+        kind="banner",
+        fallback_keys=["banner_image", "cover_image", "bannerImageUrl", "coverImageUrl"],
+    )
+    db, user_doc, profile_doc, ver_info, comp = await _get_or_create_influencer_context(user_id)
+    now = utc_now()
+    await db["influencer_profiles"].update_one(
+        {"_id": profile_doc["_id"]},
+        {"$set": {
+            "banner_image": banner_url,
+            "cover_image": banner_url,
+            "bannerImageUrl": banner_url,
+            "coverImageUrl": banner_url,
+            "updated_at": now,
+        }},
+    )
+    await InfluencerDashboardService.record_activity(
+        user_id=user_id,
+        activity_type="profile_updated",
+        title="Banner Image Updated",
+        description="Updated your creator profile banner image.",
+        meta={"field": "banner_image"},
+        db=db,
+    )
+    updated = await db["influencer_profiles"].find_one({"_id": profile_doc["_id"]})
+    formatted = format_influencer_profile(
+        updated,
+        user_doc,
+        completion_details=comp,
+        ver_status=ver_info["verification_status"],
+        connected_platforms=ver_info["connected_platforms"],
+    )
+    return {"success": True, "data": formatted, "message": "Banner image updated successfully"}
+
+
+@router.delete("/influencer/profile/banner")
+@router.delete("/influencers/profile/banner")
+async def clear_banner_image(current_user: CurrentUser = Depends(require_influencer)):
+    user_id = str(current_user.id)
+    db, user_doc, profile_doc, ver_info, comp = await _get_or_create_influencer_context(user_id)
+    now = utc_now()
+    await db["influencer_profiles"].update_one(
+        {"_id": profile_doc["_id"]},
+        {"$set": {
+            "banner_image": "",
+            "cover_image": "",
+            "bannerImageUrl": "",
+            "coverImageUrl": "",
+            "updated_at": now,
+        }},
+    )
+    updated = await db["influencer_profiles"].find_one({"_id": profile_doc["_id"]})
+    formatted = format_influencer_profile(
+        updated,
+        user_doc,
+        completion_details=comp,
+        ver_status=ver_info["verification_status"],
+        connected_platforms=ver_info["connected_platforms"],
+    )
+    return {"success": True, "data": formatted, "message": "Banner image cleared"}
 
 
 # =====================================================================
 # 3. DYNAMIC INFLUENCER DASHBOARD API
 # =====================================================================
 
-@router.get("/influencer/dashboard", response_model=InfluencerDashboardResponse)
-@router.get("/influencers/dashboard", response_model=InfluencerDashboardResponse)
-async def get_influencer_dashboard(current_user: CurrentUser = Depends(get_current_user)):
-    """
-    Return comprehensive authenticated creator dashboard data:
-    - Profile and verification status (UNVERIFIED, PENDING, VERIFIED)
-    - Social account status
-    - Active collaborations count & collaboration requests count
-    - Real earnings from database
-    - Dynamic profile completion percentage
-    - Recommended business opportunities across local businesses & small enterprises
-    - Active collaborations list
-    - Performance metrics (reach, engagement, completed count, active count, acceptance rate)
-    - Recent activity timeline from real events
-    - Live unread chat count
-    """
-    user_id = str(current_user.id)
-    db = get_database()
-    now = datetime.now(timezone.utc)
+async def _build_influencer_dashboard_data(user_id: str) -> InfluencerDashboardData:
+    db, user_doc, profile_doc, ver_info, comp = await _get_or_create_influencer_context(user_id)
 
-    # 1. Fetch user doc and creator profile doc
-    user_doc = None
-    if ObjectId.is_valid(user_id):
-        user_doc = await db["users"].find_one({"_id": ObjectId(user_id)})
-    if not user_doc:
-        user_doc = await db["users"].find_one({"$or": [{"_id": user_id}, {"id": user_id}]}) or {}
-
-    profile_doc = await db["influencer_profiles"].find_one({"user_id": user_id}) or {}
-
-    # Verification status check across social connections
-    connected_platforms = []
-    has_verified = False
-    has_pending = False
+    verification_status = ver_info["verification_status"]
+    connected_platforms = ver_info["connected_platforms"]
     social_account_status: Dict[str, Any] = {}
-
-    # Initialize default status for supported platforms
     for plat in ["instagram", "facebook", "linkedin"]:
-        social_account_status[plat] = {
-            "connected": False,
-            "status": "NOT_CONNECTED",
-            "platform_account_id": None,
-            "username": None
-        }
+        p_info = ver_info["social_accounts"].get(plat) if isinstance(ver_info["social_accounts"], dict) else None
+        if isinstance(p_info, dict) and p_info.get("connected"):
+            social_account_status[plat] = {
+                "connected": True,
+                "status": p_info.get("verification_status", "VERIFIED"),
+                "platform_account_id": p_info.get("platform_account_id"),
+                "username": p_info.get("username"),
+            }
+        else:
+            social_account_status[plat] = {
+                "connected": False,
+                "status": "NOT_CONNECTED",
+                "platform_account_id": None,
+                "username": None,
+            }
 
-    # Authoritative check from influencer_social_connections (OAuth verified only)
-    social_conns_cursor = db["influencer_social_connections"].find({"user_id": user_id})
-    oauth_conns = await social_conns_cursor.to_list(length=10)
-    for c in oauth_conns:
-        plat = c.get("platform")
-        c_status = (c.get("status") or "NOT_CONNECTED").upper()
-        if plat in ["instagram", "facebook", "linkedin"]:
-            if c_status == "VERIFIED":
-                has_verified = True
-                connected_platforms.append(plat)
-                social_account_status[plat] = {
-                    "connected": True,
-                    "status": "VERIFIED",
-                    "platform_account_id": c.get("platform_account_id"),
-                    "username": c.get("platform_username")
-                }
-            elif c_status == "PENDING":
-                has_pending = True
-                social_account_status[plat] = {
-                    "connected": True,
-                    "status": "PENDING",
-                    "platform_account_id": c.get("platform_account_id"),
-                    "username": c.get("platform_username")
-                }
-
-    # Manual handles from onboarding: Never mark as VERIFIED (Rule: Never verify based on manual username or URL)
-    social_accounts = profile_doc.get("social_accounts") or {}
-    for p, info in social_accounts.items():
-        if isinstance(info, dict):
-            # Only count as verified if explicitly OAuth verified
-            if info.get("verified") is True and info.get("verification_method") == "oauth":
-                connected_platforms.append(p)
-                has_verified = True
-                if p in social_account_status:
-                    social_account_status[p]["connected"] = True
-                    social_account_status[p]["status"] = "VERIFIED"
-
-    connected_platforms = list(set(connected_platforms))
-    verification_status = "VERIFIED" if has_verified else ("PENDING" if has_pending else "UNVERIFIED")
-
-    full_name = profile_doc.get("full_name") or profile_doc.get("fullName") or user_doc.get("name") or user_doc.get("fullName") or ""
-    username = profile_doc.get("username") or user_doc.get("username") or ""
-    if username and isinstance(username, str):
-        username = username.lstrip("@")
-    profile_image = profile_doc.get("profile_image") or profile_doc.get("profileImageUrl") or user_doc.get("profileImageUrl") or user_doc.get("image") or ""
+    full_name = (
+        profile_doc.get("full_name")
+        or profile_doc.get("fullName")
+        or profile_doc.get("name")
+        or (user_doc.get("name") if user_doc else None)
+        or ""
+    )
+    username = (profile_doc.get("username") or (user_doc.get("username") if user_doc else None) or "").lstrip("@")
+    profile_image = (
+        profile_doc.get("profile_image")
+        or profile_doc.get("profileImageUrl")
+        or (user_doc.get("profileImageUrl") if user_doc else None)
+        or (user_doc.get("image") if user_doc else None)
+        or ""
+    )
+    banner_image = (
+        profile_doc.get("banner_image")
+        or profile_doc.get("cover_image")
+        or profile_doc.get("bannerImageUrl")
+        or profile_doc.get("coverImageUrl")
+        or None
+    )
     bio = profile_doc.get("bio") or ""
-    primary_niche = profile_doc.get("primary_niche") or profile_doc.get("category") or "Boutique and Fashion"
-    location = profile_doc.get("location") or "India"
+    niches = sanitize_string_list(profile_doc.get("niches"), max_items=10)
+    primary_niche = profile_doc.get("primary_niche") or profile_doc.get("category") or (niches[0] if niches else "")
+    if not niches and primary_niche:
+        niches = [primary_niche]
+    location = profile_doc.get("location") or profile_doc.get("city") or ""
     gender = profile_doc.get("gender") or ""
+    portfolio = profile_doc.get("portfolio") if isinstance(profile_doc.get("portfolio"), list) else []
 
     profile_summary = CreatorProfileSummary(
         user_id=user_id,
+        name=full_name,
         full_name=full_name,
         username=username,
         profile_image=profile_image,
         bio=bio,
         primary_niche=primary_niche,
+        niches=niches,
         location=location,
         gender=gender,
+        banner_image=banner_image,
+        cover_image=banner_image,
         verification_status=verification_status,
-        social_accounts=social_accounts,
-        connected_platforms=connected_platforms
+        completion_percentage=comp["completion_percentage"],
+        profile_completion=comp["completion_percentage"],
+        portfolio_count=len(portfolio),
+        social_accounts=ver_info["social_accounts"],
+        connected_platforms=connected_platforms,
     )
 
-    profile_completion = calculate_profile_completion(profile_doc)
-
-    # 2. Active deals & collaborations from database
-    collabs_cursor = db["collaborations"].find({
-        "influencer_id": user_id,
-        "status": {"$in": ["active", "in_progress", "accepted", "pending", "IN_PROGRESS", "ACCEPTED", "PENDING_REVIEW"]}
-    }).sort("created_at", -1)
-    collab_docs = await collabs_cursor.to_list(length=50)
+    stats = await InfluencerDashboardService.compute_statistics(
+        user_id=user_id,
+        profile_doc=profile_doc,
+        completion_percentage=comp["completion_percentage"],
+        verification_status=verification_status,
+        db=db,
+    )
 
     active_deals: List[DealSummary] = []
-    for c in collab_docs:
-        camp_title = "Business Collaboration"
-        camp_id = c.get("campaign_id")
+    for c in stats["active_collab_docs"][:25]:
+        camp_title = c.get("title") or "Business Collaboration"
+        camp_id = str(c.get("campaign_id") or "")
         if camp_id and ObjectId.is_valid(camp_id):
             camp = await db["campaigns"].find_one({"_id": ObjectId(camp_id)})
             if camp:
                 camp_title = camp.get("name") or camp.get("title") or camp_title
 
-        biz_name = "Local Business Partner"
-        biz_cat = "Small Business"
+        biz_name = c.get("brand_name") or "Local Business Partner"
+        biz_cat = "Local Shops"
         biz_logo = ""
-        biz_loc = "India"
-        biz_id = c.get("business_id")
+        biz_loc = ""
+        biz_id = str(c.get("business_id") or "")
         if biz_id:
             biz = None
             if ObjectId.is_valid(biz_id):
@@ -887,198 +1275,184 @@ async def get_influencer_dashboard(current_user: CurrentUser = Depends(get_curre
             if not biz:
                 biz = await db["businesses"].find_one({"$or": [{"_id": biz_id}, {"id": biz_id}]})
             if biz:
-                biz_name = biz.get("name") or biz.get("business_name") or biz_name
+                biz_name = biz.get("business_name") or biz.get("name") or biz_name
                 biz_cat = normalize_business_category(biz.get("category"))
-                biz_logo = biz.get("logo") or biz.get("logo_url") or ""
-                biz_loc = biz.get("city") or biz.get("location") or biz_loc
+                biz_logo = biz.get("logo_url") or biz.get("logo") or ""
+                biz_loc = biz.get("city") or biz.get("location") or ""
 
-        price = float(c.get("agreed_price") or 0.0)
-        c_stat = canonical_collaboration_status(c.get("status"))
-        active_deals.append(DealSummary(
-            id=str(c["_id"]),
-            title=camp_title,
-            business_name=biz_name,
-            business_category=biz_cat,
-            business_logo=biz_logo,
-            business_location=biz_loc,
-            budget=price,
-            budget_display=f"₹{price:,.0f}" if price > 0 else "Barter",
-            status=c_stat,
-            deadline=c["deadline"].isoformat() if c.get("deadline") else None,
-            collaboration_type="Paid" if price > 0 else "Barter"
-        ))
+        price = float(c.get("payout_amount") or c.get("agreed_price") or c.get("amount") or 0.0)
+        deadline_val = c.get("deadline")
+        active_deals.append(
+            DealSummary(
+                id=str(c["_id"]),
+                title=camp_title,
+                business_name=biz_name,
+                business_category=biz_cat,
+                business_logo=biz_logo,
+                business_location=biz_loc or "India",
+                budget=price,
+                budget_display=f"₹{price:,.0f}" if price > 0 else "Barter",
+                status=canonical_collaboration_status(c.get("status")),
+                deadline=deadline_val.isoformat() if isinstance(deadline_val, datetime) else (str(deadline_val) if deadline_val else None),
+                collaboration_type="Paid" if price > 0 else "Barter",
+            )
+        )
 
-    # Collaboration counts
-    active_collaborations_count = len(active_deals)
-    apps_pending_count = await db["campaign_applications"].count_documents({
-        "influencer_id": user_id,
-        "status": {"$in": ["pending", "requested", "REQUESTED"]}
-    })
-    inbound_collabs_count = await db["influencer_campaigns"].count_documents({
-        "influencer_id": user_id,
-        "status": {"$in": ["pending", "requested", "REQUESTED"]}
-    })
-    collaboration_requests_count = apps_pending_count + inbound_collabs_count
-
-    # 3. Available and recommended business opportunities
-    # Check applications submitted by this creator to mark application status
-    applied_apps = await db["campaign_applications"].find({"influencer_id": user_id}).to_list(100)
-    applied_map = {str(a.get("campaign_id")): canonical_collaboration_status(a.get("status")) for a in applied_apps}
-
+    applied_map = {
+        str(a.get("campaign_id")): canonical_collaboration_status(a.get("status"))
+        for a in stats["applications"]
+        if a.get("campaign_id")
+    }
     brand_offers: List[BrandOfferSummary] = []
-
-    # A. Real active campaigns in DB
-    camp_cursor = db["campaigns"].find({"status": {"$in": ["active", "pending"]}}).sort("created_at", -1).limit(6)
-    camp_docs = await camp_cursor.to_list(length=6)
+    camp_docs = await db["campaigns"].find({"status": {"$in": ["active", "open", "published"]}}).sort("created_at", -1).limit(6).to_list(length=6)
     for c in camp_docs:
         cid = str(c["_id"])
         biz_name = "Local Business Partner"
-        biz_cat = "Boutique and Fashion"
+        biz_cat = "Local Shops"
         biz_logo = ""
         biz_loc = "India"
-        biz_id = c.get("business_id")
+        biz_id = str(c.get("business_id") or "")
         if biz_id and ObjectId.is_valid(biz_id):
-            biz = await db["businesses"].find_one({"_id": ObjectId(biz_id)})
+            biz = await db["businesses"].find_one({"_id": ObjectId(biz_id), "is_deleted": {"$ne": True}})
             if biz:
-                biz_name = biz.get("name") or biz.get("business_name") or biz_name
+                biz_name = biz.get("business_name") or biz.get("name") or biz_name
                 biz_cat = normalize_business_category(biz.get("category"))
-                biz_logo = biz.get("logo") or biz.get("logo_url") or ""
+                biz_logo = biz.get("logo_url") or biz.get("logo") or ""
                 biz_loc = biz.get("city") or biz.get("location") or biz_loc
 
         b_val = float(c.get("budget") or 0.0)
-        brand_offers.append(BrandOfferSummary(
-            id=cid,
-            title=c.get("name") or c.get("title") or "Commercial Showcase",
-            business_id=str(biz_id or ""),
-            business_name=biz_name,
-            business_category=biz_cat,
-            business_logo=biz_logo,
-            business_location=biz_loc,
-            niche=c.get("niche") or [biz_cat],
-            budget=b_val,
-            budget_display=f"₹{b_val:,.0f}" if b_val > 0 else "Performance Based",
-            platforms=c.get("platforms") or ["Instagram"],
-            duration=c.get("duration", "14 Days"),
-            deliverables=c.get("deliverables") or ["1 Dedicated Reel", "2 Stories"],
-            collaboration_type=c.get("collaboration_type", "Paid"),
-            is_applied=cid in applied_map,
-            application_status=applied_map.get(cid)
-        ))
-
-    # B. Curated platform opportunities across all 9 small business categories
-    for opp in PLATFORM_DEFAULT_OPPORTUNITIES:
-        b_info = opp["business"]
-        c_info = opp["campaign"]
-        opp_id = c_info["id"]
-        brand_offers.append(BrandOfferSummary(
-            id=opp_id,
-            title=c_info["title"],
-            business_id=b_info["id"],
-            business_name=b_info["name"],
-            business_category=b_info["category"],
-            business_logo=b_info["logo"],
-            business_location=b_info["location"],
-            niche=c_info["niche"],
-            budget=float(c_info["budget"]),
-            budget_display=c_info["budget_display"],
-            platforms=c_info["platforms"],
-            duration=c_info["duration"],
-            deliverables=c_info["deliverables"],
-            collaboration_type=c_info.get("collaboration_type", "Paid"),
-            is_applied=opp_id in applied_map,
-            application_status=applied_map.get(opp_id)
-        ))
-
-    # 4. Earnings from actual records
-    pipeline = [
-        {"$match": {"influencer_id": user_id, "status": {"$in": ["completed", "published", "approved", "COMPLETED"]}}},
-        {"$group": {"_id": None, "total": {"$sum": "$agreed_price"}}}
-    ]
-    earnings_res = await db["collaborations"].aggregate(pipeline).to_list(1)
-    total_earnings = float(earnings_res[0]["total"]) if earnings_res else 0.0
-
-    pending_pipeline = [
-        {"$match": {"influencer_id": user_id, "status": "pending"}},
-        {"$group": {"_id": None, "total": {"$sum": "$amount"}}}
-    ]
-    pending_res = await db["influencer_earnings"].aggregate(pending_pipeline).to_list(1)
-    pending_payout = float(pending_res[0]["total"]) if pending_res else 0.0
-
-    completed_deals_count = await db["collaborations"].count_documents({
-        "influencer_id": user_id,
-        "status": {"$in": ["completed", "published", "approved", "COMPLETED"]}
-    })
+        brand_offers.append(
+            BrandOfferSummary(
+                id=cid,
+                title=c.get("name") or c.get("title") or "Campaign Collaboration",
+                business_id=biz_id,
+                business_name=biz_name,
+                business_category=biz_cat,
+                business_logo=biz_logo,
+                business_location=biz_loc,
+                niche=c.get("niche") or [biz_cat],
+                budget=b_val,
+                budget_display=f"₹{b_val:,.0f}" if b_val > 0 else "Performance Based",
+                platforms=c.get("platforms") or ["Instagram"],
+                duration=c.get("duration", "14 Days"),
+                deliverables=c.get("deliverables") or [],
+                collaboration_type=c.get("collaboration_type", "Paid"),
+                is_applied=cid in applied_map,
+                application_status=applied_map.get(cid),
+            )
+        )
 
     earnings = EarningsSummary(
-        total_earnings=total_earnings,
-        pending_payout=pending_payout,
-        completed_deals_count=completed_deals_count,
-        currency="INR"
+        total_earnings=stats["total_earnings"],
+        pending_payout=stats["pending_payouts"],
+        completed_deals_count=stats["completed_collaborations"],
+        currency="INR",
     )
 
-    # 5. Performance metrics from actual database values
-    total_apps_count = await db["campaign_applications"].count_documents({"influencer_id": user_id})
-    acc_rate = round((completed_deals_count / total_apps_count * 100), 1) if total_apps_count > 0 else 0.0
-
-    followers = profile_doc.get("followers") or profile_doc.get("follower_count") or 0
+    total_apps_count = len(stats["applications"])
+    acc_rate = round((stats["completed_collaborations"] / total_apps_count * 100), 1) if total_apps_count > 0 else 0.0
+    followers = int(profile_doc.get("followers") or profile_doc.get("follower_count") or 0)
     engagement_rate = float(profile_doc.get("engagement_rate") or 0.0)
 
     metrics = PerformanceMetrics(
-        total_reach=int(followers),
+        total_reach=followers,
         engagement_rate=engagement_rate,
-        completed_collaborations=completed_deals_count,
-        active_collaborations=active_collaborations_count,
-        acceptance_rate=acc_rate
+        completed_collaborations=stats["completed_collaborations"],
+        active_collaborations=stats["active_collaborations"],
+        acceptance_rate=acc_rate,
     )
 
-    # 6. Recent activity from actual database records (no fake events)
-    recent_activity: List[RecentActivityItem] = []
-    
-    recent_apps = await db["campaign_applications"].find({"influencer_id": user_id}).sort("created_at", -1).limit(5).to_list(5)
-    for a in recent_apps:
-        recent_activity.append(RecentActivityItem(
-            id=str(a["_id"]),
-            activity_type="deal_applied",
-            title="Applied for Collaboration",
-            description=f"Status: {canonical_collaboration_status(a.get('status'))}. Proposed: ₹{a.get('proposed_price') or a.get('proposed_budget') or 0}",
-            timestamp=a["created_at"].isoformat() if a.get("created_at") else now.isoformat(),
-            meta={"application_id": str(a["_id"]), "status": canonical_collaboration_status(a.get("status"))}
-        ))
+    rec_res = await InfluencerDashboardService.list_recommended_businesses(
+        user_id=user_id,
+        page=1,
+        limit=6,
+        creator_niches=niches,
+        db=db,
+    )
+    act_res = await InfluencerDashboardService.list_recent_activities(
+        user_id=user_id,
+        page=1,
+        limit=10,
+        profile_doc=profile_doc,
+        db=db,
+    )
+    recent_activity = [RecentActivityItem(**item) for item in act_res["items"]]
 
-    for c in collab_docs[:5]:
-        recent_activity.append(RecentActivityItem(
-            id=str(c["_id"]),
-            activity_type="deal_accepted",
-            title="Collaboration In Progress",
-            description=f"Status: {canonical_collaboration_status(c.get('status'))}. Agreed: ₹{c.get('agreed_price', 0)}",
-            timestamp=c["created_at"].isoformat() if c.get("created_at") else now.isoformat(),
-            meta={"collaboration_id": str(c["_id"])}
-        ))
+    unread_chat_count = await InfluencerDashboardService.safe_unread_chat_count(user_id)
+    unread_notif_count = await InfluencerDashboardService.get_unread_notification_count(user_id, db=db)
 
-    recent_activity.sort(key=lambda x: x.timestamp, reverse=True)
+    dash_stats = DashboardStatistics(
+        active_collaborations=stats["active_collaborations"],
+        collaboration_requests=stats["collaboration_requests"],
+        total_earnings=stats["total_earnings"],
+        profile_score=stats["profile_score"],
+        completed_collaborations=stats["completed_collaborations"],
+        available_opportunities=stats["available_opportunities"] or len(rec_res["businesses"]),
+        new_opportunities=len(rec_res["businesses"]),
+    )
 
-    # 7. Unread chat count
-    unread_count = await ChatService.get_unread_message_count(user_id)
-
-    data = InfluencerDashboardData(
+    return InfluencerDashboardData(
         profile=profile_summary,
         verification_status=verification_status,
         social_account_status=social_account_status,
-        profile_completion=profile_completion,
-        active_collaborations_count=active_collaborations_count,
-        collaboration_requests_count=collaboration_requests_count,
+        profile_completion=comp["completion_percentage"],
+        active_collaborations_count=stats["active_collaborations"],
+        collaboration_requests_count=stats["collaboration_requests"],
         earnings=earnings,
         recommended_business_opportunities=brand_offers,
         available_brand_offers=brand_offers,
         active_collaborations=active_deals,
         active_deals=active_deals,
         performance_metrics=metrics,
-        recent_activity=recent_activity[:10],
-        unread_chat_count=unread_count,
-        unread_message_count=unread_count
+        recent_activity=recent_activity,
+        unread_chat_count=unread_chat_count,
+        unread_message_count=unread_chat_count,
+        unread_notifications_count=unread_notif_count,
+        statistics=dash_stats,
+        recommended_businesses=rec_res["businesses"],
     )
 
+
+@router.get("/influencer/dashboard", response_model=InfluencerDashboardResponse)
+@router.get("/influencers/dashboard", response_model=InfluencerDashboardResponse)
+async def get_influencer_dashboard(current_user: CurrentUser = Depends(require_influencer)):
+    """Return authoritative authenticated creator dashboard data backed strictly by MongoDB."""
+    user_id = str(current_user.id)
+    data = await _build_influencer_dashboard_data(user_id)
     return InfluencerDashboardResponse(success=True, data=data)
+
+
+@router.get("/influencer/dashboard/summary")
+@router.get("/influencers/dashboard/summary")
+async def get_influencer_dashboard_summary(current_user: CurrentUser = Depends(require_influencer)):
+    """Return compact dashboard overview (profile + statistics + recent activity + recommended businesses)."""
+    user_id = str(current_user.id)
+    data = await _build_influencer_dashboard_data(user_id)
+    profile_payload = {
+        "name": data.profile.name,
+        "full_name": data.profile.full_name,
+        "username": data.profile.username,
+        "profile_image": data.profile.profile_image or None,
+        "banner_image": data.profile.banner_image,
+        "location": data.profile.location,
+        "niches": data.profile.niches,
+        "verification_status": data.verification_status,
+        "completion_percentage": data.profile_completion,
+    }
+    stats_payload = data.statistics.model_dump()
+    payload = {
+        "profile": profile_payload,
+        "statistics": stats_payload,
+        "recent_activity": [a.model_dump() for a in data.recent_activity],
+        "recommended_businesses": data.recommended_businesses,
+        "unread_notifications_count": data.unread_notifications_count,
+        "unread_chat_count": data.unread_chat_count,
+    }
+    return {
+        "success": True,
+        **payload,
+        "data": payload,
+    }
 
 
 # =====================================================================
@@ -1174,15 +1548,7 @@ async def get_opportunities(
             "application_status": applied_map.get(cid)
         })
 
-    # Combine DB items with curated platform small business opportunities
     all_items = list(db_items)
-    existing_ids = {item["id"] for item in all_items}
-    for def_opp in PLATFORM_DEFAULT_OPPORTUNITIES:
-        if def_opp["id"] not in existing_ids:
-            item_copy = dict(def_opp)
-            item_copy["is_applied"] = def_opp["id"] in applied_map
-            item_copy["application_status"] = applied_map.get(def_opp["id"])
-            all_items.append(item_copy)
 
     # 3. Filtering
     filtered = []
@@ -1369,13 +1735,16 @@ async def list_collaborations(
     # 2. Fetch pending or rejected applications not yet converted to active collaborations
     apps = await db["campaign_applications"].find({"influencer_id": user_id}).sort("created_at", -1).to_list(100)
 
-    # Track seen collaboration IDs to avoid duplicate rows
+    # Track seen collaboration & hiring_request IDs to avoid duplicate rows
     seen_ids = set()
+    seen_hr_ids = set()
     results = []
 
     for c in collabs:
         cid = str(c["_id"])
         seen_ids.add(cid)
+        if c.get("hiring_request_id"):
+            seen_hr_ids.add(str(c["hiring_request_id"]))
         c_status = canonical_collaboration_status(c.get("status"))
 
         # Filter by status if specified
@@ -1472,6 +1841,27 @@ async def list_collaborations(
             "created_at": a["created_at"].isoformat() if a.get("created_at") else datetime.now(timezone.utc).isoformat()
         })
 
+    # Merge shared hiring_requests not already represented in collaborations
+    from app.services.marketplace_service import MarketplaceService
+    prof_doc = await db["influencer_profiles"].find_one({"user_id": user_id})
+    hr_or = [{"influencer_user_id": user_id}, {"influencer_id": user_id}]
+    if prof_doc:
+        hr_or.append({"influencer_id": str(prof_doc["_id"])})
+    hr_docs = await db["hiring_requests"].find({"$or": hr_or}).sort("created_at", -1).to_list(100)
+    for hr in hr_docs:
+        hr_id = str(hr["_id"])
+        if hr_id in seen_hr_ids:
+            continue
+        formatted_hr = await MarketplaceService.format_collaboration_request(
+            hr, viewer_user_id=user_id, viewer_role="influencer", db=db
+        )
+        if status and status.upper() != "ALL":
+            req_st = formatted_hr["status"]
+            filter_st = status.upper()
+            if req_st != filter_st and not (filter_st == "REQUESTED" and req_st == "PENDING"):
+                continue
+        results.append(formatted_hr)
+
     return {"success": True, "data": results}
 
 
@@ -1487,6 +1877,19 @@ async def get_collaboration_by_id(
     """
     user_id = str(current_user.id)
     db = get_database()
+
+    if ObjectId.is_valid(collaboration_id):
+        hr_match = await db["hiring_requests"].find_one({"_id": ObjectId(collaboration_id)})
+        if hr_match:
+            from app.services.marketplace_service import MarketplaceService
+            role = str(getattr(current_user, "role", "") or "").lower()
+            detail = await MarketplaceService.get_collaboration_request_detail(
+                request_id=collaboration_id,
+                user_id=user_id,
+                user_role=role,
+                db=db,
+            )
+            return {"success": True, "data": detail}
 
     doc = None
     is_collab = False
@@ -1688,20 +2091,326 @@ async def save_payout_account(payload: dict, current_user: CurrentUser = Depends
     return {"success": True, "message": "Payout account saved successfully", "data": payout_data}
 
 
+@router.get("/me/portfolio")
+@router.get("/influencers/me/portfolio")
+@router.get("/influencer/me/portfolio")
+@router.get("/influencer/portfolio")
+async def get_portfolio_items(current_user: CurrentUser = Depends(require_influencer)):
+    user_id = str(current_user.id)
+    _, _, profile_doc, _, _ = await _get_or_create_influencer_context(user_id)
+    portfolio = profile_doc.get("portfolio") if isinstance(profile_doc.get("portfolio"), list) else []
+    return {"success": True, "items": portfolio, "total": len(portfolio)}
+
+
 @router.post("/me/portfolio")
 @router.post("/influencers/me/portfolio")
 @router.post("/influencer/me/portfolio")
-async def add_portfolio_item(item: dict, current_user: CurrentUser = Depends(get_current_user)):
+@router.post("/influencer/portfolio")
+async def add_portfolio_item(item: dict, current_user: CurrentUser = Depends(require_influencer)):
+    user_id = str(current_user.id)
+    db, user_doc, profile_doc, ver_info, _ = await _get_or_create_influencer_context(user_id)
+
+    title = sanitize_text(str(item.get("title") or item.get("caption") or ""), 150)
+    media_url = sanitize_text(str(item.get("url") or item.get("media_url") or item.get("link") or ""), 1200)
+    if not title and not media_url:
+        raise HTTPException(status_code=400, detail="Portfolio item requires a title or media URL.")
+
+    now = utc_now()
+    portfolio_entry = {
+        "id": str(ObjectId()),
+        "title": title or "Work Sample",
+        "url": media_url,
+        "media_url": media_url,
+        "type": sanitize_text(str(item.get("type") or item.get("media_type") or "post"), 40),
+        "platform": sanitize_text(str(item.get("platform") or ""), 40),
+        "caption": sanitize_text(str(item.get("caption") or ""), 500),
+        "thumbnail_url": sanitize_text(str(item.get("thumbnail_url") or ""), 1200) or None,
+        "created_at": to_iso(now),
+    }
+
+    existing_portfolio = list(profile_doc.get("portfolio") or [])
+    new_portfolio = existing_portfolio + [portfolio_entry]
+    merged = dict(profile_doc)
+    merged["portfolio"] = new_portfolio
+    comp = calculate_profile_completion_details(merged, user_doc, ver_info["raw_connections"])
+
+    await db["influencer_profiles"].update_one(
+        {"_id": profile_doc["_id"]},
+        {
+            "$push": {"portfolio": portfolio_entry},
+            "$set": {
+                "profile_completion": comp["completion_percentage"],
+                "completion_percentage": comp["completion_percentage"],
+                "updated_at": now,
+            },
+        },
+    )
+    await InfluencerDashboardService.record_activity(
+        user_id=user_id,
+        activity_type="portfolio_updated",
+        title="Portfolio Sample Added",
+        description=f"Added '{portfolio_entry['title']}' to your creator portfolio.",
+        meta={"portfolio_item_id": portfolio_entry["id"], "completion_percentage": comp["completion_percentage"]},
+        db=db,
+    )
+    return {
+        "success": True,
+        "message": "Portfolio updated",
+        "item": portfolio_entry,
+        "completion_percentage": comp["completion_percentage"],
+    }
+
+
+@router.delete("/influencer/me/portfolio/{item_id}")
+@router.delete("/influencers/me/portfolio/{item_id}")
+@router.delete("/influencer/portfolio/{item_id}")
+async def delete_portfolio_item(item_id: str, current_user: CurrentUser = Depends(require_influencer)):
+    user_id = str(current_user.id)
+    db, user_doc, profile_doc, ver_info, _ = await _get_or_create_influencer_context(user_id)
+
+    existing_portfolio = list(profile_doc.get("portfolio") or [])
+    remaining = [p for p in existing_portfolio if str(p.get("id") or "") != item_id]
+    if len(remaining) == len(existing_portfolio):
+        raise HTTPException(status_code=404, detail="Portfolio item not found")
+
+    now = utc_now()
+    merged = dict(profile_doc)
+    merged["portfolio"] = remaining
+    comp = calculate_profile_completion_details(merged, user_doc, ver_info["raw_connections"])
+
+    await db["influencer_profiles"].update_one(
+        {"_id": profile_doc["_id"]},
+        {
+            "$set": {
+                "portfolio": remaining,
+                "profile_completion": comp["completion_percentage"],
+                "completion_percentage": comp["completion_percentage"],
+                "updated_at": now,
+            }
+        },
+    )
+    await InfluencerDashboardService.record_activity(
+        user_id=user_id,
+        activity_type="portfolio_updated",
+        title="Portfolio Sample Removed",
+        description="Removed an item from your creator portfolio.",
+        meta={"portfolio_item_id": item_id, "completion_percentage": comp["completion_percentage"]},
+        db=db,
+    )
+    return {
+        "success": True,
+        "message": "Portfolio item deleted",
+        "completion_percentage": comp["completion_percentage"],
+    }
+
+
+# =====================================================================
+# 8. RECOMMENDED BUSINESSES, SAVED BUSINESSES, ACTIVITY & NOTIFICATIONS
+# =====================================================================
+
+@router.get("/influencer/recommended-businesses")
+@router.get("/influencers/recommended-businesses")
+@router.get("/influencer/businesses/recommended")
+async def get_recommended_businesses(
+    category: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    location: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    limit: int = Query(12, ge=1, le=50),
+    current_user: CurrentUser = Depends(require_influencer),
+):
     user_id = str(current_user.id)
     db = get_database()
-    item["created_at"] = datetime.now(timezone.utc)
+    profile_doc = await db["influencer_profiles"].find_one({"user_id": user_id}) or {}
+    niches = sanitize_string_list(profile_doc.get("niches"), max_items=10)
+    if not niches and profile_doc.get("primary_niche"):
+        niches = [str(profile_doc["primary_niche"])]
 
-    result = await db["influencer_profiles"].update_one(
-        {"user_id": user_id},
-        {"$push": {"portfolio": item}}
+    res = await InfluencerDashboardService.list_recommended_businesses(
+        user_id=user_id,
+        category=category,
+        search=search,
+        location=location,
+        page=page,
+        limit=limit,
+        creator_niches=niches,
+        db=db,
+    )
+    return {"success": True, **res, "data": res}
+
+
+@router.get("/influencer/saved-businesses")
+@router.get("/influencers/saved-businesses")
+async def get_saved_businesses(
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=50),
+    current_user: CurrentUser = Depends(require_influencer),
+):
+    user_id = str(current_user.id)
+    res = await InfluencerDashboardService.list_saved_businesses(
+        user_id=user_id,
+        page=page,
+        limit=limit,
+    )
+    return {"success": True, **res, "data": res}
+
+
+@router.get("/influencer/saved-businesses/{business_id}/status")
+@router.get("/influencers/saved-businesses/{business_id}/status")
+async def get_saved_business_status(
+    business_id: str,
+    current_user: CurrentUser = Depends(require_influencer),
+):
+    user_id = str(current_user.id)
+    res = await InfluencerDashboardService.check_business_saved(
+        user_id=user_id,
+        business_id=business_id,
+    )
+    return {"success": True, **res, "data": res}
+
+
+@router.post("/influencer/saved-businesses")
+@router.post("/influencers/saved-businesses")
+async def save_business_body(
+    payload: SaveBusinessRequest,
+    current_user: CurrentUser = Depends(require_influencer),
+):
+    if not payload.business_id:
+        raise HTTPException(status_code=400, detail="business_id is required")
+    user_id = str(current_user.id)
+    res = await InfluencerDashboardService.save_business(
+        user_id=user_id,
+        business_id=payload.business_id,
+        notes=payload.notes,
+    )
+    return {"success": True, **res, "data": res}
+
+
+@router.post("/influencer/saved-businesses/{business_id}")
+@router.post("/influencers/saved-businesses/{business_id}")
+async def save_business_by_id(
+    business_id: str,
+    payload: Optional[SaveBusinessRequest] = Body(default=None),
+    current_user: CurrentUser = Depends(require_influencer),
+):
+    user_id = str(current_user.id)
+    notes = payload.notes if payload else None
+    res = await InfluencerDashboardService.save_business(
+        user_id=user_id,
+        business_id=business_id,
+        notes=notes,
+    )
+    return {"success": True, **res, "data": res}
+
+
+@router.delete("/influencer/saved-businesses/{business_id}")
+@router.delete("/influencers/saved-businesses/{business_id}")
+async def remove_saved_business(
+    business_id: str,
+    current_user: CurrentUser = Depends(require_influencer),
+):
+    user_id = str(current_user.id)
+    res = await InfluencerDashboardService.remove_saved_business(
+        user_id=user_id,
+        business_id=business_id,
+    )
+    return {"success": True, **res, "data": res}
+
+
+@router.get("/influencer/activity", response_model=ActivityListResponse)
+@router.get("/influencer/activities", response_model=ActivityListResponse)
+@router.get("/influencers/activity", response_model=ActivityListResponse)
+@router.get("/influencers/activities", response_model=ActivityListResponse)
+async def get_recent_activities(
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=50),
+    current_user: CurrentUser = Depends(require_influencer),
+):
+    user_id = str(current_user.id)
+    db = get_database()
+    profile_doc = await db["influencer_profiles"].find_one({"user_id": user_id})
+    res = await InfluencerDashboardService.list_recent_activities(
+        user_id=user_id,
+        page=page,
+        limit=limit,
+        profile_doc=profile_doc,
+        db=db,
+    )
+    return ActivityListResponse(
+        success=True,
+        items=[RecentActivityItem(**item) for item in res["items"]],
+        total=res["total"],
+        page=res["page"],
+        limit=res["limit"],
+        has_more=res["has_more"],
     )
 
-    if result.matched_count == 0:
-        raise HTTPException(status_code=400, detail="Profile not found. Please setup profile first.")
 
-    return {"success": True, "message": "Portfolio updated"}
+@router.get("/influencer/notifications", response_model=NotificationListResponse)
+@router.get("/influencers/notifications", response_model=NotificationListResponse)
+async def get_influencer_notifications(
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=50),
+    unread_only: bool = Query(False),
+    current_user: CurrentUser = Depends(require_influencer),
+):
+    user_id = str(current_user.id)
+    res = await InfluencerDashboardService.list_notifications(
+        user_id=user_id,
+        page=page,
+        limit=limit,
+        unread_only=unread_only,
+    )
+    return NotificationListResponse(success=True, **res)
+
+
+@router.get("/influencer/notifications/unread-count")
+@router.get("/influencers/notifications/unread-count")
+async def get_influencer_unread_notifications_count(
+    current_user: CurrentUser = Depends(require_influencer),
+):
+    user_id = str(current_user.id)
+    unread_count = await InfluencerDashboardService.get_unread_notification_count(user_id)
+    return {"success": True, "unread_count": unread_count, "data": {"unread_count": unread_count}}
+
+
+@router.post("/influencer/notifications/read-all")
+@router.patch("/influencer/notifications/read-all")
+@router.post("/influencers/notifications/read-all")
+@router.patch("/influencers/notifications/read-all")
+async def mark_all_influencer_notifications_read(
+    current_user: CurrentUser = Depends(require_influencer),
+):
+    user_id = str(current_user.id)
+    res = await InfluencerDashboardService.mark_all_notifications_read(user_id)
+    return {"success": True, **res, "data": res}
+
+
+@router.get("/influencer/notifications/{notification_id}")
+@router.get("/influencers/notifications/{notification_id}")
+async def get_influencer_notification_detail(
+    notification_id: str,
+    current_user: CurrentUser = Depends(require_influencer),
+):
+    user_id = str(current_user.id)
+    notif = await InfluencerDashboardService.get_notification_detail(
+        user_id=user_id,
+        notification_id=notification_id,
+    )
+    return {"success": True, "notification": notif, "data": notif}
+
+
+@router.patch("/influencer/notifications/{notification_id}/read")
+@router.post("/influencer/notifications/{notification_id}/read")
+@router.patch("/influencers/notifications/{notification_id}/read")
+@router.post("/influencers/notifications/{notification_id}/read")
+async def mark_influencer_notification_read(
+    notification_id: str,
+    current_user: CurrentUser = Depends(require_influencer),
+):
+    user_id = str(current_user.id)
+    res = await InfluencerDashboardService.mark_notification_read(
+        user_id=user_id,
+        notification_id=notification_id,
+    )
+    return {"success": True, **res, "data": res}

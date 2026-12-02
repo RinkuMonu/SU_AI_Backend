@@ -21,6 +21,8 @@ from app.api.endpoints import (
     chats,
     blogs,
     settings as settings_endpoint,
+    marketplace,
+    collaboration_workspace,
 )
 
 api_router = APIRouter()
@@ -43,6 +45,9 @@ api_router.include_router(businesses.router, prefix="/businesses", tags=["Busine
 api_router.include_router(brand.router, prefix="/brands", tags=["Brand Kit"])
 api_router.include_router(linkedin.router, prefix="/linkedin", tags=["LinkedIn"])
 api_router.include_router(chats.router, prefix="/chats", tags=["Chats & Messaging"])
+api_router.include_router(collaboration_workspace.router)
+api_router.include_router(marketplace.router, prefix="/marketplace", tags=["Marketplace Connection"])
+api_router.include_router(marketplace.notifications_router, prefix="/notifications", tags=["User Notifications"])
 api_router.include_router(leads.router, prefix="/leads", tags=["Leads"])
 api_router.include_router(leads.router, prefix="/contact", tags=["Contact"], include_in_schema=False)
 api_router.include_router(settings_endpoint.router, prefix="/settings", tags=["Settings"])
