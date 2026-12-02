@@ -161,14 +161,18 @@ class CashfreeSubscriptionCreateRequest(BaseModel):
     billing_cycle: Optional[str] = Field("monthly", description="monthly, quarterly, or yearly")
     customer_phone: Optional[str] = Field(None, description="10-digit customer mobile number for SMS/mandate")
     return_url: Optional[str] = Field(None, description="Frontend redirect URL after mandate approval")
+    payment_mode: Optional[str] = Field(None, description="Payment mode: ALL (Cards, UPI, Bank, Wallets) or AUTOPAY (Recurring Mandate)")
 
 class CashfreeSubscriptionResponse(BaseModel):
     success: bool
+    message: Optional[str] = "Cashfree PayIn Initiated Successfully"
     subscription_id: str
     order_id: Optional[str] = None
+    reference: Optional[str] = None
     cf_subscription_id: Optional[str] = None
     subscription_session_id: Optional[str] = None
     payment_session_id: Optional[str] = None
+    payment_link: Optional[str] = None
     environment: Optional[str] = "production"
     payment_url: Optional[str] = None
     status: str
@@ -184,6 +188,28 @@ class CashfreeSubscriptionResponse(BaseModel):
     gst_amount: Optional[float] = None
     total_payable: Optional[float] = None
     currency: str = "INR"
+
+class CashfreePayinRequest(BaseModel):
+    amount: float = Field(..., description="Order amount in INR")
+    reference: Optional[str] = Field(None, description="Custom Order / Reference ID")
+    email: Optional[str] = Field(None, description="Customer email")
+    name: Optional[str] = Field(None, description="Customer full name")
+    mobile: Optional[str] = Field(None, description="Customer mobile number")
+    note: Optional[str] = Field(None, description="Order description or note")
+    plan_id: Optional[str] = Field(None, description="Plan ID if associated with a subscription plan")
+    plan_name: Optional[str] = Field(None, description="Human readable plan name")
+    billing_cycle: Optional[str] = Field("monthly", description="monthly, quarterly, or yearly")
+    return_url: Optional[str] = Field(None, description="Custom return URL after payment")
+    notify_url: Optional[str] = Field(None, description="Webhook notify URL")
+
+class CashfreePayinResponse(BaseModel):
+    success: bool = True
+    message: str = "Cashfree PayIn Initiated Successfully"
+    payment_session_id: str
+    payment_link: str
+    reference: str
+    order_id: Optional[str] = None
+    amount: float
 
 class CashfreeSubscriptionStatusResponse(BaseModel):
     success: Optional[bool] = True

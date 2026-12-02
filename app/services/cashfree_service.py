@@ -4,7 +4,7 @@ import hashlib
 import base64
 import uuid
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, Optional
 import httpx
 from fastapi import HTTPException
@@ -27,6 +27,7 @@ class CashfreeService:
             url = (
                 url.replace("{subscription_id}", subscription_id)
                 .replace("{order_id}", subscription_id)
+                .replace("{link_id}", subscription_id)
             )
 
         is_prod = (settings.CASHFREE_ENV or "TEST").upper() == "PROD"
@@ -53,19 +54,102 @@ class CashfreeService:
         return url
 
     @classmethod
+    def _build_notify_url(cls, notify_url: Optional[str] = None) -> str:
+        url = (
+            notify_url
+            or getattr(settings, "CASHFREE_WEBHOOK_URL", None)
+            or f"{(settings.BACKEND_URL or 'https://api.dhandagrow.com').rstrip('/')}/api/v1/payments/cashfree/webhook"
+        ).strip()
+        is_prod = (settings.CASHFREE_ENV or "TEST").upper() == "PROD"
+        if is_prod:
+            if url.startswith("http://"):
+                url = "https://" + url[len("http://"):]
+            elif not url.startswith("https://"):
+                url = f"https://{url.lstrip('/')}"
+        return url
+
+    @classmethod
+    async def _create_payment_link(
+        cls,
+        link_id: str,
+        amount: float,
+        currency: str,
+        purpose: str,
+        customer_details: Dict[str, Any],
+        return_url: str,
+        notify_url: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Creates a Cashfree Hosted Payment Link via POST /pg/links.
+        Returns link_url (e.g. https://payments.cashfree.com/links/...) and cf_link_id.
+        """
+        base_url = cls.get_base_url()
+        headers = cls.get_headers(
+            request_id=uuid.uuid4().hex,
+            idempotency_key=f"cflink_{uuid.uuid4().hex[:12]}",
+        )
+        expiry_time = (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat(timespec="seconds")
+        link_payload = {
+            "link_id": link_id,
+            "link_amount": float(round(amount, 2)),
+            "link_currency": currency or "INR",
+            "link_purpose": (purpose or f"Payment - {link_id}")[:500],
+            "customer_details": {
+                "customer_name": customer_details.get("customer_name") or "Subscriber",
+                "customer_email": customer_details.get("customer_email") or "user@dhandagrow.com",
+                "customer_phone": customer_details.get("customer_phone") or "9999999999",
+            },
+            "link_meta": {
+                "notify_url": cls._build_notify_url(notify_url),
+                "return_url": return_url,
+                "upi_intent": False,
+            },
+            "link_expiry_time": expiry_time,
+            "link_partial_payments": False,
+            "link_notify": {
+                "send_sms": False,
+                "send_email": False,
+            },
+        }
+
+        try:
+            async with httpx.AsyncClient(timeout=25.0) as client:
+                res = await client.post(f"{base_url}/links", json=link_payload, headers=headers)
+                cf_data = res.json() if "application/json" in res.headers.get("content-type", "") else {}
+                if res.status_code in [200, 201] and cf_data.get("link_url"):
+                    return {
+                        "ok": True,
+                        "link_url": cf_data["link_url"],
+                        "cf_link_id": str(cf_data.get("cf_link_id") or ""),
+                        "data": cf_data,
+                        "error": None,
+                    }
+                err_msg = cf_data.get("message") or res.text or f"HTTP {res.status_code}"
+                logger.warning("Cashfree Payment Link create returned %s: %s", res.status_code, res.text)
+                return {"ok": False, "link_url": None, "cf_link_id": None, "data": cf_data, "error": err_msg}
+        except Exception as err:
+            logger.error("Cashfree Payment Link creation exception: %s", err)
+            return {"ok": False, "link_url": None, "cf_link_id": None, "data": {}, "error": str(err)}
+
+    @classmethod
     def get_base_url(cls) -> str:
         if (settings.CASHFREE_ENV or "TEST").upper() == "PROD":
             return "https://api.cashfree.com/pg"
         return "https://sandbox.cashfree.com/pg"
 
     @classmethod
-    def get_headers(cls) -> Dict[str, str]:
-        return {
+    def get_headers(cls, request_id: Optional[str] = None, idempotency_key: Optional[str] = None) -> Dict[str, str]:
+        headers = {
             "x-client-id": settings.CASHFREE_APP_ID,
             "x-client-secret": settings.CASHFREE_SECRET_KEY,
             "x-api-version": settings.CASHFREE_API_VERSION or "2023-08-01",
             "Content-Type": "application/json"
         }
+        if request_id:
+            headers["x-request-id"] = request_id
+        if idempotency_key:
+            headers["x-idempotency-key"] = idempotency_key
+        return headers
 
     @classmethod
     async def ensure_cashfree_plan(cls, plan_id: str, cycle: str, plan_data: dict, recurring_amount: float) -> str:
@@ -560,7 +644,8 @@ class CashfreeService:
         user_phone: Optional[str],
         plan_id: str,
         billing_cycle: str = "monthly",
-        return_url: Optional[str] = None
+        return_url: Optional[str] = None,
+        payment_mode: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Creates Cashfree recurring subscription mandate with ₹1 initial auth amount.
@@ -618,58 +703,110 @@ class CashfreeService:
         payment_url = None
         session_id = None
         cf_sub_id = None
+        cf_link_id = None
         cf_data = {}
         last_error_detail = None
-        gateway_flow = "subscription"
+        gateway_flow = "payment_link"
 
         if settings.CASHFREE_APP_ID and settings.CASHFREE_SECRET_KEY:
             base_url = cls.get_base_url()
-            headers = cls.get_headers()
             is_prod = (settings.CASHFREE_ENV or "TEST").upper() == "PROD"
-            cf_flow = getattr(settings, "CASHFREE_FLOW", "SUBSCRIPTION").upper()
+            req_mode = (payment_mode or "").upper().strip()
 
-            if cf_flow == "SUBSCRIPTION":
-                # Primary AutoPay recurring mandate flow
-                try:
-                    cf_plan_id = await cls.ensure_cashfree_plan(normalized_plan, cycle, plan, recurring_total)
-                except Exception as plan_err:
-                    logger.warning("ensure_cashfree_plan notice: %s", plan_err)
-                    cf_plan_id = f"{normalized_plan}_{cycle.upper()}"
+            # Only use Cashfree Subscriptions Mandate API if explicitly requested via AUTOPAY/MANDATE
+            run_subscription_mandate = req_mode in ["AUTOPAY", "MANDATE"]
+
+            if run_subscription_mandate:
+                # AutoPay recurring mandate flow (UPI AutoPay, Cards SI, and eNACH Mandates)
+                if cycle == "monthly":
+                    interval_type = "MONTH"
+                    intervals = 1
+                    max_cycles = 60
+                elif cycle == "quarterly":
+                    interval_type = "MONTH"
+                    intervals = 3
+                    max_cycles = 20
+                elif cycle == "yearly":
+                    interval_type = "YEAR"
+                    intervals = 1
+                    max_cycles = 5
+                else:
+                    interval_type = "MONTH"
+                    intervals = 1
+                    max_cycles = 12
+
+                plan_display_name = f"{plan.get('name', normalized_plan)} {cycle.capitalize()}"
+                rec_amount_float = float(round(recurring_total, 2))
 
                 sub_payload = {
                     "subscription_id": subscription_id,
-                    "plan_details": {
-                        "plan_id": cf_plan_id
-                    },
                     "customer_details": customer_details,
+                    "plan_details": {
+                        "plan_name": plan_display_name,
+                        "plan_type": "PERIODIC",
+                        "plan_amount": rec_amount_float,
+                        "plan_max_amount": rec_amount_float,
+                        "plan_max_cycles": max_cycles,
+                        "plan_intervals": intervals,
+                        "plan_currency": plan.get("currency", "INR"),
+                        "plan_interval_type": interval_type,
+                        "plan_note": f"DhandaGrow {plan_display_name} AutoPay"
+                    },
                     "authorization_details": {
-                        "authorization_amount": recurring_total,
-                        "payment_methods": ["upi", "card", "enach"] if recurring_total <= 15000.0 else ["enach", "card", "upi"]
+                        "authorization_amount": rec_amount_float,
+                        "authorization_amount_refund": False,
+                        "payment_methods": ["enach", "upi", "card"]
                     },
                     "subscription_meta": {
                         "return_url": default_return_url,
-                        "notification_channel": ["EMAIL"]
-                    }
+                        "notification_channel": ["EMAIL", "SMS"]
+                    },
+                    "subscription_note": f"AutoPay - {subscription_id}"
                 }
+                sub_headers = cls.get_headers(
+                    request_id=str(uuid.uuid4()),
+                    idempotency_key=f"cf_{uuid.uuid4().hex[:12]}"
+                )
+                sub_headers["Accept"] = "application/json"
                 try:
                     async with httpx.AsyncClient(timeout=25.0) as client:
-                        res = await client.post(f"{base_url}/subscriptions", json=sub_payload, headers=headers)
+                        res = await client.post(f"{base_url}/subscriptions", json=sub_payload, headers=sub_headers)
                         if res.status_code in [200, 201]:
                             cf_data = res.json()
                             session_id = cf_data.get("subscription_session_id")
                             cf_sub_id = cf_data.get("cf_subscription_id")
                             gateway_flow = "subscription"
-                            payment_url = cf_data.get("payment_link") or cf_data.get("payment_url")
-                            logger.info("Created Cashfree AutoPay subscription %s (session %s)", subscription_id, session_id)
+                            cf_link = cf_data.get("payment_link") or cf_data.get("payment_url")
+                            payment_url = cf_link or (f"https://api.cashfree.com/checkout/subscriptions?pt={session_id}" if is_prod else f"https://sandbox.cashfree.com/checkout/subscriptions?pt={session_id}")
+                            logger.info("Created Cashfree AutoPay subscription %s with UPI, Card, and Bank Account (session %s)", subscription_id, session_id)
                         else:
                             last_error_detail = res.text
-                            logger.warning("Cashfree subscriptions API returned %s: %s; falling back to Orders API", res.status_code, res.text)
+                            logger.warning("Cashfree subscriptions API returned %s: %s; falling back to Payment Links API", res.status_code, res.text)
                 except Exception as sub_err:
                     last_error_detail = str(sub_err)
                     logger.error("Cashfree subscriptions API exception: %s", sub_err)
 
-            # Secondary Fallback Flow: Cashfree PG Orders (Cards + UPI + NetBanking + Wallets enabled)
-            if not session_id:
+            # Primary Flow: Cashfree Hosted Payment Links (https://payments.cashfree.com/links/...)
+            if not payment_url and req_mode not in ["ORDER", "ONE_TIME"]:
+                link_res = await cls._create_payment_link(
+                    link_id=subscription_id,
+                    amount=float(recurring_total),
+                    currency=plan.get("currency", "INR"),
+                    purpose=f"DhandaGrow {plan.get('name', normalized_plan)} Plan ({cycle.capitalize()})",
+                    customer_details=customer_details,
+                    return_url=default_return_url,
+                )
+                if link_res.get("ok"):
+                    payment_url = link_res["link_url"]
+                    cf_link_id = link_res.get("cf_link_id")
+                    cf_data = link_res.get("data") or {}
+                    gateway_flow = "payment_link"
+                    logger.info("Successfully created Cashfree Payment Link %s: %s", subscription_id, payment_url)
+                elif link_res.get("error"):
+                    last_error_detail = link_res["error"]
+
+            # Fallback Flow: Cashfree PG Orders (Cards + UPI + NetBanking + Wallets enabled)
+            if not payment_url and not session_id:
                 order_payload = {
                     "order_id": subscription_id,
                     "order_amount": float(recurring_total),
@@ -677,19 +814,25 @@ class CashfreeService:
                     "customer_details": customer_details,
                     "order_meta": {
                         "return_url": default_return_url,
-                        "notify_url": getattr(settings, "CASHFREE_WEBHOOK_URL", None) or f"{(settings.BACKEND_URL or 'https://api.dhandagrow.com').rstrip('/')}/api/v1/payments/cashfree/webhook"
+                        "notify_url": cls._build_notify_url(),
+                        "payment_methods": "cc,dc,upi,nb"
                     },
                     "order_note": f"DhandaGrow {plan.get('name', normalized_plan)} Plan ({cycle.capitalize()})"
                 }
+                order_headers = cls.get_headers(
+                    request_id=uuid.uuid4().hex,
+                    idempotency_key=f"cf_{uuid.uuid4().hex[:12]}"
+                )
                 try:
                     async with httpx.AsyncClient(timeout=25.0) as client:
-                        res = await client.post(f"{base_url}/orders", json=order_payload, headers=headers)
+                        res = await client.post(f"{base_url}/orders", json=order_payload, headers=order_headers)
                         if res.status_code in [200, 201]:
                             cf_data = res.json()
                             session_id = cf_data.get("payment_session_id")
                             cf_sub_id = str(cf_data.get("cf_order_id") or "")
                             gateway_flow = "order"
-                            payment_url = cf_data.get("payment_link") or cf_data.get("payment_url")
+                            cf_link = cf_data.get("payment_link") or cf_data.get("payment_url")
+                            payment_url = cf_link or (f"https://payments.cashfree.com/order/#{session_id}" if is_prod else f"https://payments-test.cashfree.com/order/#{session_id}")
                             logger.info("Successfully created Cashfree PG Order %s with all payment methods: Cards, UPI, Netbanking (session %s)", subscription_id, session_id)
                         else:
                             logger.error("Cashfree order create returned %s: %s", res.status_code, res.text)
@@ -740,6 +883,13 @@ class CashfreeService:
             detail_msg = last_error_detail or "Payment gateway temporarily unavailable. Please retry shortly."
             raise HTTPException(status_code=502, detail=f"Payment gateway error: {detail_msg}")
 
+        # Ensure payment_url points directly to the authentic Cashfree hosted checkout page
+        if not payment_url and session_id:
+            if str(session_id).startswith("sub_session_"):
+                payment_url = f"https://api.cashfree.com/checkout/subscriptions?pt={session_id}" if is_prod else f"https://sandbox.cashfree.com/checkout/subscriptions?pt={session_id}"
+            else:
+                payment_url = f"https://payments.cashfree.com/order/#{session_id}" if is_prod else f"https://payments-test.cashfree.com/order/#{session_id}"
+
         now = datetime.now(timezone.utc)
         record = {
             "user_id": user_id,
@@ -747,6 +897,7 @@ class CashfreeService:
             "subscription_id": subscription_id,
             "order_id": subscription_id,
             "cf_subscription_id": cf_sub_id,
+            "cf_link_id": cf_link_id,
             "subscription_session_id": session_id,
             "payment_session_id": session_id,
             "gateway_flow": gateway_flow,
@@ -780,6 +931,7 @@ class CashfreeService:
             "order_id": subscription_id,
             "subscription_id": subscription_id,
             "cf_subscription_id": cf_sub_id,
+            "cf_link_id": cf_link_id,
             "user_id": user_id,
             "user_email": user_email,
             "user_name": user_name,
@@ -792,8 +944,11 @@ class CashfreeService:
             "gst_amount": gst_amount,
             "gst_rate": gst_rate,
             "currency": "INR",
-            "payment_mode": "Cards / UPI / NetBanking" if gateway_flow == "order" else "AutoPay Mandate",
-            "payment_gateway": "Cashfree Payment Gateway" if gateway_flow == "order" else "Cashfree Subscriptions & AutoPay",
+            "payment_mode": "Cards / UPI / NetBanking" if gateway_flow in ["order", "payment_link"] else "AutoPay Mandate",
+            "payment_gateway": (
+                "Cashfree Payment Links" if gateway_flow == "payment_link"
+                else ("Cashfree Payment Gateway" if gateway_flow == "order" else "Cashfree Subscriptions & AutoPay")
+            ),
             "payment_provider": "cashfree",
             "status": "pending",
             "payment_url": payment_url,
@@ -814,11 +969,14 @@ class CashfreeService:
 
         return {
             "success": True,
+            "message": "Cashfree PayIn Initiated Successfully",
             "subscription_id": subscription_id,
             "order_id": subscription_id,
+            "reference": subscription_id,
             "cf_subscription_id": cf_sub_id,
             "subscription_session_id": session_id,
             "payment_session_id": session_id,
+            "payment_link": payment_url,
             "environment": "production" if (settings.CASHFREE_ENV or "TEST").upper() == "PROD" else "sandbox",
             "payment_url": payment_url,
             "status": "INITIALIZED",
@@ -832,6 +990,191 @@ class CashfreeService:
             "plan_name": plan.get("name", normalized_plan),
             "billing_cycle": cycle,
             "currency": "INR"
+        }
+
+    @classmethod
+    async def create_payin(
+        cls,
+        db,
+        user: dict,
+        data: dict
+    ) -> Dict[str, Any]:
+        """
+        Direct Cashfree PayIn (Orders API) matching the PHP cashfreePayin($data, $user) flow.
+        Creates a Cashfree PG order with all payment methods (Cards, UPI, NetBanking).
+        """
+        client_id = settings.CASHFREE_APP_ID
+        client_secret = settings.CASHFREE_SECRET_KEY
+        api_version = settings.CASHFREE_API_VERSION or "2023-08-01"
+        is_sandbox = (settings.CASHFREE_ENV or "TEST").upper() != "PROD"
+
+        url = "https://sandbox.cashfree.com/pg/orders" if is_sandbox else "https://api.cashfree.com/pg/orders"
+
+        # Order ID (same purpose as HZTPay orderId / Cashfree reference)
+        order_id = data.get("reference") or f"CF_{int(datetime.now().timestamp())}_{uuid.uuid4().hex[:4].upper()}"
+        amount = float(data.get("amount", 0))
+        if amount <= 0:
+            raise HTTPException(status_code=400, detail="Amount must be greater than zero")
+
+        user_id = str(user.get("id") or user.get("_id") or "")
+        customer_email = data.get("email") or user.get("email") or "user@dhandagrow.com"
+        customer_name = data.get("name") or user.get("name") or user.get("fullName") or "Subscriber"
+        raw_phone = data.get("mobile") or data.get("phone") or user.get("phone_number") or user.get("phone") or "9999999999"
+        phone = "".join(filter(str.isdigit, str(raw_phone)))
+        if len(phone) < 10:
+            phone = "9999999999"
+        else:
+            phone = phone[-10:]
+
+        default_return_url = cls._build_return_url(data.get("return_url"), order_id)
+        notify_url = cls._build_notify_url(data.get("notify_url"))
+
+        customer_details = {
+            "customer_id": f"CUST_{user_id[:20]}" if user_id else f"CUST_{phone}",
+            "customer_email": customer_email,
+            "customer_name": customer_name,
+            "customer_phone": phone,
+        }
+
+        # Primary: Cashfree Hosted Payment Link (https://payments.cashfree.com/links/...)
+        link_res = await cls._create_payment_link(
+            link_id=order_id,
+            amount=amount,
+            currency="INR",
+            purpose=data.get("note") or f"PayIn - {order_id}",
+            customer_details=customer_details,
+            return_url=default_return_url,
+            notify_url=notify_url,
+        )
+
+        result = link_res.get("data") or {}
+        payment_session_id = link_res.get("cf_link_id") or order_id
+        payment_link = link_res.get("link_url")
+        cf_link_id = link_res.get("cf_link_id")
+        gateway_flow = "payment_link"
+
+        # Fallback: Cashfree PG Orders API if Payment Links failed
+        if not payment_link:
+            payload = {
+                "order_id": order_id,
+                "order_amount": amount,
+                "order_currency": "INR",
+                "order_note": data.get("note") or f"PayIn - {order_id}",
+                "customer_details": customer_details,
+                "order_meta": {
+                    "return_url": default_return_url,
+                    "notify_url": notify_url
+                }
+            }
+
+            req_id = uuid.uuid4().hex
+            idemp_key = f"cf_{uuid.uuid4().hex[:12]}"
+            headers = {
+                "Content-Type": "application/json",
+                "x-api-version": api_version,
+                "x-client-id": client_id,
+                "x-client-secret": client_secret,
+                "x-request-id": req_id,
+                "x-idempotency-key": idemp_key
+            }
+
+            try:
+                async with httpx.AsyncClient(timeout=30.0) as client:
+                    response = await client.post(url, json=payload, headers=headers)
+            except Exception as e:
+                logger.error("Cashfree API Error: %s", e)
+                raise HTTPException(status_code=502, detail=f"Cashfree API Error: {str(e)}")
+
+            result = response.json() if "application/json" in response.headers.get("content-type", "") else {}
+            payment_session_id = result.get("payment_session_id")
+            if not payment_session_id:
+                err_msg = result.get("message") or link_res.get("error") or response.text or "Cashfree order failed"
+                raise HTTPException(status_code=502, detail=f"Cashfree order failed: {err_msg}")
+            gateway_flow = "order"
+            frontend_base = getattr(settings, "FRONTEND_URL", "https://dhandagrow.com").rstrip("/")
+            payment_link = f"{frontend_base}/checkout?session_id={payment_session_id}&order_id={order_id}&amount={amount}"
+
+        # Save to database (payment_transactions & payment_subscriptions)
+        now = datetime.now(timezone.utc)
+        plan_id = data.get("plan_id") or "CUSTOM"
+        billing_cycle = data.get("billing_cycle") or "monthly"
+
+        # Calculate charges / GST
+        gst_info = calculate_plan_gst(amount)
+        base_amount = gst_info["base_amount"]
+        gst_amount = gst_info["gst_amount"]
+        gst_rate = gst_info["gst_rate"]
+
+        tx_record = {
+            "transaction_id": f"GROWG{uuid.uuid4().hex[:6].upper()}",
+            "order_id": order_id,
+            "subscription_id": order_id,
+            "cf_link_id": cf_link_id,
+            "api_transaction_no": order_id,
+            "user_id": user_id,
+            "customer_id": user_id,
+            "user_email": customer_email,
+            "user_name": customer_name,
+            "user_phone": phone,
+            "amount": amount,
+            "base_amount": base_amount,
+            "gst_amount": gst_amount,
+            "gst_rate": gst_rate,
+            "plan_id": plan_id,
+            "plan_name": data.get("plan_name", plan_id),
+            "billing_cycle": billing_cycle,
+            "currency": "INR",
+            "payment_mode": "Cards / UPI / NetBanking",
+            "payment_gateway": "Cashfree Payment Links" if gateway_flow == "payment_link" else "Cashfree Payment Gateway",
+            "payment_provider": "cashfree",
+            "api_partner": "cashfree",
+            "status": "pending",
+            "payment_url": payment_link,
+            "payment_session_id": payment_session_id,
+            "created_at": now,
+            "updated_at": now
+        }
+        try:
+            await db["payment_transactions"].insert_one(tx_record)
+        except Exception as tx_err:
+            logger.warning("Failed to insert payment_transactions record: %s", tx_err)
+
+        sub_record = {
+            "user_id": user_id,
+            "customer_email": customer_email,
+            "subscription_id": order_id,
+            "order_id": order_id,
+            "cf_link_id": cf_link_id,
+            "payment_session_id": payment_session_id,
+            "gateway_flow": gateway_flow,
+            "payment_url": payment_link,
+            "plan_id": plan_id,
+            "plan_name": data.get("plan_name", plan_id),
+            "billing_cycle": billing_cycle,
+            "auth_amount": amount,
+            "recurring_amount": amount,
+            "base_amount": base_amount,
+            "gst_amount": gst_amount,
+            "gst_rate": gst_rate,
+            "currency": "INR",
+            "status": "INITIALIZED",
+            "created_at": now,
+            "updated_at": now,
+            "raw_init_response": result
+        }
+        try:
+            await db["payment_subscriptions"].insert_one(sub_record)
+        except Exception as sub_err:
+            logger.warning("Failed to insert payment_subscriptions record: %s", sub_err)
+
+        return {
+            "success": True,
+            "message": "Cashfree PayIn Initiated Successfully",
+            "payment_session_id": payment_session_id,
+            "payment_link": payment_link,
+            "reference": order_id,
+            "order_id": order_id,
+            "amount": amount
         }
 
     @classmethod
@@ -858,7 +1201,7 @@ class CashfreeService:
     @classmethod
     async def process_webhook(cls, db, payload: Dict[str, Any], raw_body: bytes = b"", headers: Dict[str, str] = None) -> Dict[str, Any]:
         """
-        Handles Cashfree webhook events for both Orders (Payment Gateway) and Subscriptions (AutoPay).
+        Handles Cashfree webhook events for Payment Links, Orders (Payment Gateway), and Subscriptions (AutoPay).
         """
         # Event type
         event_type = (payload.get("type") or payload.get("event") or "").upper()
@@ -867,31 +1210,46 @@ class CashfreeService:
         order_data = data.get("order") or {}
         payment_data = data.get("payment") or {}
 
-        # Extract order / subscription ID flexibly from any Cashfree event schema
+        # Extract order / link / subscription ID flexibly from any Cashfree event schema
+        # Note: For PAYMENT_LINK_EVENT, data.link_id is our subscription/order ID, while order.order_id is Cashfree's CFPay_* ID.
         sub_id = (
             sub_data.get("subscription_id")
+            or data.get("link_id")
+            or payload.get("link_id")
             or order_data.get("order_id")
             or payload.get("order_id")
             or data.get("order_id")
             or payload.get("subscription_id")
         )
-        if not sub_id:
-            logger.warning("Cashfree webhook missing subscription_id / order_id in payload: %s", payload)
+        cf_link_id = str(data.get("cf_link_id") or payload.get("cf_link_id") or "").strip()
+        if not sub_id and not cf_link_id:
+            logger.warning("Cashfree webhook missing subscription_id / link_id / order_id in payload: %s", payload)
             return {"success": False, "message": "Missing subscription_id / order_id"}
 
+        or_filters = []
+        if sub_id:
+            or_filters.extend([{"subscription_id": sub_id}, {"order_id": sub_id}])
+        if cf_link_id:
+            or_filters.append({"cf_link_id": cf_link_id})
+
+        subscription = await db["payment_subscriptions"].find_one({"$or": or_filters})
+        canonical_id = (
+            (subscription.get("subscription_id") or subscription.get("order_id"))
+            if subscription
+            else sub_id
+        )
+
         # Prevent duplicate webhook processing (idempotency)
-        existing_tx = await db["payment_transactions"].find_one({
-            "$or": [{"order_id": sub_id}, {"subscription_id": sub_id}]
-        })
+        tx_filters = [{"order_id": canonical_id}, {"subscription_id": canonical_id}]
+        if not subscription and cf_link_id:
+            tx_filters.append({"cf_link_id": cf_link_id})
+        existing_tx = await db["payment_transactions"].find_one({"$or": tx_filters})
         if existing_tx and existing_tx.get("status") == "success":
-            logger.info("Cashfree webhook received for already verified successful transaction %s. Idempotent skip.", sub_id)
+            logger.info("Cashfree webhook received for already verified successful transaction %s. Idempotent skip.", canonical_id)
             return {"success": True, "message": "Order already processed (idempotent)"}
 
-        subscription = await db["payment_subscriptions"].find_one({
-            "$or": [{"subscription_id": sub_id}, {"order_id": sub_id}]
-        })
         if not subscription and not existing_tx:
-            logger.warning("Subscription / Order %s not found in database", sub_id)
+            logger.warning("Subscription / Order %s (cf_link_id=%s) not found in database", sub_id, cf_link_id)
             return {"success": False, "message": "Subscription / Order not found"}
 
         record = subscription or existing_tx
@@ -903,8 +1261,7 @@ class CashfreeService:
             if subscription
             else existing_tx.get("amount")
         )
-        tx_id = (existing_tx.get("transaction_id") if existing_tx else sub_id)
-
+        tx_id = (existing_tx.get("transaction_id") if existing_tx else None) or canonical_id
         now = datetime.now(timezone.utc)
         auth_details = sub_data.get("authorization_details") or data.get("authorization_details") or {}
         sub_status = (
@@ -914,6 +1271,8 @@ class CashfreeService:
             or ""
         ).upper()
         payment_status = (payment_data.get("payment_status") or "").upper()
+        link_status = (data.get("link_status") or payload.get("link_status") or "").upper()
+        order_tx_status = (order_data.get("transaction_status") or "").upper()
         order_status = (order_data.get("order_status") or "").upper()
 
         is_success = (
@@ -921,28 +1280,33 @@ class CashfreeService:
             or payment_status == "SUCCESS"
             or order_status == "PAID"
             or sub_status in ["ACTIVE", "AUTHENTICATED", "PAID", "SUCCESS"]
+            or link_status == "PAID"
+            or (event_type == "PAYMENT_LINK_EVENT" and order_tx_status == "SUCCESS" and link_status in ["PAID", ""])
         )
 
         # Activate plan if payment confirmed
         if is_success:
-            await SubscriptionService.upgrade_plan(
-                db,
-                user_id,
-                plan_id,
-                billing_cycle=cycle,
-                reference_id=sub_id,
-                transaction_id=tx_id,
-                amount=amount,
-                payment_provider="cashfree",
-            )
+            plan_id_norm = (plan_id or "").upper().strip()
+            if plan_id_norm in PLANS:
+                await SubscriptionService.upgrade_plan(
+                    db,
+                    user_id,
+                    plan_id_norm,
+                    billing_cycle=cycle,
+                    reference_id=canonical_id,
+                    transaction_id=tx_id,
+                    amount=amount,
+                    payment_provider="cashfree",
+                )
             if subscription:
                 await db["payment_subscriptions"].update_one(
-                    {"$or": [{"subscription_id": sub_id}, {"order_id": sub_id}]},
+                    {"$or": [{"subscription_id": canonical_id}, {"order_id": canonical_id}]},
                     {
                         "$set": {
                             "status": "ACTIVE",
                             "auth_status": auth_details.get("authorization_status", "SUCCESS"),
                             "cf_subscription_id": sub_data.get("cf_subscription_id") or str(payment_data.get("cf_payment_id") or subscription.get("cf_subscription_id") or ""),
+                            "cf_link_id": cf_link_id or subscription.get("cf_link_id"),
                             "activated_at": subscription.get("activated_at") or now,
                             "updated_at": now,
                             "last_webhook_payload": payload,
@@ -951,9 +1315,12 @@ class CashfreeService:
                 )
             pay_group = payment_data.get("payment_group")
             pay_mode = pay_group.replace("_", " ").title() if pay_group else "Cards / UPI / NetBanking"
-            prov_ref = payment_data.get("bank_reference") or str(payment_data.get("cf_payment_id") or "")
+            prov_ref = (
+                payment_data.get("bank_reference")
+                or str(payment_data.get("cf_payment_id") or order_data.get("transaction_id") or cf_link_id or "")
+            )
             await db["payment_transactions"].update_one(
-                {"$or": [{"order_id": sub_id}, {"subscription_id": sub_id}]},
+                {"$or": [{"order_id": canonical_id}, {"subscription_id": canonical_id}]},
                 {"$set": {
                     "status": "success",
                     "payment_mode": pay_mode,
@@ -963,28 +1330,31 @@ class CashfreeService:
                     "updated_at": now
                 }}
             )
-            cf_tx = await db["payment_transactions"].find_one({"$or": [{"order_id": sub_id}, {"subscription_id": sub_id}]})
+            cf_tx = await db["payment_transactions"].find_one({"$or": [{"order_id": canonical_id}, {"subscription_id": canonical_id}]})
             if cf_tx and not cf_tx.get("invoice_email_sent"):
                 from app.services.invoice_service import InvoiceService
                 await InvoiceService.send_invoice_email(db, cf_tx)
-            logger.info("Activated subscription/order for user %s with plan %s via webhook", user_id, plan_id)
+            logger.info("Activated subscription/order %s for user %s with plan %s via webhook", canonical_id, user_id, plan_id)
             return {"success": True, "message": "Subscription / Order activated successfully"}
 
         elif (
             event_type in ["PAYMENT_FAILED_WEBHOOK", "SUBSCRIPTION_FAILED", "SUBSCRIPTION_CANCELLED", "SUBSCRIPTION_TERMINATED"]
             or payment_status in ["FAILED", "USER_DROPPED", "CANCELLED"]
             or sub_status in ["FAILED", "CANCELLED", "TERMINATED", "REJECTED", "EXPIRED"]
+            or link_status in ["EXPIRED", "CANCELLED"]
+            or (event_type == "PAYMENT_LINK_EVENT" and order_tx_status in ["FAILED", "CANCELLED", "USER_DROPPED"])
         ):
             fail_reason = (
                 payment_data.get("payment_message")
                 or payload.get("message")
+                or (f"Payment link {link_status.lower()}" if link_status in ["EXPIRED", "CANCELLED"] else None)
                 or "Payment authorization failed or cancelled"
             )
             await db["payment_subscriptions"].update_one(
-                {"$or": [{"subscription_id": sub_id}, {"order_id": sub_id}]},
+                {"$or": [{"subscription_id": canonical_id}, {"order_id": canonical_id}]},
                 {
                     "$set": {
-                        "status": sub_status or payment_status or "FAILED",
+                        "status": link_status or sub_status or payment_status or "FAILED",
                         "failure_reason": fail_reason,
                         "updated_at": now,
                         "last_webhook_payload": payload
@@ -994,7 +1364,7 @@ class CashfreeService:
             # Update payment_transactions and dispatch MSG91 payment failed email
             try:
                 await db["payment_transactions"].update_one(
-                    {"$or": [{"order_id": sub_id}, {"subscription_id": sub_id}], "status": {"$ne": "success"}},
+                    {"$or": [{"order_id": canonical_id}, {"subscription_id": canonical_id}], "status": {"$ne": "success"}},
                     {
                         "$set": {
                             "status": "failed",
@@ -1004,17 +1374,17 @@ class CashfreeService:
                     }
                 )
                 from app.services.invoice_service import InvoiceService
-                cf_tx = await db["payment_transactions"].find_one({"$or": [{"order_id": sub_id}, {"subscription_id": sub_id}]})
+                cf_tx = await db["payment_transactions"].find_one({"$or": [{"order_id": canonical_id}, {"subscription_id": canonical_id}]})
                 if cf_tx and not cf_tx.get("payment_failed_email_sent"):
                     await InvoiceService.send_payment_failed_email(db, cf_tx, failure_reason=fail_reason)
             except Exception as mail_ex:
-                logger.warning("Failed to dispatch payment failed email for Cashfree subscription %s: %s", sub_id, mail_ex)
+                logger.warning("Failed to dispatch payment failed email for Cashfree subscription %s: %s", canonical_id, mail_ex)
 
-            return {"success": True, "message": f"Order / Subscription marked as failed"}
+            return {"success": True, "message": "Order / Subscription marked as failed"}
 
         # Save generic webhook payload
         await db["payment_subscriptions"].update_one(
-            {"$or": [{"subscription_id": sub_id}, {"order_id": sub_id}]},
+            {"$or": [{"subscription_id": canonical_id}, {"order_id": canonical_id}]},
             {
                 "$set": {
                     "last_webhook_payload": payload,
@@ -1066,14 +1436,55 @@ class CashfreeService:
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 cf_status = None
+                is_link_flow = (
+                    record.get("gateway_flow") == "payment_link"
+                    or bool(record.get("cf_link_id"))
+                )
                 is_sub_flow = (
-                    record.get("gateway_flow") == "subscription"
-                    or str(subscription_id).startswith("SUB_")
-                    or bool(record.get("cf_subscription_id"))
+                    not is_link_flow
+                    and (
+                        record.get("gateway_flow") == "subscription"
+                        or bool(record.get("cf_subscription_id"))
+                        or str(subscription_id).startswith("SUB_")
+                    )
                 )
 
-                # Prioritize checking Subscriptions API when flow is a recurring mandate
-                if is_sub_flow:
+                # 1. Check Payment Links API when flow is payment_link
+                if is_link_flow:
+                    res_link = await client.get(f"{base_url}/links/{subscription_id}", headers=headers)
+                    if res_link.status_code == 200:
+                        cf_data_link = res_link.json()
+                        link_stat = (cf_data_link.get("link_status") or "").upper()
+                        if link_stat == "PAID":
+                            cf_status = "ACTIVE"
+                            try:
+                                link_orders_res = await client.get(f"{base_url}/links/{subscription_id}/orders", headers=headers)
+                                if link_orders_res.status_code == 200:
+                                    orders_list = link_orders_res.json()
+                                    if isinstance(orders_list, list) and orders_list:
+                                        paid_ord = next(
+                                            (o for o in orders_list if (o.get("order_status") or "").upper() == "PAID"),
+                                            orders_list[0],
+                                        )
+                                        cf_order_id = paid_ord.get("order_id")
+                                        if cf_order_id:
+                                            pay_res = await client.get(f"{base_url}/orders/{cf_order_id}/payments", headers=headers)
+                                            if pay_res.status_code == 200:
+                                                payments_list = pay_res.json()
+                                                if isinstance(payments_list, list) and payments_list:
+                                                    cf_payment_details = next(
+                                                        (p for p in payments_list if (p.get("payment_status") or "").upper() == "SUCCESS"),
+                                                        payments_list[0],
+                                                    )
+                            except Exception as link_pay_err:
+                                logger.warning("Could not fetch detailed payments for link %s: %s", subscription_id, link_pay_err)
+                        elif link_stat in ["EXPIRED", "CANCELLED"]:
+                            cf_status = "FAILED"
+                        else:
+                            cf_status = link_stat or "INITIALIZED"
+
+                # 2. Prioritize checking Subscriptions API when flow is a recurring mandate
+                if not cf_status and is_sub_flow:
                     res_sub = await client.get(f"{base_url}/subscriptions/{subscription_id}", headers=headers)
                     if res_sub.status_code == 200:
                         cf_data_sub = res_sub.json()
@@ -1146,17 +1557,19 @@ class CashfreeService:
                         record["status"] = cf_status
                     # Automatically activate plan in subscription collection
                     if cf_status in ["ACTIVE", "AUTHENTICATED", "PAID", "SUCCESS"]:
-                        await SubscriptionService.upgrade_plan(
-                            db,
-                            record["user_id"],
-                            record["plan_id"],
-                            billing_cycle=record.get("billing_cycle", "monthly"),
-                            reference_id=subscription_id,
-                            transaction_id=subscription_id,
-                            amount=record.get("auth_amount") or record.get("recurring_amount"),
-                            payment_provider="cashfree",
-                        )
-                        logger.info("Upgraded user %s to plan %s via Cashfree sync", record["user_id"], record["plan_id"])
+                        plan_id_val = (record.get("plan_id") or "").upper().strip()
+                        if plan_id_val in PLANS:
+                            await SubscriptionService.upgrade_plan(
+                                db,
+                                record["user_id"],
+                                plan_id_val,
+                                billing_cycle=record.get("billing_cycle", "monthly"),
+                                reference_id=subscription_id,
+                                transaction_id=subscription_id,
+                                amount=record.get("auth_amount") or record.get("recurring_amount"),
+                                payment_provider="cashfree",
+                            )
+                            logger.info("Upgraded user %s to plan %s via Cashfree sync", record["user_id"], plan_id_val)
         except Exception as e:
             logger.warning("Could not sync live Cashfree subscription status: %s", e)
 

@@ -8,11 +8,13 @@ from app.core.database import connect_to_mongo, get_database, close_mongo_connec
 from app.core.security import create_access_token
 from app.services.cashfree_service import CashfreeService
 
-def test_cashfree_return_url_uses_generated_subscription_id():
+def test_cashfree_return_url_uses_generated_subscription_id(monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "CASHFREE_ENV", "TEST")
     subscription_id = "SUB_2CBCBB0D9D73"
 
     return_url = CashfreeService._build_return_url(
-        "http://localhost:3000/payment/success?order_id={subscription_id}&sub_id={subscription_id}",
+        "http://localhost:3000/payment/success?order_id={subscription_id}&sub_id={link_id}",
         subscription_id,
     )
 
@@ -210,3 +212,136 @@ async def test_cashfree_status_changed_webhook_activates_plan_once(setup_test_us
         "user_id": user_id,
         "reference_id": subscription_id,
     }) == 2
+
+
+@pytest.mark.asyncio
+async def test_cashfree_payment_link_creation_webhook_and_callback(setup_test_user, monkeypatch):
+    import hmac
+    import hashlib
+    import base64
+    import json
+    import httpx
+    from unittest.mock import MagicMock
+    from app.core.config import settings
+
+    user_info = setup_test_user
+    db = user_info["db"]
+    user_id = user_info["user_id"]
+    token = user_info["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    monkeypatch.setattr(settings, "CASHFREE_APP_ID", "test_app_id")
+    monkeypatch.setattr(settings, "CASHFREE_SECRET_KEY", "test_secret_key_123456")
+    monkeypatch.setattr(settings, "CASHFREE_ENV", "PROD")
+
+    import uuid
+    fake_cf_link_id = f"1996567_{uuid.uuid4().hex[:6]}"
+    fake_link_url = "https://payments.cashfree.com/links/Bbbbomluqj1g_AAAAAAAWqB0"
+
+    orig_post = httpx.AsyncClient.post
+    orig_get = httpx.AsyncClient.get
+
+    async def fake_post(self, url, json=None, headers=None, **kwargs):
+        if "cashfree.com" not in str(url):
+            return await orig_post(self, url, json=json, headers=headers, **kwargs)
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.headers = {"content-type": "application/json"}
+        resp.json.return_value = {
+            "cf_link_id": fake_cf_link_id,
+            "link_id": json["link_id"],
+            "link_status": "ACTIVE",
+            "link_url": fake_link_url,
+            "link_amount": json["link_amount"],
+            "link_currency": "INR",
+        }
+        resp.text = ""
+        return resp
+
+    with patch("httpx.AsyncClient.post", new=fake_post):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://localhost:8000") as ac:
+            res = await ac.post(
+                "/api/v1/payments/subscription/create",
+                json={"plan_id": "STARTER", "billing_cycle": "monthly", "customer_phone": "9876543210"},
+                headers=headers,
+            )
+            assert res.status_code == 200
+            data = res.json()
+            assert data["success"] is True
+            assert data["payment_url"] == fake_link_url
+            assert data["payment_link"] == fake_link_url
+            sub_id = data["subscription_id"]
+
+    # Verify DB saved payment_link flow
+    sub_doc = await db["payment_subscriptions"].find_one({"subscription_id": sub_id})
+    assert sub_doc is not None
+    assert sub_doc["gateway_flow"] == "payment_link"
+    assert sub_doc["cf_link_id"] == fake_cf_link_id
+
+    # Simulate PAYMENT_LINK_EVENT webhook with valid HMAC signature
+    webhook_payload = {
+        "type": "PAYMENT_LINK_EVENT",
+        "data": {
+            "cf_link_id": fake_cf_link_id,
+            "link_id": sub_id,
+            "link_status": "PAID",
+            "link_amount": "942.82",
+            "link_amount_paid": "942.82",
+            "order": {
+                "order_id": "CFPay_internal_order_999",
+                "order_amount": "942.82",
+                "transaction_id": 1021206,
+                "transaction_status": "SUCCESS",
+            },
+        },
+    }
+    raw_body = json.dumps(webhook_payload).encode("utf-8")
+    ts = "1700000000"
+    sig = base64.b64encode(
+        hmac.new(b"test_secret_key_123456", ts.encode("utf-8") + raw_body, hashlib.sha256).digest()
+    ).decode("utf-8")
+
+    async with AsyncClient(transport=transport, base_url="http://localhost:8000") as ac:
+        wh_res = await ac.post(
+            "/api/v1/payments/cashfree/webhook",
+            content=raw_body,
+            headers={
+                "Content-Type": "application/json",
+                "x-webhook-timestamp": ts,
+                "x-webhook-signature": sig,
+            },
+        )
+        assert wh_res.status_code == 200
+        assert wh_res.json()["success"] is True
+
+    updated_sub_doc = await db["payment_subscriptions"].find_one({"subscription_id": sub_id})
+    assert updated_sub_doc["status"] == "ACTIVE"
+    updated_tx = await db["payment_transactions"].find_one({"order_id": sub_id})
+    assert updated_tx["status"] == "success"
+    user_sub = await db["subscriptions"].find_one({"user_id": user_id})
+    assert user_sub["plan_id"] == "STARTER"
+    assert user_sub["status"] == "active"
+
+    # Also verify GET /api/v1/payments/cashfree/callback syncs with GET /pg/links/{link_id}
+    async def fake_get(self, url, headers=None, **kwargs):
+        if "cashfree.com" not in str(url):
+            return await orig_get(self, url, headers=headers, **kwargs)
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.headers = {"content-type": "application/json"}
+        if url.endswith(f"/links/{sub_id}"):
+            resp.json.return_value = {"link_id": sub_id, "link_status": "PAID", "cf_link_id": "1996567"}
+        elif url.endswith(f"/links/{sub_id}/orders"):
+            resp.json.return_value = [{"order_id": "CFPay_internal_order_999", "order_status": "PAID"}]
+        else:
+            resp.json.return_value = [{"payment_status": "SUCCESS", "payment_group": "upi", "bank_reference": "UTR12345"}]
+        return resp
+
+    with patch("httpx.AsyncClient.get", new=fake_get):
+        async with AsyncClient(transport=transport, base_url="http://localhost:8000") as ac:
+            cb_res = await ac.get(f"/api/v1/payments/cashfree/callback?order_id={sub_id}")
+            assert cb_res.status_code == 200
+            cb_data = cb_res.json()
+            assert cb_data["status"] == "ACTIVE"
+            assert cb_data["verified"] is True

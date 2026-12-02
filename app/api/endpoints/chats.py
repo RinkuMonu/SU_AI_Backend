@@ -47,9 +47,28 @@ async def create_conversation(
 ):
     """
     Initiate or retrieve an existing conversation between a business and a creator.
-    Prevents duplicate conversations.
+    Prevents duplicate conversations. If tied to a collaboration_id, validates participants and acceptance state.
     """
     user_id = str(current_user.id)
+    if payload.collaboration_id:
+        from bson import ObjectId
+        from app.core.database import get_database
+        from app.services.marketplace_service import MarketplaceService, CHAT_ENABLED_STATUSES, normalize_collab_status
+
+        db = get_database()
+        cid_str = str(payload.collaboration_id).strip()
+        if ObjectId.is_valid(cid_str):
+            hr_doc = await db["hiring_requests"].find_one({"_id": ObjectId(cid_str)})
+            if hr_doc:
+                role = str(getattr(current_user, "role", "") or "").lower()
+                await MarketplaceService._authorize_participant(cid_str, user_id, role, db)
+                st = normalize_collab_status(hr_doc.get("status"))
+                if st not in CHAT_ENABLED_STATUSES and not hr_doc.get("chat_active"):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Chat becomes available only after the collaboration request is accepted.",
+                    )
+
     conv_doc = await ChatService.get_or_create_conversation(
         current_user_id=user_id,
         target_user_id=payload.target_user_id,
