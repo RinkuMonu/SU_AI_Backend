@@ -1587,7 +1587,7 @@ async def get_opportunities(
         hr_dir = str(hr.get("direction") or ("INFLUENCER_TO_BUSINESS" if str(hr.get("initiated_by") or "").lower() == "influencer" else "BUSINESS_TO_INFLUENCER")).upper()
         if hr_dir != "BUSINESS_TO_INFLUENCER":
             continue
-        hr_status = canonical_collaboration_status(hr.get("status"))
+        hr_status = str(canonical_collaboration_status(hr.get("status")) or "").upper()
         if hr_status not in {"PENDING", "NEGOTIATION"}:
             continue
         hr_id = str(hr["_id"])
