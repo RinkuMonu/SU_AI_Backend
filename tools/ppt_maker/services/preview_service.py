@@ -8,8 +8,8 @@ from typing import Callable, Dict, List, Tuple
 
 from PIL import Image, ImageDraw, ImageFont
 
-from tools.core.themes import ThemePalette, get_dimensions, get_font_spec, get_theme
-from tools.schemas.ppt_schemas import (
+from tools.ppt_maker.core.themes import ThemePalette, get_dimensions, get_font_spec, get_theme
+from tools.ppt_maker.schemas.ppt_schemas import (
     ChartData,
     PPTGenerationRequest,
     PresentationContext,

@@ -10,14 +10,14 @@ from PIL import Image
 from pptx import Presentation
 import pytest
 
-from tools.api.routes import get_pipeline_service
-from tools.core.config import ToolsSettings
-from tools.main import create_app
-from tools.schemas.ppt_schemas import PPTGenerationRequest
-from tools.services.pipeline_service import PPTPipelineService
-from tools.services.pptx_service import PPTXGeneratorService
-from tools.services.preview_service import PreviewRendererService
-from tools.services.validator_service import ContentValidationError, ContentValidatorService
+from tools.ppt_maker.api.routes import get_pipeline_service
+from tools.ppt_maker.core.config import ToolsSettings
+from tools.ppt_maker.main import create_app
+from tools.ppt_maker.schemas.ppt_schemas import PPTGenerationRequest
+from tools.ppt_maker.services.pipeline_service import PPTPipelineService
+from tools.ppt_maker.services.pptx_service import PPTXGeneratorService
+from tools.ppt_maker.services.preview_service import PreviewRendererService
+from tools.ppt_maker.services.validator_service import ContentValidationError, ContentValidatorService
 
 
 def _sample_raw_context() -> Dict[str, Any]:
@@ -135,7 +135,7 @@ class _FakeLLMService:
 
 
 def test_llm_service_fallback_and_strict_mode(tmp_path: Path) -> None:
-    from tools.services.llm_service import LLMContextService, LLMGenerationError
+    from tools.ppt_maker.services.llm_service import LLMContextService, LLMGenerationError
     import asyncio
 
     no_key_settings = ToolsSettings(

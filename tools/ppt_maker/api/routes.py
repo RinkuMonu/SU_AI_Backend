@@ -8,17 +8,17 @@ from typing import List, Literal, Optional
 from fastapi import APIRouter, Depends, Form, HTTPException, Query
 from fastapi.responses import FileResponse
 
-from tools.core.themes import get_options_payload
-from tools.schemas.ppt_schemas import (
+from tools.ppt_maker.core.themes import get_options_payload
+from tools.ppt_maker.schemas.ppt_schemas import (
     PPTGenerationRequest,
     PPTGenerationResponse,
     PresentationSummary,
     ValidateContextRequest,
     ValidateContextResponse,
 )
-from tools.services.llm_service import LLMGenerationError
-from tools.services.pipeline_service import PPTPipelineService
-from tools.services.validator_service import ContentValidationError, ContentValidatorService
+from tools.ppt_maker.services.llm_service import LLMGenerationError
+from tools.ppt_maker.services.pipeline_service import PPTPipelineService
+from tools.ppt_maker.services.validator_service import ContentValidationError, ContentValidatorService
 
 router = APIRouter(prefix="/api/v1/ppt", tags=["PPT Maker Tool"])
 
