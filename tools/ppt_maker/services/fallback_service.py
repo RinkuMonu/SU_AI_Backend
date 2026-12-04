@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-from tools.schemas.ppt_schemas import PPTGenerationRequest
+from tools.ppt_maker.schemas.ppt_schemas import PPTGenerationRequest
 
 
 def _split_focus_points(request: PPTGenerationRequest) -> List[str]:

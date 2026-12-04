@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List
 
-from tools import ensure_pptx_importable
+from tools.ppt_maker import ensure_pptx_importable
 
 ensure_pptx_importable()
 
@@ -18,8 +18,8 @@ from pptx.enum.shapes import MSO_SHAPE  # noqa: E402
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN  # noqa: E402
 from pptx.util import Inches, Pt  # noqa: E402
 
-from tools.core.themes import ThemePalette, get_dimensions, get_font_spec, get_theme  # noqa: E402
-from tools.schemas.ppt_schemas import (  # noqa: E402
+from tools.ppt_maker.core.themes import ThemePalette, get_dimensions, get_font_spec, get_theme  # noqa: E402
+from tools.ppt_maker.schemas.ppt_schemas import (  # noqa: E402
     ChartData,
     PPTGenerationRequest,
     PresentationContext,

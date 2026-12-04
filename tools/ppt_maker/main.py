@@ -1,19 +1,19 @@
-"""Standalone FastAPI entrypoint (API-only) for the `tools/` PPT Maker module."""
+"""Standalone FastAPI entrypoint (API-only) for the `tools/ppt_maker/` PPT Maker module."""
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path
 
-# Allow running `python tools/main.py` directly regardless of working directory
-_BACKEND_ROOT = Path(__file__).resolve().parent.parent
+# Allow running `python tools/ppt_maker/main.py` directly regardless of working directory
+_BACKEND_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(_BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(_BACKEND_ROOT))
 
 from fastapi import FastAPI  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 
-from tools.api.routes import router as ppt_router  # noqa: E402
+from tools.ppt_maker.api.routes import router as ppt_router  # noqa: E402
 
 
 def create_app() -> FastAPI:

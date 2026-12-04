@@ -8,9 +8,9 @@ from typing import Any, Dict, List, Tuple
 
 from json_repair import repair_json
 
-from tools.core.config import ToolsSettings, get_settings
-from tools.schemas.ppt_schemas import PPTGenerationRequest
-from tools.services.fallback_service import build_fallback_context
+from tools.ppt_maker.core.config import ToolsSettings, get_settings
+from tools.ppt_maker.schemas.ppt_schemas import PPTGenerationRequest
+from tools.ppt_maker.services.fallback_service import build_fallback_context
 
 logger = logging.getLogger(__name__)
 

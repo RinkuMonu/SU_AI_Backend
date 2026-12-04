@@ -41,7 +41,8 @@ from app.api.endpoints.leads import router as leads_router
 from app.api.endpoints.photoshoot import router as photoshoot_router
 from app.api.endpoints.chats import router as chats_router
 from app.ai.providers.openai_provider import OpenAIServiceError
-from tools.api.routes import router as ppt_router
+from tools.ppt_maker.api.routes import router as ppt_router
+from tools.support.api.routes import router as support_router
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup
@@ -196,6 +197,7 @@ app.include_router(photoshoot_router, prefix="/product-photoshoot", include_in_s
 app.include_router(photoshoot_router, prefix="/api/product-photoshoot", include_in_schema=False)
 app.include_router(chats_router, prefix="/chats", include_in_schema=False)
 app.include_router(ppt_router)
+app.include_router(support_router)
 @app.get("/")
 async def root():
     return {"message": "Welcome to Dhanda Grow API"}

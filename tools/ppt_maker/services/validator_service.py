@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Tuple
 
 from pydantic import ValidationError
 
-from tools.schemas.ppt_schemas import (
+from tools.ppt_maker.schemas.ppt_schemas import (
     ChartData,
     ChartSeries,
     PPTGenerationRequest,
