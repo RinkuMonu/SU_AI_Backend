@@ -357,19 +357,31 @@ class MarketplaceService:
         comp = calculate_profile_completion_details(profile_doc, user_doc, conns)
 
         raw_portfolio = profile_doc.get("portfolio") if isinstance(profile_doc.get("portfolio"), list) else []
-        portfolio_preview = []
-        for item in raw_portfolio[:4]:
+        full_portfolio: List[Dict[str, Any]] = []
+        for item in raw_portfolio:
             if isinstance(item, dict):
-                portfolio_preview.append(
+                item_url = item.get("url") or item.get("media_url") or item.get("image_url") or item.get("video_url") or ""
+                item_type = str(item.get("media_type") or item.get("type") or "post").lower()
+                full_portfolio.append(
                     {
                         "id": str(item.get("id") or ""),
                         "title": item.get("title") or "Work Sample",
-                        "url": item.get("url") or item.get("media_url"),
-                        "type": item.get("type") or "post",
+                        "description": item.get("description") or item.get("caption") or "",
+                        "caption": item.get("caption") or item.get("description") or "",
+                        "category": item.get("category") or "",
+                        "url": item_url,
+                        "media_url": item_url,
+                        "image_url": item.get("image_url") or (item_url if item_type == "image" else None),
+                        "video_url": item.get("video_url") or (item_url if item_type == "video" else None),
+                        "type": item_type,
+                        "media_type": item_type,
                         "platform": item.get("platform") or "",
-                        "thumbnail_url": item.get("thumbnail_url"),
+                        "thumbnail_url": item.get("thumbnail_url") or (item_url if item_type == "image" else None),
+                        "created_at": item.get("created_at"),
+                        "updated_at": item.get("updated_at"),
                     }
                 )
+        portfolio_preview = full_portfolio[:4]
 
         # Audience & engagement metrics ONLY when genuine connected/verified data exists
         conn_followers = sum(
@@ -408,8 +420,9 @@ class MarketplaceService:
             "niche": primary_niche,
             "primary_niche": primary_niche,
             "category": normalize_business_category(primary_niche) if primary_niche else "",
+            "portfolio": full_portfolio,
             "portfolio_preview": portfolio_preview,
-            "portfolio_count": len(raw_portfolio),
+            "portfolio_count": len(full_portfolio),
             "social_connected": social_connected,
             "social_connection_status": social_conn_status,
             "verification_status": ver_status,
