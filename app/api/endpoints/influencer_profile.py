@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Body, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Body, UploadFile, status
 from app.core.security import get_current_user, require_influencer, CurrentUser
 from app.core.database import get_database
 from app.services.chat_service import ChatService
@@ -30,6 +30,8 @@ from app.schemas.influencer_dashboard import (
     ProfileCompletionResponse,
     ProfileVerificationResponse,
 )
+import os
+import uuid
 from bson import ObjectId
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -2079,6 +2081,73 @@ async def save_payout_account(payload: dict, current_user: CurrentUser = Depends
     return {"success": True, "message": "Payout account saved successfully", "data": payout_data}
 
 
+ALLOWED_PORTFOLIO_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+ALLOWED_PORTFOLIO_VIDEO_EXTS = {".mp4", ".mov", ".webm"}
+ALLOWED_PORTFOLIO_EXTS = ALLOWED_PORTFOLIO_IMAGE_EXTS | ALLOWED_PORTFOLIO_VIDEO_EXTS
+MAX_PORTFOLIO_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_PORTFOLIO_VIDEO_BYTES = 25 * 1024 * 1024
+
+
+def _normalize_portfolio_entry(item: dict, existing: Optional[dict] = None) -> dict:
+    raw_title = item.get("title") if "title" in item else (existing.get("title") if existing else "")
+    raw_caption = item.get("caption") if "caption" in item else (existing.get("caption") if existing else "")
+    raw_desc = item.get("description") if "description" in item else (existing.get("description") if existing else raw_caption)
+    title = sanitize_text(str(raw_title or raw_caption or ""), 150)
+    description = sanitize_text(str(raw_desc or ""), 800)
+    caption = sanitize_text(str(raw_caption or description or ""), 500)
+
+    raw_url = (
+        item.get("url")
+        or item.get("media_url")
+        or item.get("image_url")
+        or item.get("video_url")
+        or item.get("link")
+    )
+    if raw_url is None and existing is not None:
+        raw_url = existing.get("url") or existing.get("media_url") or ""
+    media_url = sanitize_text(str(raw_url or ""), 1200)
+    if media_url and (".." in media_url or "\\" in media_url or not media_url.startswith(("http://", "https://", "/uploads/"))):
+        raise HTTPException(status_code=400, detail="Invalid portfolio media URL format.")
+
+    if not title and not media_url:
+        raise HTTPException(status_code=400, detail="Portfolio item requires a title or media URL.")
+
+    raw_type = item.get("media_type") or item.get("type") or (existing.get("media_type") or existing.get("type") if existing else "")
+    norm_type = sanitize_text(str(raw_type or ""), 40).lower()
+    if not norm_type:
+        low_url = media_url.lower()
+        if any(low_url.endswith(ext) for ext in ALLOWED_PORTFOLIO_VIDEO_EXTS):
+            norm_type = "video"
+        elif any(low_url.endswith(ext) for ext in ALLOWED_PORTFOLIO_IMAGE_EXTS):
+            norm_type = "image"
+        else:
+            norm_type = "post"
+
+    raw_thumb = item.get("thumbnail_url") if "thumbnail_url" in item else (existing.get("thumbnail_url") if existing else None)
+    thumb_url = sanitize_text(str(raw_thumb or ""), 1200) or None
+    if not thumb_url and norm_type == "image" and media_url:
+        thumb_url = media_url
+
+    now_iso = to_iso(utc_now())
+    return {
+        "id": str(existing["id"]) if existing and existing.get("id") else str(ObjectId()),
+        "title": title or "Work Sample",
+        "description": description,
+        "caption": caption,
+        "category": sanitize_text(str(item.get("category") if "category" in item else (existing.get("category") if existing else "")), 80),
+        "url": media_url,
+        "media_url": media_url,
+        "image_url": media_url if norm_type == "image" else (existing.get("image_url") if existing else None),
+        "video_url": media_url if norm_type == "video" else (existing.get("video_url") if existing else None),
+        "type": norm_type,
+        "media_type": norm_type,
+        "platform": sanitize_text(str(item.get("platform") if "platform" in item else (existing.get("platform") if existing else "")), 40),
+        "thumbnail_url": thumb_url,
+        "created_at": existing.get("created_at") if existing and existing.get("created_at") else now_iso,
+        "updated_at": now_iso,
+    }
+
+
 @router.get("/me/portfolio")
 @router.get("/influencers/me/portfolio")
 @router.get("/influencer/me/portfolio")
@@ -2090,6 +2159,52 @@ async def get_portfolio_items(current_user: CurrentUser = Depends(require_influe
     return {"success": True, "items": portfolio, "total": len(portfolio)}
 
 
+@router.post("/me/portfolio/upload")
+@router.post("/influencers/me/portfolio/upload")
+@router.post("/influencer/me/portfolio/upload")
+@router.post("/influencer/portfolio/upload")
+async def upload_portfolio_media(
+    file: UploadFile = File(...),
+    current_user: CurrentUser = Depends(require_influencer),
+):
+    user_id = str(current_user.id)
+    orig_name = Path(getattr(file, "filename", "") or "portfolio_media").name
+    ext = os.path.splitext(orig_name)[1].lower()
+    if ext not in ALLOWED_PORTFOLIO_EXTS:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported file type. Allowed images: PNG, JPG, WEBP, GIF. Allowed videos: MP4, MOV, WEBM.",
+        )
+
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+    is_video = ext in ALLOWED_PORTFOLIO_VIDEO_EXTS
+    max_bytes = MAX_PORTFOLIO_VIDEO_BYTES if is_video else MAX_PORTFOLIO_IMAGE_BYTES
+    if len(raw_bytes) > max_bytes:
+        limit_mb = max_bytes // (1024 * 1024)
+        raise HTTPException(status_code=400, detail=f"File exceeds {limit_mb} MB size limit.")
+
+    upload_dir = Path("uploads") / "portfolio" / user_id
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = f"{uuid.uuid4().hex}{ext}"
+    dest = upload_dir / safe_name
+    dest.write_bytes(raw_bytes)
+
+    rel_url = f"/uploads/portfolio/{user_id}/{safe_name}"
+    media_type = "video" if is_video else "image"
+    return {
+        "success": True,
+        "url": rel_url,
+        "media_url": rel_url,
+        "filename": orig_name,
+        "mime_type": getattr(file, "content_type", None) or ("video/mp4" if is_video else "image/jpeg"),
+        "media_type": media_type,
+        "size_bytes": len(raw_bytes),
+    }
+
+
 @router.post("/me/portfolio")
 @router.post("/influencers/me/portfolio")
 @router.post("/influencer/me/portfolio")
@@ -2098,23 +2213,8 @@ async def add_portfolio_item(item: dict, current_user: CurrentUser = Depends(req
     user_id = str(current_user.id)
     db, user_doc, profile_doc, ver_info, _ = await _get_or_create_influencer_context(user_id)
 
-    title = sanitize_text(str(item.get("title") or item.get("caption") or ""), 150)
-    media_url = sanitize_text(str(item.get("url") or item.get("media_url") or item.get("link") or ""), 1200)
-    if not title and not media_url:
-        raise HTTPException(status_code=400, detail="Portfolio item requires a title or media URL.")
-
     now = utc_now()
-    portfolio_entry = {
-        "id": str(ObjectId()),
-        "title": title or "Work Sample",
-        "url": media_url,
-        "media_url": media_url,
-        "type": sanitize_text(str(item.get("type") or item.get("media_type") or "post"), 40),
-        "platform": sanitize_text(str(item.get("platform") or ""), 40),
-        "caption": sanitize_text(str(item.get("caption") or ""), 500),
-        "thumbnail_url": sanitize_text(str(item.get("thumbnail_url") or ""), 1200) or None,
-        "created_at": to_iso(now),
-    }
+    portfolio_entry = _normalize_portfolio_entry(item)
 
     existing_portfolio = list(profile_doc.get("portfolio") or [])
     new_portfolio = existing_portfolio + [portfolio_entry]
@@ -2149,6 +2249,60 @@ async def add_portfolio_item(item: dict, current_user: CurrentUser = Depends(req
     }
 
 
+@router.put("/me/portfolio/{item_id}")
+@router.patch("/me/portfolio/{item_id}")
+@router.put("/influencers/me/portfolio/{item_id}")
+@router.patch("/influencers/me/portfolio/{item_id}")
+@router.put("/influencer/me/portfolio/{item_id}")
+@router.patch("/influencer/me/portfolio/{item_id}")
+@router.put("/influencer/portfolio/{item_id}")
+@router.patch("/influencer/portfolio/{item_id}")
+async def update_portfolio_item(item_id: str, item: dict, current_user: CurrentUser = Depends(require_influencer)):
+    user_id = str(current_user.id)
+    db, user_doc, profile_doc, ver_info, _ = await _get_or_create_influencer_context(user_id)
+
+    existing_portfolio = list(profile_doc.get("portfolio") or [])
+    idx = next((i for i, p in enumerate(existing_portfolio) if str(p.get("id") or "") == item_id), -1)
+    if idx < 0:
+        raise HTTPException(status_code=404, detail="Portfolio item not found")
+
+    updated_entry = _normalize_portfolio_entry(item, existing=existing_portfolio[idx])
+    new_portfolio = list(existing_portfolio)
+    new_portfolio[idx] = updated_entry
+
+    now = utc_now()
+    merged = dict(profile_doc)
+    merged["portfolio"] = new_portfolio
+    comp = calculate_profile_completion_details(merged, user_doc, ver_info["raw_connections"])
+
+    await db["influencer_profiles"].update_one(
+        {"_id": profile_doc["_id"]},
+        {
+            "$set": {
+                "portfolio": new_portfolio,
+                "profile_completion": comp["completion_percentage"],
+                "completion_percentage": comp["completion_percentage"],
+                "updated_at": now,
+            }
+        },
+    )
+    await InfluencerDashboardService.record_activity(
+        user_id=user_id,
+        activity_type="portfolio_updated",
+        title="Portfolio Sample Updated",
+        description=f"Updated '{updated_entry['title']}' in your creator portfolio.",
+        meta={"portfolio_item_id": item_id, "completion_percentage": comp["completion_percentage"]},
+        db=db,
+    )
+    return {
+        "success": True,
+        "message": "Portfolio item updated",
+        "item": updated_entry,
+        "completion_percentage": comp["completion_percentage"],
+    }
+
+
+@router.delete("/me/portfolio/{item_id}")
 @router.delete("/influencer/me/portfolio/{item_id}")
 @router.delete("/influencers/me/portfolio/{item_id}")
 @router.delete("/influencer/portfolio/{item_id}")
