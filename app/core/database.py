@@ -111,6 +111,74 @@ async def init_db_indexes():
     await _safe_create_index("conversation_messages", [("conversation_id", 1), ("created_at", -1)], background=True)
     await _safe_create_index("conversation_messages", [("conversation_id", 1), ("sender_id", 1), ("read", 1)], background=True)
 
+    # Section 12: Influencer Dashboard, Profile, Saved Businesses, Activity & Notifications
+    await _safe_create_index("influencer_profiles", "user_id", unique=True, sparse=True, background=True)
+    await _safe_create_index("influencer_profiles", "username", sparse=True, background=True)
+    await _safe_create_index("influencer_social_connections", [("user_id", 1), ("platform", 1)], background=True)
+    await _safe_create_index(
+        "influencer_saved_businesses",
+        [("influencer_id", 1), ("business_id", 1)],
+        unique=True,
+        background=True,
+    )
+    await _safe_create_index("influencer_saved_businesses", [("influencer_id", 1), ("created_at", -1)], background=True)
+    async def _ensure_partial_dedupe_index(col: str):
+        try:
+            idx_info = await db[col].index_information()
+            existing = idx_info.get("user_id_1_dedupe_key_1")
+            if existing and "partialFilterExpression" not in existing:
+                await db[col].drop_index("user_id_1_dedupe_key_1")
+        except Exception:
+            pass
+        await _safe_create_index(
+            col,
+            [("user_id", 1), ("dedupe_key", 1)],
+            unique=True,
+            partialFilterExpression={"dedupe_key": {"$type": "string"}},
+            background=True,
+        )
+
+    await _safe_create_index("influencer_activities", [("user_id", 1), ("created_at", -1)], background=True)
+    await _ensure_partial_dedupe_index("influencer_activities")
+    await _safe_create_index("user_notifications", [("user_id", 1), ("created_at", -1)], background=True)
+    await _safe_create_index("user_notifications", [("user_id", 1), ("is_read", 1), ("created_at", -1)], background=True)
+    await _ensure_partial_dedupe_index("user_notifications")
+    await _safe_create_index("collaborations", [("influencer_id", 1), ("status", 1)], background=True)
+    await _safe_create_index("collaborations", [("business_id", 1), ("status", 1)], background=True)
+    await _safe_create_index(
+        "collaborations",
+        "hiring_request_id",
+        unique=True,
+        partialFilterExpression={"hiring_request_id": {"$type": "string"}},
+        background=True,
+    )
+    await _safe_create_index("campaign_applications", [("influencer_id", 1), ("campaign_id", 1)], background=True)
+    await _safe_create_index("hiring_requests", [("influencer_user_id", 1), ("status", 1)], background=True)
+    await _safe_create_index("hiring_requests", [("influencer_id", 1), ("status", 1)], background=True)
+    await _safe_create_index("hiring_requests", [("business_id", 1), ("status", 1)], background=True)
+    await _safe_create_index("hiring_requests", [("hirer_id", 1), ("status", 1)], background=True)
+    await _safe_create_index(
+        "hiring_requests",
+        [("business_id", 1), ("influencer_user_id", 1), ("status", 1)],
+        background=True,
+    )
+    await _safe_create_index(
+        "conversations",
+        "collaboration_id",
+        partialFilterExpression={"collaboration_id": {"$type": "string"}},
+        background=True,
+    )
+    await _safe_create_index("influencer_earnings", [("influencer_id", 1), ("status", 1)], background=True)
+    await _safe_create_index("influencer_earnings", [("collaboration_id", 1)], background=True)
+    await _safe_create_index("content_submissions", [("collaboration_id", 1), ("submitted_at", -1)], background=True)
+    await _safe_create_index("content_submissions", [("deliverable_id", 1), ("version", -1)], background=True)
+    await _safe_create_index("content_submissions", [("influencer_id", 1), ("submitted_at", -1)], background=True)
+    await _safe_create_index("hiring_requests", [("initiator_user_id", 1), ("direction", 1), ("created_at", -1)], background=True)
+    await _safe_create_index("hiring_requests", [("recipient_user_id", 1), ("direction", 1), ("created_at", -1)], background=True)
+    await _safe_create_index("support_conversations", [("user_id", 1), ("updated_at", -1)], background=True)
+    await _safe_create_index("support_conversations", [("user_role", 1), ("status", 1), ("updated_at", -1)], background=True)
+    await _safe_create_index("support_messages", [("conversation_id", 1), ("created_at", 1)], background=True)
+
 def close_mongo_connection():
     if db_manager.client:
         db_manager.client.close()

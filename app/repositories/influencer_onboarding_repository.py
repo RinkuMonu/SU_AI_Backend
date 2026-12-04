@@ -1,3 +1,4 @@
+import re
 from typing import Optional, Dict, Any, List
 from datetime import datetime, timezone
 from bson import ObjectId
@@ -41,22 +42,40 @@ class InfluencerOnboardingRepository:
     @classmethod
     async def check_username_exists(cls, username: str, exclude_user_id: Optional[str] = None) -> bool:
         """
-        Case-insensitive username uniqueness check across influencer_profiles.
+        Case-insensitive username uniqueness check across influencer_profiles and users collections.
         Excludes the profile owned by exclude_user_id if provided.
         """
-        col = cls._collection()
         clean_username = username.strip().lstrip("@")
         if not clean_username:
             return False
 
+        col = cls._collection()
+        users_col = cls._users_collection()
+        escaped_username = re.escape(clean_username)
+
+        # 1. Check influencer_profiles
         query: Dict[str, Any] = {
-            "username": {"$regex": f"^{clean_username}$", "$options": "i"}
+            "username": {"$regex": f"^{escaped_username}$", "$options": "i"}
         }
         if exclude_user_id:
             query["user_id"] = {"$ne": str(exclude_user_id)}
 
         doc = await col.find_one(query, {"_id": 1})
-        return doc is not None
+        if doc is not None:
+            return True
+
+        # 2. Check users collection
+        user_query: Dict[str, Any] = {
+            "username": {"$regex": f"^{escaped_username}$", "$options": "i"}
+        }
+        if exclude_user_id:
+            try:
+                user_query["_id"] = {"$ne": ObjectId(exclude_user_id)}
+            except Exception:
+                user_query["_id"] = {"$ne": str(exclude_user_id)}
+
+        u_doc = await users_col.find_one(user_query, {"_id": 1})
+        return u_doc is not None
 
     @classmethod
     async def partial_save(cls, user_id: str, updates: Dict[str, Any], step_number: Optional[int] = None) -> Dict[str, Any]:

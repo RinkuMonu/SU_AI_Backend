@@ -183,33 +183,43 @@ class ChatService:
         unread_total = 0
 
         for c in convs:
-            conv_id = str(c["_id"])
-            unread_dict = c.get("unread_counts") or {}
-            user_unread = unread_dict.get(user_id, 0)
-            unread_total += user_unread
+            try:
+                conv_id = str(c["_id"])
+                raw_unread = c.get("unread_counts")
+                unread_dict = {str(k): int(v or 0) for k, v in raw_unread.items()} if isinstance(raw_unread, dict) else {}
+                user_unread = int(unread_dict.get(user_id, 0) or 0)
+                unread_total += user_unread
 
-            other_user_id = c["creator_user_id"] if c["business_user_id"] == user_id else c["business_user_id"]
-            other_summary = await cls._get_participant_details(db, other_user_id)
+                b_uid = str(c.get("business_user_id") or "")
+                c_uid = str(c.get("creator_user_id") or "")
+                other_user_id = c_uid if b_uid == user_id else b_uid
+                other_summary = await cls._get_participant_details(db, other_user_id) if other_user_id else None
 
-            formatted_list.append(ConversationResponse(
-                id=conv_id,
-                business_user_id=c.get("business_user_id", ""),
-                creator_user_id=c.get("creator_user_id", ""),
-                collaboration_id=c.get("collaboration_id"),
-                campaign_id=c.get("campaign_id"),
-                last_message=c.get("last_message"),
-                last_message_at=c["last_message_at"].isoformat() if c.get("last_message_at") else None,
-                unread_counts=unread_dict,
-                unread_count=user_unread,
-                status=c.get("status", "active"),
-                created_at=c["created_at"].isoformat() if c.get("created_at") else datetime.now(timezone.utc).isoformat(),
-                updated_at=c["updated_at"].isoformat() if c.get("updated_at") else datetime.now(timezone.utc).isoformat(),
-                other_participant=other_summary
-            ))
+                created_val = c.get("created_at")
+                updated_val = c.get("updated_at") or created_val
+                last_msg_at = c.get("last_message_at")
+
+                formatted_list.append(ConversationResponse(
+                    id=conv_id,
+                    business_user_id=b_uid,
+                    creator_user_id=c_uid,
+                    collaboration_id=str(c["collaboration_id"]) if c.get("collaboration_id") else None,
+                    campaign_id=str(c["campaign_id"]) if c.get("campaign_id") else None,
+                    last_message=str(c.get("last_message") or "") if c.get("last_message") is not None else None,
+                    last_message_at=last_msg_at.isoformat() if isinstance(last_msg_at, datetime) else (str(last_msg_at) if last_msg_at else None),
+                    unread_counts=unread_dict,
+                    unread_count=user_unread,
+                    status=str(c.get("status") or "active"),
+                    created_at=created_val.isoformat() if isinstance(created_val, datetime) else (str(created_val) if created_val else datetime.now(timezone.utc).isoformat()),
+                    updated_at=updated_val.isoformat() if isinstance(updated_val, datetime) else (str(updated_val) if updated_val else datetime.now(timezone.utc).isoformat()),
+                    other_participant=other_summary
+                ))
+            except Exception as exc:
+                logger.warning(f"Skipping malformed conversation {c.get('_id')}: {exc}")
 
         recommended: List[RecommendedBusiness] = []
         if not formatted_list:
-            recommended = await cls.get_recommended_businesses(limit=5)
+            recommended = await cls.get_recommended_businesses(limit=5, user_id=user_id)
 
         return {
             "success": True,
@@ -466,27 +476,26 @@ class ChatService:
         return total
 
     @classmethod
-    async def get_recommended_businesses(cls, limit: int = 5) -> List[RecommendedBusiness]:
+    async def get_recommended_businesses(cls, limit: int = 5, user_id: Optional[str] = None) -> List[RecommendedBusiness]:
         """Fetch actual eligible business records from MongoDB for empty inbox discovery."""
-        db = get_database()
-        cursor = db["businesses"].find({
-            "$or": [
-                {"name": {"$exists": True, "$ne": ""}},
-                {"business_name": {"$exists": True, "$ne": ""}}
-            ]
-        }).limit(limit)
-
-        biz_docs = await cursor.to_list(length=limit)
-        results: List[RecommendedBusiness] = []
-        for b in biz_docs:
-            biz_name = b.get("name") or b.get("business_name") or "Verified Partner Brand"
-            results.append(RecommendedBusiness(
-                id=str(b["_id"]),
-                name=biz_name,
-                category=b.get("category") or b.get("industry") or "Retail & E-commerce",
-                logo=b.get("logo") or b.get("logo_url") or "",
-                location=b.get("city") or b.get("location") or "India",
-                description=b.get("description") or f"Collaborate with {biz_name} on active campaigns."
-            ))
-
-        return results
+        try:
+            from app.services.influencer_dashboard_service import InfluencerDashboardService
+            res = await InfluencerDashboardService.list_recommended_businesses(
+                user_id=user_id or "public",
+                page=1,
+                limit=limit,
+            )
+            results: List[RecommendedBusiness] = []
+            for b in res.get("businesses", []):
+                results.append(RecommendedBusiness(
+                    id=str(b.get("business_id") or b.get("id") or ""),
+                    name=str(b.get("business_name") or "Partner Business"),
+                    category=str(b.get("category") or "") or None,
+                    logo=str(b.get("logo_url") or "") or None,
+                    location=str(b.get("location") or "India") or None,
+                    description=str(b.get("description") or b.get("tagline") or "") or None,
+                ))
+            return results
+        except Exception as e:
+            logger.warning(f"Failed fetching recommended businesses in ChatService: {e}")
+            return []

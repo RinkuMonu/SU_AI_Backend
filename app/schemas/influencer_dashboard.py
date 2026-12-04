@@ -3,14 +3,21 @@ from pydantic import BaseModel, Field
 
 class CreatorProfileSummary(BaseModel):
     user_id: str
+    name: str = ""
     full_name: str = ""
     username: str = ""
     profile_image: str = ""
     bio: str = ""
     primary_niche: str = ""
+    niches: List[str] = Field(default_factory=list)
     location: str = "India"
     gender: str = ""
+    banner_image: Optional[str] = None
+    cover_image: Optional[str] = None
     verification_status: str = "UNVERIFIED"  # UNVERIFIED, PENDING, VERIFIED
+    completion_percentage: int = 0
+    profile_completion: int = 0
+    portfolio_count: int = 0
     social_accounts: Dict[str, Any] = Field(default_factory=dict)
     connected_platforms: List[str] = Field(default_factory=list)
 
@@ -66,6 +73,16 @@ class RecentActivityItem(BaseModel):
     timestamp: str
     meta: Dict[str, Any] = Field(default_factory=dict)
 
+class DashboardStatistics(BaseModel):
+    active_collaborations: int = 0
+    collaboration_requests: int = 0
+    total_earnings: float = 0.0
+    profile_score: int = 0
+    completed_collaborations: int = 0
+    available_opportunities: int = 0
+    new_opportunities: int = 0
+
+
 class InfluencerDashboardData(BaseModel):
     profile: CreatorProfileSummary
     verification_status: str = "UNVERIFIED"
@@ -82,6 +99,78 @@ class InfluencerDashboardData(BaseModel):
     recent_activity: List[RecentActivityItem] = Field(default_factory=list)
     unread_chat_count: int = 0
     unread_message_count: int = 0
+    unread_notifications_count: int = 0
+    statistics: DashboardStatistics = Field(default_factory=DashboardStatistics)
+    recommended_businesses: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class SaveBusinessRequest(BaseModel):
+    business_id: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class RecommendedBusinessCard(BaseModel):
+    id: str
+    business_id: str
+    business_name: str
+    category: str = ""
+    location: str = ""
+    description: str = ""
+    tagline: str = ""
+    logo_url: Optional[str] = None
+    website_url: Optional[str] = None
+    is_saved: bool = False
+    is_verified: bool = False
+    match_score: int = 0
+
+
+class ActivityListResponse(BaseModel):
+    success: bool = True
+    items: List[RecentActivityItem] = Field(default_factory=list)
+    total: int = 0
+    page: int = 1
+    limit: int = 20
+    has_more: bool = False
+
+
+class NotificationItem(BaseModel):
+    id: str
+    type: str = "general"
+    title: str = ""
+    message: str = ""
+    is_read: bool = False
+    action_url: Optional[str] = None
+    meta: Dict[str, Any] = Field(default_factory=dict)
+    created_at: str
+    read_at: Optional[str] = None
+
+
+class NotificationListResponse(BaseModel):
+    success: bool = True
+    notifications: List[NotificationItem] = Field(default_factory=list)
+    unread_count: int = 0
+    total: int = 0
+    page: int = 1
+    limit: int = 20
+    has_more: bool = False
+
+
+class ProfileCompletionResponse(BaseModel):
+    success: bool = True
+    completion_percentage: int = 0
+    profile_completion: int = 0
+    completed_fields: List[str] = Field(default_factory=list)
+    missing_fields: List[str] = Field(default_factory=list)
+    breakdown: Dict[str, bool] = Field(default_factory=dict)
+
+
+class ProfileVerificationResponse(BaseModel):
+    success: bool = True
+    verification_status: str = "UNVERIFIED"
+    is_social_verified: bool = False
+    connected_platforms: List[str] = Field(default_factory=list)
+    social_accounts: Dict[str, Any] = Field(default_factory=dict)
+
 
 class InfluencerDashboardResponse(BaseModel):
     success: bool = True
