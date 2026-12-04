@@ -99,14 +99,41 @@ async def get_my_earnings(current_user: CurrentUser = Depends(require_influencer
     total_paid = stats["total_earnings"]
     total_pending = stats["pending_payouts"]
 
+    # 3. Cashfree payment transaction history for this influencer
+    cf_docs = await db["payment_transactions"].find(
+        {"user_id": user_id}
+    ).sort("created_at", -1).to_list(length=100)
+    cashfree_transactions = []
+    for tx in cf_docs:
+        tx_id = str(tx.get("transaction_id") or tx.get("_id"))
+        cashfree_transactions.append(
+            {
+                "id": str(tx["_id"]),
+                "transaction_id": tx_id,
+                "order_id": tx.get("order_id") or "",
+                "plan_id": tx.get("plan_id") or "",
+                "plan_name": tx.get("plan_name") or tx.get("plan_id") or "Payment",
+                "amount": safe_float(tx.get("amount") or tx.get("total_payable"), 0.0),
+                "currency": tx.get("currency") or "INR",
+                "status": str(tx.get("status") or "pending").lower(),
+                "payment_mode": tx.get("payment_mode") or "Cashfree",
+                "provider_reference": tx.get("provider_reference") or "",
+                "receipt_url": f"/api/v1/payments/transactions/{tx_id}/receipt",
+                "created_at": to_iso(tx.get("created_at")),
+            }
+        )
+
     return {
         "success": True,
         "data": {
             "earnings": earnings,
+            "collaboration_earnings": earnings,
+            "cashfree_transactions": cashfree_transactions,
             "summary": {
                 "total_pending": total_pending,
                 "total_paid": total_paid,
                 "total_earned": total_paid,
+                "completed_collaborations": stats.get("completed_collaborations", 0),
                 "currency": "INR",
             },
         },

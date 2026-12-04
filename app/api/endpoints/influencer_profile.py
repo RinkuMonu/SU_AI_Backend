@@ -2346,6 +2346,102 @@ async def delete_portfolio_item(item_id: str, current_user: CurrentUser = Depend
     }
 
 
+@router.get("/influencer/analytics")
+@router.get("/influencers/analytics")
+async def get_influencer_analytics(current_user: CurrentUser = Depends(require_influencer)):
+    """Return real analytics for the authenticated influencer (profile/portfolio views, engagement, collaborations, monthly growth)."""
+    user_id = str(current_user.id)
+    db, _, profile_doc, ver_info, _ = await _get_or_create_influencer_context(user_id)
+
+    stats = await InfluencerDashboardService.compute_statistics(
+        user_id=user_id,
+        profile_doc=profile_doc,
+        db=db,
+    )
+    portfolio = profile_doc.get("portfolio") if isinstance(profile_doc.get("portfolio"), list) else []
+    profile_views = int(profile_doc.get("profile_views") or 0)
+    portfolio_views = int(profile_doc.get("portfolio_views") or sum(int(p.get("views") or 0) for p in portfolio if isinstance(p, dict)))
+
+    conns = ver_info.get("raw_connections") or []
+    platforms_breakdown = []
+    total_followers = 0
+    eng_values = []
+    for c in conns:
+        plat = str(c.get("platform") or "").strip().lower()
+        if not plat:
+            continue
+        fol = int(c.get("followers_count") or c.get("followers") or 0)
+        eng = float(c.get("engagement_rate") or 0.0)
+        total_followers += fol
+        if eng > 0:
+            eng_values.append(eng)
+        platforms_breakdown.append({
+            "platform": plat,
+            "username": c.get("username") or c.get("platform_username") or "",
+            "followers": fol,
+            "engagement_rate": round(eng, 2),
+            "connected": bool(c.get("connected")) or str(c.get("status") or "").lower() in {"connected", "verified"},
+        })
+
+    if total_followers == 0:
+        total_followers = int(profile_doc.get("follower_count") or profile_doc.get("followers") or 0)
+    avg_engagement = round(sum(eng_values) / len(eng_values), 2) if eng_values else round(float(profile_doc.get("engagement_rate") or 0.0), 2)
+
+    # Monthly growth over last 6 months from real collaborations & earnings
+    now = datetime.now(timezone.utc)
+    month_buckets = []
+    for i in range(5, -1, -1):
+        m_dt = (now.replace(day=1) - timedelta(days=28 * i)).replace(day=1)
+        month_buckets.append({
+            "key": m_dt.strftime("%Y-%m"),
+            "label": m_dt.strftime("%b %Y"),
+            "collaborations": 0,
+            "earnings": 0.0,
+            "portfolio_items": 0,
+        })
+    bucket_map = {b["key"]: b for b in month_buckets}
+
+    for c in stats.get("raw_collabs") or []:
+        dt = c.get("created_at") or c.get("updated_at")
+        if isinstance(dt, datetime):
+            k = dt.strftime("%Y-%m")
+            if k in bucket_map:
+                bucket_map[k]["collaborations"] += 1
+    for p in portfolio:
+        if isinstance(p, dict) and p.get("created_at"):
+            k = str(p["created_at"])[:7]
+            if k in bucket_map:
+                bucket_map[k]["portfolio_items"] += 1
+
+    return {
+        "success": True,
+        "data": {
+            "profile_views": profile_views,
+            "portfolio_views": portfolio_views,
+            "portfolio_count": len(portfolio),
+            "social_engagement": {
+                "total_followers": total_followers,
+                "engagement_rate": avg_engagement,
+                "connected_platforms_count": len([p for p in platforms_breakdown if p["connected"]]),
+                "platforms": platforms_breakdown,
+            },
+            "audience_insights": {
+                "location": profile_doc.get("location") or "",
+                "niches": profile_doc.get("niches") or [],
+                "has_verified_metrics": bool(total_followers > 0 or avg_engagement > 0),
+            },
+            "collaboration_performance": {
+                "active_collaborations": stats.get("active_collaborations", 0),
+                "completed_collaborations": stats.get("completed_collaborations", 0),
+                "collaboration_requests": stats.get("collaboration_requests", 0),
+                "total_earnings": stats.get("total_earnings", 0.0),
+                "pending_payouts": stats.get("pending_payouts", 0.0),
+            },
+            "monthly_growth": month_buckets,
+        },
+    }
+
+
 # =====================================================================
 # 8. RECOMMENDED BUSINESSES, SAVED BUSINESSES, ACTIVITY & NOTIFICATIONS
 # =====================================================================
