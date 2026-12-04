@@ -438,6 +438,9 @@ class MarketplaceService:
                 float(profile_doc["expected_rate"]) if profile_doc.get("expected_rate") else None
             ),
             "is_shortlisted": uid in shortlisted_ids or pid in shortlisted_ids,
+            "average_rating": round(float(profile_doc.get("average_rating") or 0.0), 2),
+            "total_reviews": int(profile_doc.get("total_reviews") or 0),
+            "reputation_score": int(profile_doc.get("reputation_score") or 0),
             "created_at": to_iso(profile_doc.get("created_at")) if profile_doc.get("created_at") else None,
         }
         for priv in PRIVATE_INFLUENCER_FIELDS:
@@ -1956,6 +1959,140 @@ class MarketplaceService:
         }
 
     # ── Live Counts & Refresh Snapshot ───────────────────────────────────────
+
+    @classmethod
+    async def create_influencer_review(
+        cls,
+        business_user_id: str,
+        collab_id: str,
+        rating: int,
+        review_text: Optional[str] = None,
+        db: Any = None,
+    ) -> Dict[str, Any]:
+        database = db if db is not None else get_database()
+        if not isinstance(rating, int) or rating < 1 or rating > 5:
+            raise HTTPException(status_code=400, detail="Rating must be an integer between 1 and 5.")
+
+        hr, participant_role = await cls._authorize_participant(collab_id, business_user_id, "businessman", database)
+        if participant_role != "business":
+            raise HTTPException(status_code=403, detail="Only the participating business can review this collaboration.")
+
+        st = normalize_collab_status(hr.get("status"))
+        if st != "COMPLETED":
+            raise HTTPException(status_code=400, detail="Reviews can only be submitted after the collaboration is COMPLETED.")
+
+        hr_id = str(hr["_id"])
+        existing = await database["influencer_reviews"].find_one(
+            {"collaboration_id": hr_id, "business_user_id": str(business_user_id)}
+        )
+        if existing:
+            raise HTTPException(status_code=409, detail="You have already reviewed this collaboration.")
+
+        inf_uid = str(hr.get("influencer_user_id") or hr.get("influencer_id") or "")
+        inf_prof = await cls._find_influencer_profile(inf_uid, database)
+        if not inf_prof:
+            raise HTTPException(status_code=404, detail="Influencer profile not found.")
+
+        now = utc_now()
+        clean_text = sanitize_text(review_text or "", 2000)
+        biz_name = hr.get("business_name") or "Partner Business"
+        camp_title = hr.get("campaign_title") or hr.get("campaign_name") or "Collaboration"
+
+        review_doc = {
+            "collaboration_id": hr_id,
+            "business_id": str(hr.get("business_id") or ""),
+            "business_user_id": str(business_user_id),
+            "business_name": biz_name,
+            "influencer_user_id": str(inf_prof.get("user_id") or inf_uid),
+            "influencer_id": str(inf_prof["_id"]),
+            "campaign_title": camp_title,
+            "rating": rating,
+            "review_text": clean_text,
+            "created_at": now,
+        }
+        res = await database["influencer_reviews"].insert_one(review_doc)
+        review_doc["_id"] = res.inserted_id
+
+        # Recalculate genuine average_rating, total_reviews, and reputation_score
+        all_reviews = await database["influencer_reviews"].find(
+            {"influencer_user_id": review_doc["influencer_user_id"]}
+        ).to_list(length=500)
+        total_reviews = len(all_reviews)
+        avg_rating = round(sum(int(r.get("rating") or 0) for r in all_reviews) / total_reviews, 2) if total_reviews else 0.0
+        reputation_score = min(100, int(round((avg_rating / 5.0) * 80 + min(total_reviews, 10) * 2))) if total_reviews else 0
+
+        await database["influencer_profiles"].update_one(
+            {"_id": inf_prof["_id"]},
+            {
+                "$set": {
+                    "average_rating": avg_rating,
+                    "total_reviews": total_reviews,
+                    "reputation_score": reputation_score,
+                    "updated_at": now,
+                }
+            },
+        )
+
+        await InfluencerDashboardService.create_notification_idempotent(
+            user_id=review_doc["influencer_user_id"],
+            notif_type="review_received",
+            title=f"New {rating}-Star Review from {biz_name}",
+            message=f"{biz_name} rated your work on '{camp_title}' ({rating}/5).",
+            dedupe_key=f"rev:{res.inserted_id}:{review_doc['influencer_user_id']}",
+            action_url="/influencer/reviews",
+            meta={"collaboration_id": hr_id, "rating": rating},
+            db=database,
+        )
+
+        return {
+            "id": str(res.inserted_id),
+            "collaboration_id": hr_id,
+            "business_name": biz_name,
+            "campaign_title": camp_title,
+            "rating": rating,
+            "review_text": clean_text,
+            "created_at": to_iso(now),
+            "average_rating": avg_rating,
+            "total_reviews": total_reviews,
+            "reputation_score": reputation_score,
+        }
+
+    @classmethod
+    async def list_influencer_reviews(
+        cls,
+        influencer_id: str,
+        db: Any = None,
+    ) -> Dict[str, Any]:
+        database = db if db is not None else get_database()
+        prof = await cls._find_influencer_profile(influencer_id, database)
+        inf_uid = str(prof.get("user_id") or influencer_id) if prof else str(influencer_id)
+        docs = await database["influencer_reviews"].find(
+            {"influencer_user_id": inf_uid}
+        ).sort("created_at", -1).to_list(length=200)
+
+        reviews = [
+            {
+                "id": str(d["_id"]),
+                "collaboration_id": str(d.get("collaboration_id") or ""),
+                "business_id": str(d.get("business_id") or ""),
+                "business_name": d.get("business_name") or "Partner Business",
+                "campaign_title": d.get("campaign_title") or "Collaboration",
+                "rating": int(d.get("rating") or 0),
+                "review_text": d.get("review_text") or "",
+                "created_at": to_iso(d.get("created_at")),
+            }
+            for d in docs
+        ]
+        total_reviews = len(reviews)
+        avg_rating = round(sum(r["rating"] for r in reviews) / total_reviews, 2) if total_reviews else 0.0
+        reputation_score = min(100, int(round((avg_rating / 5.0) * 80 + min(total_reviews, 10) * 2))) if total_reviews else 0
+
+        return {
+            "average_rating": avg_rating,
+            "total_reviews": total_reviews,
+            "reputation_score": reputation_score,
+            "reviews": reviews,
+        }
 
     @classmethod
     async def get_marketplace_counts(

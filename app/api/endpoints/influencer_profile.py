@@ -2346,6 +2346,14 @@ async def delete_portfolio_item(item_id: str, current_user: CurrentUser = Depend
     }
 
 
+@router.get("/influencer/reviews")
+@router.get("/influencers/reviews")
+async def get_my_influencer_reviews(current_user: CurrentUser = Depends(require_influencer)):
+    from app.services.marketplace_service import MarketplaceService
+    res = await MarketplaceService.list_influencer_reviews(str(current_user.id))
+    return {"success": True, "data": res}
+
+
 @router.get("/influencer/analytics")
 @router.get("/influencers/analytics")
 async def get_influencer_analytics(current_user: CurrentUser = Depends(require_influencer)):

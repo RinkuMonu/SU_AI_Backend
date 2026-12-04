@@ -331,7 +331,8 @@ class CashfreeService:
             "customer_details": customer_details,
             "order_meta": {
                 "return_url": default_return_url,
-                "notify_url": notify_url
+                "notify_url": notify_url,
+                "payment_methods": "cc,dc,upi,nb"
             },
             "order_note": f"DhandaGrow {plan.get('name', normalized_plan)} Plan ({cycle.capitalize()})"
         }
