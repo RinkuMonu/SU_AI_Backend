@@ -140,6 +140,57 @@ async def save_progress(
 # ---------------------------------------------------------------------------
 
 @router.get(
+    "/payment-status",
+    summary="Check ₹199 Influencer Onboarding Payment Status",
+    description="Returns whether the influencer has paid the ₹199 onboarding fee or is an existing grandfathered creator.",
+)
+async def get_onboarding_payment_status(
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    user_id = _extract_user_id(current_user)
+    from app.core.database import get_database
+    db = get_database()
+    from bson import ObjectId
+
+    u_doc = await db["users"].find_one({"_id": ObjectId(user_id)}) if ObjectId.is_valid(user_id) else None
+    prof = await db["influencer_profiles"].find_one({"user_id": user_id})
+    paid_tx = await db["payment_transactions"].find_one(
+        {"user_id": user_id, "plan_id": "INFLUENCER_ONBOARDING", "status": "success"}
+    )
+    latest_tx = await db["payment_transactions"].find_one(
+        {"user_id": user_id, "plan_id": "INFLUENCER_ONBOARDING"},
+        sort=[("created_at", -1)],
+    )
+
+    is_paid = bool(
+        paid_tx
+        or (u_doc and u_doc.get("onboarding_payment_status") == "paid")
+        or (prof and prof.get("onboarding_payment_status") == "paid")
+    )
+    is_grandfathered = bool(
+        not is_paid
+        and (
+            (u_doc and u_doc.get("onboardingCompleted") is True)
+            or (prof and prof.get("onboarding_completed") is True)
+        )
+    )
+    has_access = is_paid or is_grandfathered
+    return {
+        "success": True,
+        "paid": is_paid,
+        "grandfathered": is_grandfathered,
+        "required": not has_access,
+        "has_dashboard_access": has_access,
+        "amount": 199,
+        "currency": "INR",
+        "plan_id": "INFLUENCER_ONBOARDING",
+        "status": "paid" if is_paid else ("grandfathered" if is_grandfathered else (latest_tx.get("status") if latest_tx else "unpaid")),
+        "order_id": (paid_tx or latest_tx or {}).get("order_id"),
+        "transaction_id": (paid_tx or latest_tx or {}).get("transaction_id"),
+    }
+
+
+@router.get(
     "/review",
     response_model=InfluencerReviewResponse,
     summary="Get Step 6 Review Summary",
