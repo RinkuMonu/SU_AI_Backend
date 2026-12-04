@@ -29,6 +29,9 @@ class CashfreeService:
                 .replace("{order_id}", subscription_id)
                 .replace("{link_id}", subscription_id)
             )
+        if str(getattr(settings, "CASHFREE_ENV", "PROD") or "PROD").upper() not in {"SANDBOX", "TEST"} and url.lower().startswith("http://"):
+            url = "https://" + url[7:]
+        return url
 
         is_prod = (settings.CASHFREE_ENV or "TEST").upper() == "PROD"
 
@@ -262,6 +265,18 @@ class CashfreeService:
         if normalized_plan not in PLANS:
             raise HTTPException(status_code=400, detail="Invalid plan selected")
 
+        if normalized_plan == "INFLUENCER_ONBOARDING":
+            from bson import ObjectId
+            existing_paid_tx = await db["payment_transactions"].find_one(
+                {"user_id": str(user_id), "plan_id": "INFLUENCER_ONBOARDING", "status": "success"}
+            )
+            u_doc = await db["users"].find_one({"_id": ObjectId(user_id)}) if ObjectId.is_valid(str(user_id)) else None
+            if existing_paid_tx or (u_doc and u_doc.get("onboarding_payment_status") == "paid"):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Influencer onboarding fee (₹199) has already been paid.",
+                )
+
         plan = PLANS[normalized_plan]
         if plan.get("price", 0) == 0:
             raise HTTPException(status_code=400, detail="Cannot create payment for FREE plan")
@@ -277,12 +292,18 @@ class CashfreeService:
         else:
             base_amount = float(plan.get("base_price", plan["price"]))
 
-        # Decimal-safe 18% GST calculation
-        gst_info = calculate_plan_gst(base_amount)
-        gst_rate = gst_info["gst_rate"]
-        gst_percentage = gst_info["gst_percentage"]
-        gst_amount = gst_info["gst_amount"]
-        total_amount = gst_info["total_payable"]
+        if plan.get("gst_inclusive"):
+            gst_rate = 0.0
+            gst_percentage = 0.0
+            gst_amount = 0.0
+            total_amount = float(plan["price"])
+        else:
+            # Decimal-safe 18% GST calculation
+            gst_info = calculate_plan_gst(base_amount)
+            gst_rate = gst_info["gst_rate"]
+            gst_percentage = gst_info["gst_percentage"]
+            gst_amount = gst_info["gst_amount"]
+            total_amount = gst_info["total_payable"]
 
         # Clean customer phone (Cashfree requires valid phone, fallback to default 10-digit if absent)
         phone = "".join(filter(str.isdigit, str(user_phone or "")))
@@ -313,7 +334,8 @@ class CashfreeService:
             "customer_details": customer_details,
             "order_meta": {
                 "return_url": default_return_url,
-                "notify_url": notify_url
+                "notify_url": notify_url,
+                "payment_methods": "cc,dc,upi,nb"
             },
             "order_note": f"DhandaGrow {plan.get('name', normalized_plan)} Plan ({cycle.capitalize()})"
         }
@@ -505,17 +527,44 @@ class CashfreeService:
 
         if cf_order_status == "PAID" or (payment_details and (payment_details.get("payment_status") or "").upper() == "SUCCESS"):
             # Verified successful payment!
-            # 1. Activate plan
-            await SubscriptionService.upgrade_plan(
-                db,
-                user_id,
-                plan_id,
-                billing_cycle=cycle,
-                reference_id=clean_order_id,
-                transaction_id=(tx.get("transaction_id") if tx else clean_order_id),
-                amount=amount,
-                payment_provider="cashfree"
-            )
+            if str(plan_id or "").upper() == "INFLUENCER_ONBOARDING":
+                from bson import ObjectId
+                if ObjectId.is_valid(str(user_id)):
+                    await db["users"].update_one(
+                        {"_id": ObjectId(str(user_id))},
+                        {
+                            "$set": {
+                                "onboarding_payment_status": "paid",
+                                "onboarding_payment_amount": 199.0,
+                                "onboarding_payment_order_id": clean_order_id,
+                                "onboarding_paid_at": now,
+                                "updated_at": now,
+                            }
+                        },
+                    )
+                await db["influencer_profiles"].update_one(
+                    {"user_id": str(user_id)},
+                    {
+                        "$set": {
+                            "onboarding_payment_status": "paid",
+                            "onboarding_payment_order_id": clean_order_id,
+                            "onboarding_paid_at": now,
+                            "updated_at": now,
+                        }
+                    },
+                )
+            else:
+                # 1. Activate plan
+                await SubscriptionService.upgrade_plan(
+                    db,
+                    user_id,
+                    plan_id,
+                    billing_cycle=cycle,
+                    reference_id=clean_order_id,
+                    transaction_id=(tx.get("transaction_id") if tx else clean_order_id),
+                    amount=amount,
+                    payment_provider="cashfree"
+                )
 
             # 2. Extract payment details
             pay_mode = "Cards / UPI / NetBanking"

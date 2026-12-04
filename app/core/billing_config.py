@@ -90,6 +90,17 @@ def calculate_plan_gst(base_price: float | int | Decimal | str) -> dict:
     }
 
 PLANS = {
+    "INFLUENCER_ONBOARDING": {
+        "name": "Influencer Onboarding Activation",
+        "plan_tier": "CREATOR_ONBOARDING",
+        "price": 199,
+        "base_price": 199,
+        "currency": "INR",
+        "gst_inclusive": True,
+        "is_one_time": True,
+        "credits": 0,
+        "features": ["creator_dashboard_access", "marketplace_discovery", "collaborations"],
+    },
     "FREE": {
         "name": "Free",
         "plan_tier": "PLAN 1",

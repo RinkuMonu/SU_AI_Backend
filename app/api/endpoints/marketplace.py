@@ -358,6 +358,30 @@ async def update_collaboration_request_status(
     }
 
 
+@router.post("/collaborations/{collab_id}/reviews", status_code=status.HTTP_201_CREATED)
+async def create_collaboration_review(
+    collab_id: str,
+    payload: dict,
+    current_user: CurrentUser = Depends(require_businessman),
+):
+    created = await MarketplaceService.create_influencer_review(
+        business_user_id=str(current_user.id),
+        collab_id=collab_id,
+        rating=int(payload.get("rating") or 0),
+        review_text=payload.get("review_text") or payload.get("comment") or "",
+    )
+    return {"success": True, "message": "Review submitted successfully", "data": created}
+
+
+@router.get("/influencers/{influencer_id}/reviews")
+async def get_public_influencer_reviews(
+    influencer_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    res = await MarketplaceService.list_influencer_reviews(influencer_id)
+    return {"success": True, "data": res}
+
+
 # =====================================================================
 # 3. COLLABORATION CHAT ACCESS (UNLOCKED AFTER ACCEPTANCE)
 # =====================================================================
