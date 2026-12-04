@@ -29,6 +29,9 @@ class CashfreeService:
                 .replace("{order_id}", subscription_id)
                 .replace("{link_id}", subscription_id)
             )
+        if str(getattr(settings, "CASHFREE_ENV", "PROD") or "PROD").upper() not in {"SANDBOX", "TEST"} and url.lower().startswith("http://"):
+            url = "https://" + url[7:]
+        return url
 
         is_prod = (settings.CASHFREE_ENV or "TEST").upper() == "PROD"
 
