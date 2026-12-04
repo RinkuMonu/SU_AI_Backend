@@ -234,11 +234,14 @@ async def delete_fashion_product(
     current_user=Depends(get_current_user),
     db=Depends(get_database),
 ):
+    if not ObjectId.is_valid(product_id):
+        raise HTTPException(status_code = status.HTTP_400_BAD_REQUEST , detail = "Invalid product ID format" )
     user_id = str(current_user.get("id", ""))
     await _get_fashion_product_for_user(db, product_id, user_id)
-    await db["fashion_products"].delete_one({"_id": ObjectId(product_id)})
+    result = await db["fashion_products"].delete_one({"_id": ObjectId(product_id) , "user_id" :user_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code = status.HTTP_404_NOT_FOUND , detail = "Fashion product not found" )
     return {"success": True, "message": "Fashion product deleted successfully"}
-
 
 # ----------------------------------------------
 # AI PHOTOSHOOT

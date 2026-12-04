@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import secrets
 import urllib.parse
@@ -179,7 +180,18 @@ async def verify_csrf(request: Request) -> None:
 @router.post("/signup", status_code=status.HTTP_201_CREATED)
 @router.post("/register", status_code=status.HTTP_201_CREATED)
 async def signup(request: Request, response: Response):
-    body = await request.json()
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        raise HTTPException(
+            status_code = status.HTTP_400_BAD_REQUEST,
+            detail = "Request body must be valid JSON.",
+        )
+
+    if not isinstance(body,dict):
+        raise HTTPException(
+            status_code = status.HTTP_400_BAD_REQUEST,
+            detail = "JSON body must be an object.",        )
 
     raw_phone = body.get("phone_number") or body.get("phone") or body.get("mobile") or body.get("contactNumber")
     raw_email = (body.get("email") or "").lower().strip()
@@ -2094,7 +2106,7 @@ async def linkedin_connect(
 
 
 @router.post("/linkedin/login")
-async def linkedin_login(req: LinkedInAuthLoginRequest, response: Response):
+async def linkedin_login(req: LinkedInAuthLoginRequest, response: Response , request : Request = None):
     """Authenticate or register user via LinkedIn OAuth."""
     db = get_database()
     if not req.code and not req.access_token:
@@ -2113,6 +2125,7 @@ async def linkedin_login(req: LinkedInAuthLoginRequest, response: Response):
         redirect_uri=req.redirect_uri,
         account_type=req.accountType or "business",
         mode=mode,
+        request = request
     )
     # [OLD] set_refresh_cookie(response, refresh_token_jwt)
     # [NEW] Set BOTH cookies.
@@ -2162,10 +2175,10 @@ async def linkedin_login(req: LinkedInAuthLoginRequest, response: Response):
 
 
 @router.post("/linkedin/signup", status_code=status.HTTP_201_CREATED)
-async def linkedin_signup(req: LinkedInAuthLoginRequest, response: Response):
+async def linkedin_signup(req: LinkedInAuthLoginRequest, response: Response , request : Request = None):
     """Register user using LinkedIn Login."""
     req.mode = "signup"
-    return await linkedin_login(req, response)
+    return await linkedin_login(req, response, request)
 
 
 @router.get("/linkedin/callback")

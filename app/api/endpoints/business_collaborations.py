@@ -78,7 +78,7 @@ async def update_application_status(
     # If accepted, automatically create a collaboration
     if new_status == "accepted":
         collab = Collaboration(
-            campaign_id=application["campaign_id"],
+            campaign_id=application["campaign_id"],             
             business_id=application["business_id"],
             influencer_id=application["influencer_id"],
             application_id=app_id,
@@ -209,12 +209,16 @@ async def review_submission(
     if not sub or str(sub.get("business_id")) != str(business["_id"]):
         raise HTTPException(status_code=404, detail="Submission not found")
 
+    collab_ref = str(sub.get("collaboration_id") or sub.get("hiring_request_id") or "")
+    if not collab_ref:
+        raise HTTPException(status_code=404, detail="Associated collaboration not found")
+
     raw_action = payload.get("action") or payload.get("status") or ""
     feedback = payload.get("feedback") or payload.get("review_notes") or ""
     from app.services.collaboration_workspace_service import CollaborationWorkspaceService
 
     res = await CollaborationWorkspaceService.review_submission(
-        collab_or_hr_id=str(sub["collaboration_id"]),
+        collab_or_hr_id=collab_ref,
         submission_id=submission_id,
         user_id=uid,
         user_role="business",
@@ -223,11 +227,15 @@ async def review_submission(
     )
 
     # Preserve pending InfluencerEarning generation when approved
-    if res["submission"]["status"] == "APPROVED":
+    if res.get("submission", {}).get("status") == "APPROVED":
         collab = None
-        if ObjectId.is_valid(str(sub["collaboration_id"])):
-            collab = await db["collaborations"].find_one({"_id": ObjectId(str(sub["collaboration_id"]))})
-        if collab and float(collab.get("agreed_price") or 0) > 0:
+        if ObjectId.is_valid(collab_ref):
+            collab = await db["collaborations"].find_one({"_id": ObjectId(collab_ref)})
+        try:
+            agreed_price = float((collab or {}).get("agreed_price") or 0)
+        except (TypeError, ValueError):
+            agreed_price = 0.0
+        if collab and agreed_price > 0:
             existing_earning = await db["influencer_earnings"].find_one({"collaboration_id": str(collab["_id"])})
             if not existing_earning:
                 camp_name = collab.get("campaign_name") or collab.get("title") or "Campaign"
@@ -236,12 +244,12 @@ async def review_submission(
                     if camp:
                         camp_name = camp.get("name", camp_name)
                 earning_doc = {
-                    "influencer_id": collab["influencer_id"],
+                    "influencer_id": collab.get("influencer_id") or collab.get("influencerId") or sub.get("influencer_id") or "",
                     "campaign_id": collab.get("campaign_id", ""),
                     "collaboration_id": str(collab["_id"]),
                     "business_name": business.get("business_name") or business.get("name") or "Brand Partner",
                     "campaign_name": camp_name,
-                    "amount": float(collab.get("agreed_price") or 0),
+                    "amount": agreed_price,
                     "status": "pending",
                     "created_at": datetime.now(timezone.utc),
                     "updated_at": datetime.now(timezone.utc),
@@ -249,4 +257,3 @@ async def review_submission(
                 await db["influencer_earnings"].insert_one(earning_doc)
 
     return {"success": True, "message": f"Content {res['submission']['status']}", "data": res}
-
