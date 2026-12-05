@@ -42,11 +42,12 @@ from app.api.endpoints.photoshoot import router as photoshoot_router
 from app.api.endpoints.chats import router as chats_router
 from app.ai.providers.openai_provider import OpenAIServiceError
 try:
-    from tools.api.routes import router as ppt_router
+    from tools.ppt_maker.api.routes import router as ppt_router
 except ImportError as _ppt_err:
     import logging as _logging
     _logging.getLogger(__name__).warning("PPT generator routes disabled (missing dependency): %s", _ppt_err)
     ppt_router = None
+from tools.support.api.routes import router as support_router
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup
@@ -202,6 +203,7 @@ app.include_router(photoshoot_router, prefix="/api/product-photoshoot", include_
 app.include_router(chats_router, prefix="/chats", include_in_schema=False)
 if ppt_router is not None:
     app.include_router(ppt_router)
+app.include_router(support_router)
 @app.get("/")
 async def root():
     return {"message": "Welcome to Dhanda Grow API"}

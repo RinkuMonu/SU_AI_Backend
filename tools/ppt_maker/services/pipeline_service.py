@@ -9,8 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import List
 
-from tools.core.config import ToolsSettings, get_settings
-from tools.schemas.ppt_schemas import (
+from tools.ppt_maker.core.config import ToolsSettings, get_settings
+from tools.ppt_maker.schemas.ppt_schemas import (
     PPTGenerationRequest,
     PPTGenerationResponse,
     PresentationContext,
@@ -18,10 +18,10 @@ from tools.schemas.ppt_schemas import (
     SlidePreviewItem,
     ValidationReport,
 )
-from tools.services.llm_service import LLMContextService
-from tools.services.pptx_service import PPTXGeneratorService
-from tools.services.preview_service import PreviewRendererService
-from tools.services.validator_service import ContentValidatorService
+from tools.ppt_maker.services.llm_service import LLMContextService
+from tools.ppt_maker.services.pptx_service import PPTXGeneratorService
+from tools.ppt_maker.services.preview_service import PreviewRendererService
+from tools.ppt_maker.services.validator_service import ContentValidatorService
 
 
 def _slugify(value: str) -> str:

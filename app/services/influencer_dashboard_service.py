@@ -892,17 +892,25 @@ class InfluencerDashboardService:
 
         canonical_category = normalize_business_category(category_raw)
         match_score = 50
+        match_reasons: List[str] = []
         if creator_niches:
             lower_niches = {n.lower() for n in creator_niches}
             cat_terms = category_match_terms(canonical_category)
             if canonical_category.lower() in lower_niches or (lower_niches & cat_terms):
                 match_score = 92
+                match_reasons.append(f"Niche & category match: {canonical_category}")
             elif any(n in description.lower() or n in category_raw.lower() for n in lower_niches if len(n) >= 3):
                 match_score = 80
+                match_reasons.append(f"Related to your creator niche ({canonical_category})")
+        if bool(biz.get("is_verified") or biz.get("verified")):
+            match_reasons.append("Verified business account")
         if logo_url:
             match_score = min(100, match_score + 4)
         if description:
             match_score = min(100, match_score + 4)
+            match_reasons.append("Complete brand profile & story")
+        if not match_reasons:
+            match_reasons.append(f"Active {canonical_category} partner")
 
         card = {
             "id": biz_id,
@@ -922,6 +930,8 @@ class InfluencerDashboardService:
             "completion_percentage": completion_pct,
             "profile_completion_status": comp_status,
             "match_score": match_score,
+            "match_percentage": match_score,
+            "match_reasons": match_reasons,
             "created_at": to_iso(biz.get("created_at")) if biz.get("created_at") else None,
         }
         for priv in PRIVATE_BUSINESS_FIELDS:

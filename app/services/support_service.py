@@ -13,6 +13,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from bson import ObjectId
 from fastapi import HTTPException, UploadFile, status
 
+from app.ai.openai_client import get_openai_client
+from app.core.config import settings
 from app.core.database import get_database
 from app.core.security import normalize_role_helper
 from app.services.chat_ws_manager import chat_ws_manager
@@ -126,6 +128,162 @@ class SupportService:
             "messages": messages if messages is not None else [],
         }
 
+    @staticmethod
+    def _fallback_support_reply(user_name: str, role_label: str, related_feature: str, latest_text: str) -> str:
+        low = (latest_text or "").strip().lower()
+        feat_low = (related_feature or "").strip().lower()
+        first_name = (user_name or "there").split()[0]
+
+        if low in {"hi", "hii", "hello", "hey", "hlo", "namaste"} or len(low) <= 4:
+            return (
+                f"Hi {first_name}! Welcome to DhandaGrow Support. "
+                f"I'm your Support Assistant for {related_feature or 'General Support'}. "
+                "Please share the details of your question (such as a collaboration ID, payout issue, or profile detail) and I'll help right away."
+            )
+        if any(k in low or k in feat_low for k in ("payout", "payment", "earning", "billing", "invoice", "refund")):
+            return (
+                f"Hi {first_name}, thanks for reaching out regarding {related_feature or 'Payments & Billing'}. "
+                "Approved collaboration payouts typically settle within 3 business days to your verified bank/UPI details, and GST invoices are available under Billing. "
+                "If a specific transaction is delayed, please share the Collaboration or Order ID so our specialist team can check it immediately."
+            )
+        if any(k in low or k in feat_low for k in ("collab", "campaign", "deliverable", "brand", "request", "hiring")):
+            return (
+                f"Hi {first_name}, I can help with your {related_feature or 'Collaboration'} query. "
+                "You can track incoming and sent collaboration requests, negotiate terms, and submit/review deliverables directly in your Collaborations Workspace. "
+                "Let me know the campaign name or issue you're seeing and I'll assist."
+            )
+        if any(k in low or k in feat_low for k in ("verify", "verification", "profile", "social", "instagram", "youtube")):
+            return (
+                f"Hi {first_name}, regarding {related_feature or 'Account & Verification'}: "
+                "connecting a social handle enables analytics sync, while platform verification is reviewed separately from your profile checklist. "
+                "Share what you'd like to update or verify and our team will guide you."
+            )
+        return (
+            f"Thanks for contacting DhandaGrow Support, {first_name}! "
+            f"We've logged your message under '{related_feature or 'General Support'}'. "
+            "Could you share a few more details or a screenshot if applicable? A support specialist can also follow up directly in this thread."
+        )
+
+    @classmethod
+    async def _generate_ai_support_reply(
+        cls,
+        user_name: str,
+        role_label: str,
+        subject: str,
+        related_feature: str,
+        history_msgs: List[Dict[str, Any]],
+        latest_text: str,
+    ) -> str:
+        # Do not interrupt if a human admin specialist has already replied
+        if any(m.get("sender_role") == "admin" for m in history_msgs):
+            return ""
+
+        client = get_openai_client()
+        if client:
+            try:
+                system_prompt = (
+                    "You are DhandaGrow AI Support Assistant helping Business and Influencer users in the Support & Help Center. "
+                    "Be concise (2-4 sentences), polite, accurate, and actionable. "
+                    "Platform capabilities: Business-Influencer Discovery, Two-Way Collaboration Requests (Incoming/Sent), "
+                    "Deliverables & Revision Workspace, Payouts/Earnings/Billing, Profile & Social Verification, and AI Content Studio. "
+                    "Never invent account balances, transaction IDs, or fake guarantees; if account-specific investigation is needed, "
+                    "ask for the relevant reference/collaboration ID and note a human specialist can review it in this ticket."
+                )
+                chat_messages: List[Dict[str, str]] = [
+                    {"role": "system", "content": system_prompt},
+                    {
+                        "role": "system",
+                        "content": f"User: {user_name} (role: {role_label}) | Ticket Subject: {subject} | Category: {related_feature}",
+                    },
+                ]
+                for m in history_msgs[-8:]:
+                    txt = (m.get("text") or "").strip()
+                    if not txt:
+                        continue
+                    role = "assistant" if m.get("sender_type") == "agent" else "user"
+                    chat_messages.append({"role": role, "content": txt[:1000]})
+                if latest_text and (not history_msgs or history_msgs[-1].get("text") != latest_text):
+                    chat_messages.append({"role": "user", "content": latest_text[:1000]})
+
+                resp = await client.chat.completions.create(
+                    model=getattr(settings, "OPENAI_TEXT_MODEL", "gpt-4.1-mini"),
+                    messages=chat_messages,
+                    temperature=0.4,
+                    max_tokens=220,
+                )
+                ai_text = (resp.choices[0].message.content or "").strip()
+                if ai_text:
+                    return ai_text[:2000]
+            except Exception as exc:
+                logger.warning("Support AI reply fallback triggered: %s", exc)
+
+        return cls._fallback_support_reply(user_name, role_label, related_feature, latest_text)
+
+    @classmethod
+    async def _insert_assistant_reply(
+        cls,
+        conv_doc: Dict[str, Any],
+        history_msgs: List[Dict[str, Any]],
+        latest_text: str,
+        database: Any,
+    ) -> Optional[Dict[str, Any]]:
+        conv_id = str(conv_doc["_id"])
+        user_id = str(conv_doc.get("user_id") or "")
+        role_label = str(conv_doc.get("user_role") or "user")
+        user_name = str(conv_doc.get("user_name") or "User")
+        subject = str(conv_doc.get("subject") or "Support Request")
+        related_feature = str(conv_doc.get("related_feature") or "General Support")
+
+        reply_text = await cls._generate_ai_support_reply(
+            user_name=user_name,
+            role_label=role_label,
+            subject=subject,
+            related_feature=related_feature,
+            history_msgs=history_msgs,
+            latest_text=latest_text,
+        )
+        if not reply_text:
+            return None
+
+        reply_now = utc_now()
+        bot_msg = {
+            "conversation_id": conv_id,
+            "sender_id": "support-assistant",
+            "sender_role": "support_assistant",
+            "sender_type": "agent",
+            "sender_name": "DhandaGrow Support Assistant",
+            "text": reply_text,
+            "attachments": [],
+            "read": False,
+            "created_at": reply_now,
+        }
+        b_res = await database["support_messages"].insert_one(bot_msg)
+        bot_msg["_id"] = b_res.inserted_id
+
+        await database["support_conversations"].update_one(
+            {"_id": conv_doc["_id"]},
+            {
+                "$set": {
+                    "last_message": reply_text[:200],
+                    "last_message_at": reply_now,
+                    "updated_at": reply_now,
+                }
+            },
+        )
+        conv_doc["last_message"] = reply_text[:200]
+        conv_doc["last_message_at"] = reply_now
+        conv_doc["updated_at"] = reply_now
+
+        formatted_bot = cls._format_message(bot_msg)
+        try:
+            await chat_ws_manager.send_to_user(
+                user_id,
+                {"event": "support_message_received", "conversation_id": conv_id, "message": formatted_bot},
+            )
+        except Exception:
+            pass
+        return formatted_bot
+
     @classmethod
     async def create_conversation(
         cls,
@@ -199,7 +357,17 @@ class SupportService:
         except Exception:
             pass
 
-        return cls._format_conversation(conv_doc, messages=[cls._format_message(msg_doc)])
+        messages_out = [cls._format_message(msg_doc)]
+        bot_reply = await cls._insert_assistant_reply(
+            conv_doc=conv_doc,
+            history_msgs=[msg_doc],
+            latest_text=message_text,
+            database=database,
+        )
+        if bot_reply:
+            messages_out.append(bot_reply)
+
+        return cls._format_conversation(conv_doc, messages=messages_out)
 
     @classmethod
     async def list_conversations(
@@ -380,6 +548,13 @@ class SupportService:
                 )
             except Exception:
                 pass
+            history_msgs = await database["support_messages"].find({"conversation_id": cid}).sort("created_at", 1).to_list(length=50)
+            await cls._insert_assistant_reply(
+                conv_doc=doc,
+                history_msgs=history_msgs,
+                latest_text=text,
+                database=database,
+            )
 
         return formatted_msg
 

@@ -1,4 +1,4 @@
-"""Configuration loader for the modular PPT Maker inside `tools/`."""
+"""Configuration loader for the modular PPT Maker inside `tools/ppt_maker/`."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 TOOLS_DIR = Path(__file__).resolve().parent.parent
-BACKEND_ROOT = TOOLS_DIR.parent
+BACKEND_ROOT = TOOLS_DIR.parent.parent
 BACKEND_ENV_FILE = BACKEND_ROOT / ".env"
 
 # Load root backend `.env` (AI_PROVIDER, OPENAI_API_KEY, OPENAI_TEXT_MODEL, etc.)

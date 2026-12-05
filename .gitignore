@@ -8,8 +8,11 @@ __pycache__/
 .env.*
 !.env.example
 venv/
+.venv/
 env/
 ENV/
+.vscode/
+.agents/
 
 # pytest
 .pytest_cache/
@@ -53,4 +56,4 @@ uploads/photoshoot/
 
 uploads/invoices/
 uploads/avatars/
-tools/generated/
+tools/ppt_maker/generated/
