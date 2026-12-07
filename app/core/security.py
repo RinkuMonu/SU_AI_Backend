@@ -139,6 +139,27 @@ async def get_current_user(
         user_doc = await db["pending_users"].find_one({"_id": ObjectId(user_id)})
         is_pending = True
         if user_doc is None:
+            if payload.get("system_admin") is True:
+                return CurrentUser({
+                    "id": user_id,
+                    "name": "System Admin",
+                    "fullName": "System Admin",
+                    "phone_number": "",
+                    "phone_verified": True,
+                    "email": "admin@dhandagrow.com",
+                    "role": "admin",
+                    "accountType": "business",
+                    "email_verified": True,
+                    "emailVerified": True,
+                    "onboardingCompleted": True,
+                    "onboarding_completed_at": None,
+                    "online_presence": None,
+                    "business_type": None,
+                    "onboarding_step": 1,
+                    "onboarding_status": "completed",
+                    "is_pending": False,
+                    "business_id": None,
+                })
             raise credentials_exception
 
     # Enforce Single Device Login Session Check (exempt admin accounts and system tokens)

@@ -475,6 +475,13 @@ async def admin_get_notifications(current_user: CurrentUser = Depends(require_ad
         cat = d.get("category") or "System"
         if not _is_notification_category_enabled(cat, merged_settings):
             continue
+        raw_ca = d.get("createdAt")
+        if isinstance(raw_ca, datetime):
+            ca_iso = (raw_ca.replace(tzinfo=timezone.utc) if raw_ca.tzinfo is None else raw_ca).isoformat()
+        elif isinstance(raw_ca, str):
+            ca_iso = raw_ca
+        else:
+            ca_iso = None
         items.append(
             {
                 "id": str(d.get("id") or d.get("_id")),
@@ -482,7 +489,8 @@ async def admin_get_notifications(current_user: CurrentUser = Depends(require_ad
                 "message": d.get("message"),
                 "type": d.get("type") or "info",
                 "category": cat,
-                "timestamp": _format_relative_time(d.get("createdAt")) if d.get("createdAt") else (d.get("timestamp") or "Just now"),
+                "timestamp": _format_relative_time(raw_ca) if raw_ca else (d.get("timestamp") or "Just now"),
+                "createdAt": ca_iso,
                 "read": bool(d.get("read")),
                 "pinned": bool(d.get("pinned")),
                 "actionUrl": d.get("actionUrl"),
@@ -603,17 +611,19 @@ async def admin_reports_analytics(
     plan_counts: Dict[str, int] = {}
     active_subs = 0
     for u in filtered_users:
-        p = str(u.get("plan") or u.get("subscription_plan") or "Free").strip() or "Free"
+        raw_p = str(u.get("plan") or u.get("subscription_plan") or "Free").strip() or "Free"
+        p = raw_p.title()
         plan_counts[p] = plan_counts.get(p, 0) + 1
         if u.get("status") != "suspended" and u.get("is_active") is not False and p.lower() != "free":
             active_subs += 1
 
+    total_plan_rev = sum(cnt * PLAN_MONTHLY_PRICING.get(p, 0) for p, cnt in plan_counts.items())
     top_plans = sorted(
         [
             {
                 "title": f"{p} Plan",
                 "revenue": f"₹{(cnt * PLAN_MONTHLY_PRICING.get(p, 0)):,}",
-                "growth": "+22.4%" if "business" in p.lower() else "+14.8%",
+                "growth": f"{round(((cnt * PLAN_MONTHLY_PRICING.get(p, 0)) / max(1, total_plan_rev)) * 100, 1)}% share",
                 "users": f"{cnt:,} subscribers",
                 "rawRev": cnt * PLAN_MONTHLY_PRICING.get(p, 0),
             }
@@ -623,7 +633,7 @@ async def admin_reports_analytics(
         reverse=True,
     )[:4]
 
-    txs = await db["transactions"].find({}).to_list(length=2000)
+    txs = await db["payment_transactions"].find({}).to_list(length=2000)
     if category == "Custom Reports" and plan.lower() != "all":
         txs = [t for t in txs if plan.lower() in str(t.get("plan_name") or t.get("plan") or "").lower()]
 
@@ -638,13 +648,39 @@ async def admin_reports_analytics(
                 return None
         return None
 
+    paid_statuses = ("paid", "success", "captured", "completed")
     paid_in_range = [
         t for t in txs
-        if str(t.get("status") or "paid").lower() == "paid"
+        if str(t.get("status") or "paid").lower() in paid_statuses
         and (dt := _parse_dt(t.get("created_at") or t.get("date"))) is not None
         and start <= dt <= end
     ]
     total_revenue = sum(int(t.get("amount") or 0) for t in paid_in_range)
+
+    span = end - start
+    prev_end = start - timedelta(milliseconds=1)
+    prev_start = prev_end - span
+    prev_paid = [
+        t for t in txs
+        if str(t.get("status") or "paid").lower() in paid_statuses
+        and (dt := _parse_dt(t.get("created_at") or t.get("date"))) is not None
+        and prev_start <= dt <= prev_end
+    ]
+    prev_revenue = sum(int(t.get("amount") or 0) for t in prev_paid)
+    cur_users_new = sum(1 for u in filtered_users if (dt := _parse_dt(u.get("created_at"))) is not None and start <= dt <= end)
+    prev_users_new = sum(1 for u in filtered_users if (dt := _parse_dt(u.get("created_at"))) is not None and prev_start <= dt <= prev_end)
+
+    def _fmt_trend(cur: int, prv: int) -> str:
+        if prv == 0:
+            return "0%" if cur == 0 else "↑ 100%"
+        pct = round(((cur - prv) / prv) * 100, 1)
+        arrow = "↑" if pct >= 0 else "↓"
+        return f"{arrow} {abs(pct)}%"
+
+    users_trend = _fmt_trend(cur_users_new, prev_users_new)
+    revenue_trend = _fmt_trend(total_revenue, prev_revenue)
+    subs_trend = _fmt_trend(active_subs, max(0, active_subs - cur_users_new))
+    mrr_trend = revenue_trend
 
     is_user_cat = category == "User Reports" or (category == "Custom Reports" and focus.lower() == "users")
     is_sub_cat = category == "Subscription Reports" or (category == "Custom Reports" and focus.lower() == "subscriptions")
@@ -696,13 +732,13 @@ async def admin_reports_analytics(
         "category": category,
         "kpis": {
             "totalUsers": f"{len(filtered_users):,}",
-            "usersTrend": "↑ 12.5%",
+            "usersTrend": users_trend,
             "totalRevenue": f"₹{total_revenue:,}",
-            "revenueTrend": "↑ 18.2%",
+            "revenueTrend": revenue_trend,
             "activeSubscriptions": f"{active_subs:,}",
-            "subsTrend": "↑ 10.1%",
+            "subsTrend": subs_trend,
             "monthlyRevenue": f"₹{total_revenue:,}",
-            "mrrTrend": "↑ 8.4%",
+            "mrrTrend": mrr_trend,
         },
         "maxRevenueVal": max_val,
         "chartMeta": chart_meta,
@@ -1170,5 +1206,1864 @@ async def admin_get_billing_transactions(
         items.append(row)
 
     return {"transactions": items, "total": len(items)}
+
+
+@router.get("/billing/invoices")
+async def admin_get_billing_invoices(
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    now = datetime.now(timezone.utc)
+    raw_invoices = await db["invoices"].find({}).sort("created_at", -1).to_list(length=2000)
+    users_docs = await db["users"].find(
+        {}, {"email": 1, "name": 1, "full_name": 1, "business_name": 1}
+    ).to_list(length=5000)
+    users_by_id = {str(u.get("_id")): u for u in users_docs if u.get("_id")}
+
+    items: List[Dict[str, Any]] = []
+    for idx, inv in enumerate(raw_invoices):
+        dt_raw = inv.get("created_at")
+        if isinstance(dt_raw, datetime):
+            dt = dt_raw.replace(tzinfo=timezone.utc) if dt_raw.tzinfo is None else dt_raw
+        elif isinstance(dt_raw, str):
+            try:
+                parsed = datetime.fromisoformat(dt_raw.replace("Z", "+00:00"))
+                dt = parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+            except ValueError:
+                dt = now
+        else:
+            dt = now
+
+        uid = str(inv.get("user_id") or "")
+        user_doc = users_by_id.get(uid) or {}
+        merchant_name = str(
+            inv.get("merchant_name")
+            or inv.get("user_name")
+            or user_doc.get("full_name")
+            or user_doc.get("name")
+            or "Active Merchant"
+        )
+        business_name = str(
+            inv.get("business_name")
+            or user_doc.get("business_name")
+            or f"{merchant_name} Enterprise"
+        )
+        taxable = round(float(inv.get("base_amount") or 0), 2)
+        gst = round(float(inv.get("gst_amount") or 0), 2)
+        total = round(float(inv.get("total_amount") or (taxable + gst)), 2)
+        cycle = str(inv.get("billing_cycle") or "").strip().capitalize()
+        plan_name = str(inv.get("plan_name") or "Pro Plan")
+        plan_label = f"{plan_name} ({cycle})" if cycle and cycle.lower() not in plan_name.lower() else plan_name
+        raw_status = str(inv.get("status") or "PAID").strip().upper()
+        inv_status = "REFUNDED" if raw_status in ("REFUNDED", "REFUND") else "PAID"
+
+        items.append(
+            {
+                "id": str(inv.get("_id") or f"INV-{idx + 1}"),
+                "invoiceNo": str(inv.get("invoice_number") or f"INV-{dt.year}-{idx + 1:04d}"),
+                "merchantName": merchant_name,
+                "businessName": business_name,
+                "plan": plan_label,
+                "taxableAmount": taxable,
+                "gstAmount": gst,
+                "totalAmount": total,
+                "date": dt.strftime("%d %b %Y"),
+                "status": inv_status,
+            }
+        )
+
+    return {"invoices": items, "total": len(items)}
+
+
+# ---------------------------------------------------------------------------
+# 6. Admin Credits Management (GET / POST adjust / PATCH config)
+# ---------------------------------------------------------------------------
+
+DEFAULT_CREDIT_SERVICES: List[Dict[str, Any]] = [
+    {"id": "SRV-1", "name": "AI Product Photography Studio", "category": "Image & Video", "provider": "Flux 1.1 Pro & ComfyUI", "model": "flux-dev-product-v2.1", "creditCost": 15, "costUnit": "Per High-Res Image Render", "isActive": True, "dailyUsageAvg": 12450, "iconType": "camera"},
+    {"id": "SRV-2", "name": "AI Avatar Studio Photoshoot", "category": "Image & Video", "provider": "Midjourney API / SDXL", "model": "indian-avatar-realism-v4", "creditCost": 25, "costUnit": "Per 4 Model Poses", "isActive": True, "dailyUsageAvg": 8200, "iconType": "wand"},
+    {"id": "SRV-3", "name": "AI Website Builder (Full Store)", "category": "Document & Search", "provider": "OpenAI & Claude 3.7", "model": "claude-3.7-sonnet-webgen", "creditCost": 100, "costUnit": "Per Multi-page Generation", "isActive": True, "dailyUsageAvg": 3100, "iconType": "doc"},
+    {"id": "SRV-4", "name": "Viral Reel & Video Script AI", "category": "Image & Video", "provider": "Runway Gen-3 & Sora", "model": "runway-gen3-alpha-turbo", "creditCost": 45, "costUnit": "Per 15s HD Video", "isActive": True, "dailyUsageAvg": 4800, "iconType": "camera"},
+    {"id": "SRV-5", "name": "WhatsApp AI Sales Agent", "category": "Conversational", "provider": "Llama 3.3 70B Groq", "model": "llama-3.3-70b-versatile", "creditCost": 1, "costUnit": "Per 5 Replies", "isActive": True, "dailyUsageAvg": 29500, "iconType": "chat"},
+    {"id": "SRV-6", "name": "SEO Blog & Product Copywriter", "category": "Text & Copy", "provider": "OpenAI GPT-4o", "model": "gpt-4o-mini-copy", "creditCost": 5, "costUnit": "Per 1,500 Word Article", "isActive": True, "dailyUsageAvg": 6700, "iconType": "doc"},
+]
+
+DEFAULT_CREDIT_PACKAGES: List[Dict[str, Any]] = [
+    {"id": "PKG-1", "name": "Starter Mini Top-up", "credits": 500, "bonusCredits": 25, "priceINR": 299, "validityDays": 90, "isActive": True, "totalSold": 412},
+    {"id": "PKG-2", "name": "Growth Power Pack", "credits": 2500, "bonusCredits": 250, "priceINR": 999, "validityDays": 180, "isActive": True, "popularBadge": "MOST POPULAR", "totalSold": 890},
+    {"id": "PKG-3", "name": "Enterprise Bulk Pack", "credits": 10000, "bonusCredits": 1500, "priceINR": 3499, "validityDays": 365, "isActive": True, "popularBadge": "BEST VALUE", "totalSold": 234},
+]
+
+DEFAULT_CREDIT_REFUND_RULES: List[Dict[str, Any]] = [
+    {"id": "RULE-1", "triggerEvent": "GPU Render Timeout (> 120s)", "description": "Automatically refund credits if image/video generation fails due to GPU node timeout.", "refundPercentage": 100, "bonusCompensation": 5, "autoApprove": True, "maxRetries": 2, "isActive": True},
+    {"id": "RULE-2", "triggerEvent": "Upstream LLM API 5xx Error", "description": "Instant full credit rollback when OpenAI/Anthropic/Groq returns an internal server error.", "refundPercentage": 100, "bonusCompensation": 0, "autoApprove": True, "maxRetries": 3, "isActive": True},
+    {"id": "RULE-3", "triggerEvent": "NSFW / Safety False Positive", "description": "Refund 50% credits for blocked renders flagged for manual admin review.", "refundPercentage": 50, "bonusCompensation": 0, "autoApprove": False, "maxRetries": 1, "isActive": False},
+]
+
+
+@router.get("/credits")
+async def admin_get_credits(
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    now = datetime.now(timezone.utc)
+    raw_txs = await db["credit_transactions"].find({}).sort("created_at", -1).to_list(length=1000)
+    users_docs = await db["users"].find(
+        {}, {"email": 1, "name": 1, "full_name": 1, "business_name": 1, "plan": 1, "subscription_plan": 1, "credits": 1, "credit_balance": 1, "avatar": 1}
+    ).to_list(length=5000)
+
+    users_by_id = {str(u.get("_id")): u for u in users_docs if u.get("_id")}
+    users_by_email = {str(u.get("email")).lower(): u for u in users_docs if u.get("email")}
+
+    def _map_type(raw_type: Any, feature: Any, amount: int) -> str:
+        t = str(raw_type or "").lower()
+        if "manual_grant" in t or "grant" in t:
+            return "Manual Grant"
+        if "manual_deduct" in t or "deduct" in t and "usage" not in t and not feature:
+            return "Manual Deduction"
+        if "refund" in t:
+            return "Failed Job Refund"
+        if "expir" in t:
+            return "Expired"
+        if "purchase" in t or "topup" in t or "pack" in t:
+            return "Pack Purchase"
+        if "plan" in t or "allocation" in t:
+            return "Plan Allocation"
+        if amount < 0 or t == "deduction":
+            return "AI Generation"
+        return "Plan Allocation"
+
+    def _tier(plan_val: Any) -> str:
+        p = str(plan_val or "").lower()
+        if "business" in p or "enterprise" in p:
+            return "Enterprise"
+        if "pro" in p:
+            return "Pro"
+        if "growth" in p:
+            return "Growth"
+        return "Starter"
+
+    tx_items: List[Dict[str, Any]] = []
+    total_issued = 0
+    total_consumed = 0
+    expired_reclaimed = 0
+
+    for idx, t in enumerate(raw_txs):
+        dt_raw = t.get("created_at")
+        if isinstance(dt_raw, datetime):
+            dt = dt_raw.replace(tzinfo=timezone.utc) if dt_raw.tzinfo is None else dt_raw
+        elif isinstance(dt_raw, str):
+            try:
+                parsed = datetime.fromisoformat(dt_raw.replace("Z", "+00:00"))
+                dt = parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+            except ValueError:
+                dt = now
+        else:
+            dt = now
+
+        uid = str(t.get("user_id") or "")
+        u_email = str(t.get("user_email") or t.get("email") or "").strip()
+        user_doc = users_by_id.get(uid) or users_by_email.get(u_email.lower()) or {}
+
+        merchant_name = str(t.get("merchant_name") or user_doc.get("full_name") or user_doc.get("name") or "Active Merchant")
+        merchant_email = u_email or str(user_doc.get("email") or "merchant@dhandagrow.in")
+        business_name = str(t.get("business_name") or user_doc.get("business_name") or f"{merchant_name} Enterprise")
+        plan_name = str(user_doc.get("plan") or user_doc.get("subscription_plan") or "Starter")
+
+        raw_amt = int(t.get("amount") or 0)
+        tx_type_raw = str(t.get("transaction_type") or "").lower()
+        is_deduction = raw_amt < 0 or tx_type_raw in ("deduction", "usage", "manual_deduction", "expired")
+        signed_credits = -abs(raw_amt) if is_deduction else abs(raw_amt)
+
+        if signed_credits > 0:
+            total_issued += signed_credits
+        else:
+            if "expir" in tx_type_raw:
+                expired_reclaimed += abs(signed_credits)
+            else:
+                total_consumed += abs(signed_credits)
+
+        feature = t.get("feature") or t.get("service_name") or "AI Credit Activity"
+        tx_items.append(
+            {
+                "id": str(t.get("id") or t.get("_id") or f"CRD-{idx + 1}"),
+                "timestamp": dt.strftime("%d %b %Y, %I:%M %p"),
+                "_dt": dt,
+                "merchantName": merchant_name,
+                "merchantEmail": merchant_email,
+                "businessName": business_name,
+                "businessTier": _tier(plan_name),
+                "avatar": str(user_doc.get("avatar") or f"https://ui-avatars.com/api/?name={merchant_name.replace(' ', '+')}&background=7d36fa&color=fff"),
+                "type": _map_type(t.get("transaction_type"), t.get("feature"), signed_credits),
+                "serviceName": str(feature).replace("_", " ").title(),
+                "credits": signed_credits,
+                "balanceBefore": int(t.get("balance_before") or 0),
+                "balanceAfter": int(t.get("balance_after") or 0),
+                "adminActor": t.get("admin_actor"),
+                "reason": t.get("reason"),
+                "ticketRef": t.get("ticket_ref"),
+                "status": str(t.get("status") or "Completed"),
+                "amount": int(t.get("price_inr") or 0),
+            }
+        )
+
+    available_circulation = sum(
+        int(u.get("credits") if u.get("credits") is not None else (u.get("credit_balance") or 0))
+        for u in users_docs
+    )
+    if available_circulation == 0 and total_issued > total_consumed:
+        available_circulation = max(0, total_issued - total_consumed - expired_reclaimed)
+
+    services = await db["credit_services"].find({}).to_list(length=50)
+    if not services:
+        await db["credit_services"].insert_many([{**s} for s in DEFAULT_CREDIT_SERVICES])
+        services = await db["credit_services"].find({}).to_list(length=50)
+    for s in services:
+        s.pop("_id", None)
+
+    packages = await db["credit_packages"].find({}).to_list(length=50)
+    if not packages:
+        await db["credit_packages"].insert_many([{**p} for p in DEFAULT_CREDIT_PACKAGES])
+        packages = await db["credit_packages"].find({}).to_list(length=50)
+    for p in packages:
+        p.pop("_id", None)
+
+    refund_rules = await db["credit_refund_rules"].find({}).to_list(length=50)
+    if not refund_rules:
+        await db["credit_refund_rules"].insert_many([{**r} for r in DEFAULT_CREDIT_REFUND_RULES])
+        refund_rules = await db["credit_refund_rules"].find({}).to_list(length=50)
+    for r in refund_rules:
+        r.pop("_id", None)
+
+    merchants = [
+        {
+            "email": str(u.get("email")),
+            "name": str(u.get("full_name") or u.get("name") or u.get("email")),
+            "businessName": str(u.get("business_name") or u.get("full_name") or u.get("name") or "Merchant"),
+        }
+        for u in users_docs[:100]
+        if u.get("email")
+    ]
+
+    def _build_credit_buckets(days_span: int, count: int = 7, label_fmt: str = "%b %d") -> Dict[str, Any]:
+        labels: List[str] = []
+        issued_arr: List[int] = []
+        consumed_arr: List[int] = []
+        avail_arr: List[int] = []
+        step_days = max(1, days_span // count)
+        for i in range(count - 1, -1, -1):
+            b_end = now - timedelta(days=i * step_days)
+            b_start = b_end - timedelta(days=step_days)
+            labels.append(b_end.strftime(label_fmt))
+            iss = sum(t["credits"] for t in tx_items if t["credits"] > 0 and b_start < t["_dt"] <= b_end)
+            con = sum(abs(t["credits"]) for t in tx_items if t["credits"] < 0 and b_start < t["_dt"] <= b_end)
+            issued_arr.append(iss)
+            consumed_arr.append(con)
+            avail_arr.append(max(0, iss - con))
+        return {"labels": labels, "issued": issued_arr, "consumed": consumed_arr, "available": avail_arr}
+
+    chart_data_map = {
+        "7D": _build_credit_buckets(7, 7, "%b %d"),
+        "30D": _build_credit_buckets(30, 7, "%b %d"),
+        "90D": _build_credit_buckets(90, 7, "%b %d"),
+        "1Y": _build_credit_buckets(365, 7, "%b %y"),
+    }
+
+    plan_counts: Dict[str, int] = {}
+    for u in users_docs:
+        p = str(u.get("plan") or u.get("subscription_plan") or "Free").strip() or "Free"
+        plan_counts[p] = plan_counts.get(p, 0) + 1
+    total_users_cnt = max(1, len(users_docs))
+    palette = ["#a855f7", "#06b6d4", "#f97316", "#10b981"]
+    sorted_plans = sorted(plan_counts.items(), key=lambda x: x[1], reverse=True)[:3]
+    plan_dist_items = [
+        {
+            "name": name,
+            "count": cnt,
+            "percentage": round((cnt / total_users_cnt) * 100),
+            "color": palette[idx % len(palette)],
+        }
+        for idx, (name, cnt) in enumerate(sorted_plans)
+    ]
+
+    d30_start = now - timedelta(days=30)
+    d60_start = now - timedelta(days=60)
+    iss_30 = sum(t["credits"] for t in tx_items if t["credits"] > 0 and t["_dt"] >= d30_start)
+    iss_prev = sum(t["credits"] for t in tx_items if t["credits"] > 0 and d60_start <= t["_dt"] < d30_start)
+    con_30 = sum(abs(t["credits"]) for t in tx_items if t["credits"] < 0 and t["_dt"] >= d30_start)
+    con_prev = sum(abs(t["credits"]) for t in tx_items if t["credits"] < 0 and d60_start <= t["_dt"] < d30_start)
+
+    def _pct_lbl(cur: int, prv: int) -> str:
+        if prv == 0:
+            return "0% this month" if cur == 0 else "+100% this month"
+        pct = round(((cur - prv) / prv) * 100, 1)
+        return f"{'+' if pct >= 0 else ''}{pct}% this month"
+
+    issued_trend = _pct_lbl(iss_30, iss_prev)
+    consumed_trend = _pct_lbl(con_30, con_prev)
+    circ_pct = round((available_circulation / max(1, total_issued)) * 100, 1)
+    circulation_trend = f"{circ_pct}% of issued active"
+    expired_pct = round((expired_reclaimed / max(1, total_issued)) * 100, 1)
+    expired_trend = f"{expired_pct}% reclaimed rate"
+
+    for t in tx_items:
+        t.pop("_dt", None)
+
+    return {
+        "transactions": tx_items,
+        "kpis": {
+            "totalIssued": total_issued,
+            "totalConsumed": total_consumed,
+            "availableCirculation": available_circulation,
+            "expiredReclaimed": expired_reclaimed,
+            "activeWallets": len(users_docs),
+            "issuedTrend": issued_trend,
+            "consumedTrend": consumed_trend,
+            "circulationTrend": circulation_trend,
+            "expiredTrend": expired_trend,
+        },
+        "chartDataMap": chart_data_map,
+        "planDistribution": {
+            "totalUsers": len(users_docs),
+            "items": plan_dist_items,
+        },
+        "services": services,
+        "packages": packages,
+        "refundRules": refund_rules,
+        "merchants": merchants,
+    }
+
+
+@router.post("/credits/adjust")
+async def admin_adjust_credits(
+    request: Request,
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    body = await request.json()
+    amount = int(body.get("amount") or 0)
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Amount must be greater than 0")
+
+    action = str(body.get("action") or "Grant")
+    is_grant = action.lower() == "grant"
+    delta = amount if is_grant else -amount
+    email = str(body.get("merchantEmail") or "").strip().lower()
+    merchant_name = str(body.get("merchantName") or "Merchant").strip()
+    business_name = str(body.get("businessName") or merchant_name).strip()
+    reason_type = str(body.get("reasonType") or "Admin Adjustment").strip()
+    description = str(body.get("description") or f"{reason_type} applied by admin.").strip()
+    ticket_ref = body.get("ticketRef")
+
+    user_doc = await db["users"].find_one({"email": email}) if email else None
+    bal_before = int((user_doc or {}).get("credits") if (user_doc or {}).get("credits") is not None else ((user_doc or {}).get("credit_balance") or 0))
+    bal_after = max(0, bal_before + delta)
+
+    if user_doc:
+        await db["users"].update_one(
+            {"_id": user_doc["_id"]},
+            {"$set": {"credits": bal_after, "credit_balance": bal_after, "updated_at": datetime.now(timezone.utc)}},
+        )
+
+    now = datetime.now(timezone.utc)
+    tx_id = f"TXN-CR-{uuid4().hex[:6].upper()}"
+    doc = {
+        "id": tx_id,
+        "user_id": str(user_doc["_id"]) if user_doc else "",
+        "user_email": email,
+        "merchant_name": (user_doc or {}).get("full_name") or (user_doc or {}).get("name") or merchant_name,
+        "business_name": (user_doc or {}).get("business_name") or business_name,
+        "transaction_type": "manual_grant" if is_grant else "manual_deduction",
+        "amount": amount,
+        "feature": f"Manual Admin Adjustment: {reason_type}",
+        "balance_before": bal_before,
+        "balance_after": bal_after,
+        "admin_actor": current_user.email or "Super Admin",
+        "reason": description,
+        "ticket_ref": ticket_ref,
+        "status": "Completed",
+        "created_at": now,
+    }
+    await db["credit_transactions"].insert_one(doc)
+    await _create_admin_notification(
+        db,
+        title=f"Credits {'Granted' if is_grant else 'Deducted'}: {amount:,}",
+        message=f"{amount:,} credits {'granted to' if is_grant else 'deducted from'} {doc['business_name']}.",
+        notif_type="info",
+        category="Credits",
+        action_url="/dashboard/credits",
+    )
+
+    return {
+        "success": True,
+        "transaction": {
+            "id": tx_id,
+            "timestamp": now.strftime("%d %b %Y, %I:%M %p"),
+            "merchantName": doc["merchant_name"],
+            "merchantEmail": email or "merchant@dhandagrow.in",
+            "businessName": doc["business_name"],
+            "businessTier": "Growth",
+            "avatar": f"https://ui-avatars.com/api/?name={doc['merchant_name'].replace(' ', '+')}&background=7d36fa&color=fff",
+            "type": "Manual Grant" if is_grant else "Manual Deduction",
+            "serviceName": doc["feature"],
+            "credits": delta,
+            "balanceBefore": bal_before,
+            "balanceAfter": bal_after,
+            "adminActor": doc["admin_actor"],
+            "reason": description,
+            "ticketRef": ticket_ref,
+            "status": "Completed",
+        },
+    }
+
+
+@router.patch("/credits/config")
+async def admin_update_credits_config(
+    request: Request,
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    body = await request.json()
+    kind = str(body.get("kind") or "").strip()
+
+    if kind == "service_update":
+        srv = body.get("service") or {}
+        srv_id = str(srv.get("id") or "").strip()
+        if not srv_id:
+            raise HTTPException(status_code=400, detail="Service ID is required")
+        await db["credit_services"].update_one(
+            {"id": srv_id},
+            {"$set": {"creditCost": int(srv.get("creditCost") or 1), "costUnit": str(srv.get("costUnit") or ""), "isActive": bool(srv.get("isActive", True))}},
+        )
+        return {"success": True}
+
+    if kind == "service_toggle":
+        srv_id = str(body.get("id") or "").strip()
+        is_active = bool(body.get("isActive", True))
+        await db["credit_services"].update_one({"id": srv_id}, {"$set": {"isActive": is_active}})
+        return {"success": True}
+
+    if kind == "rule_toggle":
+        rule_id = str(body.get("id") or "").strip()
+        is_active = bool(body.get("isActive", True))
+        await db["credit_refund_rules"].update_one({"id": rule_id}, {"$set": {"isActive": is_active}})
+        return {"success": True}
+
+    if kind == "package_create":
+        pkg = body.get("package") or {}
+        pkg_id = str(pkg.get("id") or f"PKG-{uuid4().hex[:5].upper()}")
+        doc = {
+            "id": pkg_id,
+            "name": str(pkg.get("name") or "New Pack").strip(),
+            "credits": int(pkg.get("credits") or 0),
+            "bonusCredits": int(pkg.get("bonusCredits") or 0),
+            "priceINR": int(pkg.get("priceINR") or 0),
+            "validityDays": int(pkg.get("validityDays") or 90),
+            "isActive": bool(pkg.get("isActive", True)),
+            "totalSold": 0,
+        }
+        await db["credit_packages"].insert_one({**doc})
+        return {"success": True, "package": doc}
+
+    raise HTTPException(status_code=400, detail="Unsupported config kind")
+
+
+# ---------------------------------------------------------------------------
+# 7. Admin AI Engine & Tool Infrastructure (GET / PATCH)
+# ---------------------------------------------------------------------------
+
+DEFAULT_AI_TOOLS: List[Dict[str, Any]] = [
+    {"id": "tool-1", "toolName": "Hinglish AI Copywriter & Caption Pro", "category": "Text", "featureKey": "copywriter", "requestsToday": 0, "tokensUsed": 0, "latencyMs": 320, "status": "operational"},
+    {"id": "tool-2", "toolName": "WhatsApp Automated Sales & Chat Bot", "category": "Automation", "featureKey": "whatsapp", "requestsToday": 0, "tokensUsed": 0, "latencyMs": 240, "status": "operational"},
+    {"id": "tool-3", "toolName": "AI Product Photoshoot & Avatar Studio", "category": "Social", "featureKey": "photoshoot", "requestsToday": 0, "tokensUsed": 0, "latencyMs": 580, "status": "operational"},
+    {"id": "tool-4", "toolName": "AI Website & Storefront Builder", "category": "Automation", "featureKey": "website_builder", "requestsToday": 0, "tokensUsed": 0, "latencyMs": 640, "status": "operational"},
+    {"id": "tool-5", "toolName": "Viral Reel & Video Script Generator", "category": "Video", "featureKey": "video", "requestsToday": 0, "tokensUsed": 0, "latencyMs": 490, "status": "operational"},
+    {"id": "tool-6", "toolName": "SEO Blog & Brand Kit Intelligence", "category": "Text", "featureKey": "brand_kit", "requestsToday": 0, "tokensUsed": 0, "latencyMs": 290, "status": "operational"},
+]
+
+
+@router.get("/ai-tools")
+async def admin_get_ai_tools(
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    from app.core.config import settings
+
+    db = get_database()
+    tools = await db["ai_tools"].find({}).to_list(length=50)
+    if not tools:
+        await db["ai_tools"].insert_many([{**t} for t in DEFAULT_AI_TOOLS])
+        tools = await db["ai_tools"].find({}).to_list(length=50)
+
+    # Aggregate real usage from credit_transactions by feature
+    raw_txs = await db["credit_transactions"].find(
+        {}, {"feature": 1, "amount": 1}
+    ).to_list(length=3000)
+
+    feature_counts: Dict[str, int] = {}
+    feature_credits: Dict[str, int] = {}
+    for tx in raw_txs:
+        feat = str(tx.get("feature") or "").lower()
+        amt = abs(int(tx.get("amount") or 0))
+        if not feat:
+            continue
+        feature_counts[feat] = feature_counts.get(feat, 0) + 1
+        feature_credits[feat] = feature_credits.get(feat, 0) + amt
+
+    tools_out: List[Dict[str, Any]] = []
+    for t in tools:
+        t.pop("_id", None)
+        fkey = str(t.get("featureKey") or "").lower()
+        matched_reqs = 0
+        matched_creds = 0
+        for feat_name, cnt in feature_counts.items():
+            if fkey and fkey in feat_name:
+                matched_reqs += cnt
+                matched_creds += feature_credits.get(feat_name, 0)
+
+        req_count = matched_reqs if matched_reqs > 0 else int(t.get("requestsToday") or 0)
+        tokens_est = (matched_creds * 450) if matched_creds > 0 else int(t.get("tokensUsed") or 0)
+        tools_out.append(
+            {
+                "id": str(t.get("id")),
+                "toolName": str(t.get("toolName")),
+                "category": str(t.get("category") or "Text"),
+                "requestsToday": req_count,
+                "tokensUsed": tokens_est,
+                "latencyMs": int(t.get("latencyMs") or 300),
+                "status": str(t.get("status") or "operational"),
+            }
+        )
+
+    total_tokens = sum(x["tokensUsed"] for x in tools_out)
+    total_reqs = sum(x["requestsToday"] for x in tools_out)
+    active_count = sum(1 for x in tools_out if x["status"] == "operational")
+    avg_latency = round(sum(x["latencyMs"] for x in tools_out) / max(1, len(tools_out)))
+
+    return {
+        "aiTools": tools_out,
+        "backendConnected": True,
+        "backendAiConfig": {
+            "provider": "openai",
+            "text_model": getattr(settings, "OPENAI_TEXT_MODEL", "gpt-4.1-mini"),
+            "image_model": getattr(settings, "OPENAI_IMAGE_MODEL", "gpt-image-1-mini"),
+            "reasoning_model": getattr(settings, "OPENAI_REASONING_MODEL", "gpt-4.1-mini"),
+        },
+        "summary": {
+            "totalTokens": total_tokens,
+            "totalRequestsToday": total_reqs,
+            "activeModelsCount": active_count,
+            "averageLatencyMs": avg_latency,
+            "status": "SU AI Backend Online & Operational",
+        },
+    }
+
+
+@router.patch("/ai-tools")
+async def admin_update_ai_tool(
+    request: Request,
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    body = await request.json()
+    tool_id = str(body.get("id") or "").strip()
+    next_status = str(body.get("status") or "").strip()
+    if not tool_id or next_status not in ("operational", "degraded", "maintenance"):
+        raise HTTPException(status_code=400, detail="Valid tool ID and status required")
+
+    await db["ai_tools"].update_one({"id": tool_id}, {"$set": {"status": next_status}})
+    updated = await db["ai_tools"].find_one({"id": tool_id})
+    if not updated:
+        raise HTTPException(status_code=404, detail="AI Tool not found")
+    updated.pop("_id", None)
+
+    await _create_admin_notification(
+        db,
+        title=f"AI Tool Status: {updated.get('toolName', tool_id)}",
+        message=f"Node status changed to {next_status}.",
+        notif_type="info" if next_status == "operational" else "warning",
+        category="AI Engine",
+        action_url="/dashboard/ai-engine",
+    )
+    return {"success": True, "tool": updated}
+
+
+# ---------------------------------------------------------------------------
+# 8. Admin AI Photoshoot & Model Management (GET / PATCH / DELETE)
+# ---------------------------------------------------------------------------
+
+DEFAULT_AVATAR_MODELS: List[Dict[str, Any]] = [
+    {"id": "priya_mumbai", "name": "Priya (Mumbai)", "gender": "Female", "age": "24-28 yrs", "style": "Contemporary Fashion & Sarees", "avatarImg": "https://images.unsplash.com/photo-1617627143750-d86bc21e42bb?w=400&auto=format&fit=crop&q=80", "tags": ["Silk Sarees", "Indo-Western", "Elegance"]},
+    {"id": "ananya_delhi", "name": "Ananya (Jaipur)", "gender": "Female", "age": "22-26 yrs", "style": "Festive & Bridal Kundan", "avatarImg": "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80", "tags": ["Bridal", "Temple Jewelry", "Traditional"]},
+    {"id": "kabir_bangalore", "name": "Kabir (Bangalore)", "gender": "Male", "age": "26-30 yrs", "style": "Executive & Designer Kurtas", "avatarImg": "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=400&auto=format&fit=crop&q=80", "tags": ["Formal Suits", "Nehru Jackets", "Modern"]},
+    {"id": "rohan_pune", "name": "Rohan (Pune)", "gender": "Male", "age": "21-25 yrs", "style": "Streetwear & Casuals", "avatarImg": "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=400&auto=format&fit=crop&q=80", "tags": ["Sneakers", "Streetwear", "Athleisure"]},
+    {"id": "meera_kolkata", "name": "Meera (Kolkata)", "gender": "Female", "age": "25-29 yrs", "style": "Handloom & Ethnic Wear", "avatarImg": "https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=400&auto=format&fit=crop&q=80", "tags": ["Handloom", "Cotton", "Boutique"]},
+]
+
+
+@router.get("/photoshoot")
+async def admin_get_photoshoot(
+    request: Request,
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    now = datetime.now(timezone.utc)
+    base_url = str(request.base_url).rstrip("/")
+
+    models = await db["ai_avatar_models"].find({}).to_list(length=50)
+    if not models:
+        await db["ai_avatar_models"].insert_many([{**m} for m in DEFAULT_AVATAR_MODELS])
+        models = await db["ai_avatar_models"].find({}).to_list(length=50)
+    models_by_id: Dict[str, Dict[str, Any]] = {}
+    for m in models:
+        m.pop("_id", None)
+        models_by_id[str(m.get("id"))] = m
+
+    sessions = await db["photoshoot_sessions"].find({}).sort("created_at", -1).to_list(length=200)
+    users_docs = await db["users"].find(
+        {}, {"email": 1, "name": 1, "full_name": 1, "business_name": 1, "avatar": 1}
+    ).to_list(length=5000)
+    users_by_id = {str(u.get("_id")): u for u in users_docs if u.get("_id")}
+
+    def _abs_url(raw: Any, fallback: str) -> str:
+        u = str(raw or "").strip()
+        if not u:
+            return fallback
+        if u.startswith("http://") or u.startswith("https://") or u.startswith("data:"):
+            return u
+        return f"{base_url}{u if u.startswith('/') else '/' + u}"
+
+    def _map_status(raw: Any) -> str:
+        s = str(raw or "").lower()
+        if s in ("completed", "done", "success", "ready"):
+            return "Completed"
+        if s in ("processing", "generating", "running"):
+            return "Processing"
+        return "Pending Review"
+
+    items: List[Dict[str, Any]] = []
+    default_img = "https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=400&auto=format&fit=crop&q=80"
+    for idx, s in enumerate(sessions):
+        dt_raw = s.get("created_at")
+        if isinstance(dt_raw, datetime):
+            dt = dt_raw.replace(tzinfo=timezone.utc) if dt_raw.tzinfo is None else dt_raw
+        elif isinstance(dt_raw, str):
+            try:
+                parsed = datetime.fromisoformat(dt_raw.replace("Z", "+00:00"))
+                dt = parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+            except ValueError:
+                dt = now
+        else:
+            dt = now
+
+        uid = str(s.get("user_id") or "")
+        user_doc = users_by_id.get(uid) or {}
+        user_name = str(user_doc.get("full_name") or user_doc.get("name") or "Active Merchant")
+        business_name = str(user_doc.get("business_name") or f"{user_name} Studio")
+        is_avatar = bool(s.get("use_model")) or str(s.get("workflow_mode") or "") == "avatar_photoshoot"
+        model_id = str(s.get("model_id") or ("priya_mumbai" if is_avatar else "studio_backdrop"))
+        model_info = models_by_id.get(model_id) or {}
+
+        orig_imgs = s.get("original_images") or []
+        gen_imgs = s.get("generated_images") or []
+        raw_img = _abs_url(orig_imgs[0].get("url") if orig_imgs and isinstance(orig_imgs[0], dict) else "", default_img)
+        out_img = _abs_url(gen_imgs[0].get("url") if gen_imgs and isinstance(gen_imgs[0], dict) else "", raw_img)
+
+        styles = s.get("selected_styles") or []
+        style_label = ", ".join(str(x) for x in styles) if styles else ("Studio Portrait" if is_avatar else "Clean Commercial Backdrop")
+
+        items.append(
+            {
+                "id": str(s.get("session_id") or s.get("_id") or f"PS-{idx + 1}"),
+                "businessName": business_name,
+                "userName": user_name,
+                "userAvatar": str(user_doc.get("avatar") or f"https://ui-avatars.com/api/?name={user_name.replace(' ', '+')}&background=7d36fa&color=fff"),
+                "productName": str(s.get("title") or s.get("product_type") or "Commercial Photoshoot"),
+                "productCategory": str(s.get("product_category") or "General"),
+                "productRawImage": raw_img,
+                "photoshootType": "avatar" if is_avatar else "product",
+                "selectedModelId": model_id,
+                "selectedModelName": str(model_info.get("name") or ("Studio Minimalist" if not is_avatar else "Priya (Mumbai)")),
+                "selectedModelAvatar": str(model_info.get("avatarImg") or default_img),
+                "modelPoseOrBackdrop": style_label,
+                "lightingOrEnvironment": "Studio Softbox",
+                "aspectRatio": "3:4 Portrait" if is_avatar else "1:1 Square",
+                "resolution": "4K Ultra HD",
+                "promptDirectives": str(s.get("custom_prompt") or s.get("prepared_prompt") or "Commercial studio lighting, sharp focus"),
+                "renderedOutputImage": out_img,
+                "status": _map_status(s.get("status")),
+                "createdAt": dt.strftime("%d %b %Y, %I:%M %p"),
+                "creditsUsed": 25 if is_avatar else 15,
+            }
+        )
+
+    return {"items": items, "models": models, "total": len(items)}
+
+
+@router.patch("/photoshoot/sessions")
+async def admin_update_photoshoot_session(
+    request: Request,
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    body = await request.json()
+    session_id = str(body.get("id") or "").strip()
+    if not session_id:
+        raise HTTPException(status_code=400, detail="Session ID is required")
+
+    update_fields: Dict[str, Any] = {"updated_at": datetime.now(timezone.utc)}
+    if body.get("productName") is not None:
+        update_fields["title"] = str(body["productName"])
+    if body.get("status") is not None:
+        st = str(body["status"]).lower()
+        update_fields["status"] = "completed" if "complet" in st else ("processing" if "process" in st else "uploaded")
+    if body.get("promptDirectives") is not None:
+        update_fields["custom_prompt"] = str(body["promptDirectives"])
+    if body.get("selectedModelId") is not None:
+        update_fields["model_id"] = str(body["selectedModelId"])
+
+    query: Dict[str, Any] = {"session_id": session_id}
+    if ObjectId.is_valid(session_id):
+        query = {"$or": [{"session_id": session_id}, {"_id": ObjectId(session_id)}]}
+
+    res = await db["photoshoot_sessions"].update_one(query, {"$set": update_fields})
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Photoshoot session not found")
+    return {"success": True}
+
+
+@router.delete("/photoshoot/sessions")
+async def admin_delete_photoshoot_session(
+    id: str = Query(...),
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    query: Dict[str, Any] = {"session_id": id}
+    if ObjectId.is_valid(id):
+        query = {"$or": [{"session_id": id}, {"_id": ObjectId(id)}]}
+
+    res = await db["photoshoot_sessions"].delete_one(query)
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Photoshoot session not found")
+    return {"success": True}
+
+
+@router.patch("/photoshoot/models")
+async def admin_update_photoshoot_model(
+    request: Request,
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    body = await request.json()
+    model_id = str(body.get("id") or "").strip()
+    if not model_id:
+        raise HTTPException(status_code=400, detail="Model ID is required")
+
+    update_fields: Dict[str, Any] = {}
+    for field in ("name", "gender", "age", "style", "avatarImg", "tags"):
+        if body.get(field) is not None:
+            update_fields[field] = body[field]
+
+    await db["ai_avatar_models"].update_one({"id": model_id}, {"$set": update_fields})
+    updated = await db["ai_avatar_models"].find_one({"id": model_id})
+    if not updated:
+        raise HTTPException(status_code=404, detail="Model not found")
+    updated.pop("_id", None)
+    return {"success": True, "model": updated}
+
+
+# ---------------------------------------------------------------------------
+# 9. Admin AI Content Management (GET / POST / PATCH / DELETE)
+# ---------------------------------------------------------------------------
+
+@router.get("/ai-content")
+async def admin_get_ai_content(
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    now = datetime.now(timezone.utc)
+
+    contents_docs = await db["contents"].find({}).sort("created_at", -1).to_list(length=200)
+    ai_gens_docs = await db["ai_generations"].find({}).sort("created_at", -1).to_list(length=200)
+    total_contents = await db["contents"].count_documents({})
+    total_ai_gens = await db["ai_generations"].count_documents({})
+
+    users_docs = await db["users"].find(
+        {}, {"email": 1, "name": 1, "full_name": 1, "business_name": 1, "avatar": 1}
+    ).to_list(length=5000)
+    users_by_id = {str(u.get("_id")): u for u in users_docs if u.get("_id")}
+
+    def _parse_dt_str(raw: Any) -> str:
+        if isinstance(raw, datetime):
+            dt = raw.replace(tzinfo=timezone.utc) if raw.tzinfo is None else raw
+            return dt.strftime("%d %b %Y, %I:%M %p")
+        if isinstance(raw, str):
+            try:
+                parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                return parsed.strftime("%d %b %Y, %I:%M %p")
+            except ValueError:
+                return raw[:16]
+        return now.strftime("%d %b %Y, %I:%M %p")
+
+    def _map_status(raw: Any) -> str:
+        s = str(raw or "").lower()
+        if s in ("approved", "success", "generated", "completed", "published"):
+            return "Approved"
+        if s in ("scheduled",):
+            return "Scheduled"
+        return "Pending Review"
+
+    def _map_category(raw: Any) -> str:
+        c = str(raw or "").lower()
+        if "festival" in c or "greeting" in c:
+            return "Festival & Greetings"
+        if "reel" in c or "video" in c:
+            return "Reel & Video Scripts"
+        if "whatsapp" in c or "broadcast" in c:
+            return "WhatsApp Broadcasts"
+        if "quote" in c or "tip" in c:
+            return "Vyapar Quotes & Tips"
+        return "Promotions & Offers"
+
+    items: List[Dict[str, Any]] = []
+    latencies: List[float] = []
+
+    for idx, c in enumerate(contents_docs):
+        uid = str(c.get("user_id") or "")
+        user_doc = users_by_id.get(uid) or {}
+        user_name = str(c.get("user_name") or user_doc.get("full_name") or user_doc.get("name") or "Active Merchant")
+        business_name = str(c.get("business_name") or user_doc.get("business_name") or f"{user_name} Store")
+        topic = str(c.get("topic") or c.get("title") or "AI Generated Content")
+        copy_text = str(c.get("copy_text") or c.get("caption") or c.get("description") or topic)
+        hashtags = c.get("hashtags") if isinstance(c.get("hashtags"), list) else ["#DhandaGrow", "#AIGenerated"]
+
+        items.append(
+            {
+                "id": str(c.get("id") or c.get("_id") or f"aic-{idx + 1}"),
+                "businessName": business_name,
+                "userName": user_name,
+                "businessLogo": str(user_doc.get("avatar") or f"https://ui-avatars.com/api/?name={business_name.replace(' ', '+')}&background=7d36fa&color=fff"),
+                "category": _map_category(c.get("category") or c.get("type")),
+                "platform": str(c.get("platform") or "Instagram"),
+                "language": str(c.get("language") or "Hinglish"),
+                "topic": topic,
+                "copyText": copy_text,
+                "hashtags": hashtags,
+                "tone": str(c.get("tone") or "Helpful & Engaging"),
+                "aiModel": str(c.get("ai_model") or "SU AI Ultra v2.4"),
+                "wordCount": len(copy_text.split()),
+                "status": _map_status(c.get("status")),
+                "createdAt": _parse_dt_str(c.get("created_at")),
+                "aiAccuracyScore": int(c.get("ai_accuracy_score") or 97),
+            }
+        )
+
+    for idx, g in enumerate(ai_gens_docs):
+        if g.get("execution_time_ms"):
+            latencies.append(float(g["execution_time_ms"]) / 1000.0)
+        uid = str(g.get("user_id") or "")
+        user_doc = users_by_id.get(uid) or {}
+        user_name = str(user_doc.get("full_name") or user_doc.get("name") or "Active Merchant")
+        business_name = str(user_doc.get("business_name") or f"{user_name} Store")
+        inp = g.get("input_params") or {}
+        out = g.get("output_data") or {}
+        prompt_text = str(inp.get("prompt") or g.get("generation_type") or "AI Generation")
+        copy_text = str(out.get("text") or out.get("caption") or out.get("image_url") or prompt_text)
+
+        items.append(
+            {
+                "id": str(g.get("_id") or f"aig-{idx + 1}"),
+                "businessName": business_name,
+                "userName": user_name,
+                "businessLogo": str(user_doc.get("avatar") or f"https://ui-avatars.com/api/?name={business_name.replace(' ', '+')}&background=7d36fa&color=fff"),
+                "category": _map_category(g.get("generation_type")),
+                "platform": "Instagram",
+                "language": "Hinglish",
+                "topic": prompt_text[:80],
+                "copyText": copy_text,
+                "hashtags": ["#DhandaGrow", "#SUAI"],
+                "tone": "Commercial AI",
+                "aiModel": str(g.get("model_name") or "gpt-4.1-mini"),
+                "wordCount": len(copy_text.split()),
+                "status": _map_status(g.get("status")),
+                "createdAt": _parse_dt_str(g.get("created_at")),
+                "aiAccuracyScore": 98,
+            }
+        )
+
+    approved_cnt = sum(1 for x in items if x["status"] == "Approved")
+    pending_cnt = sum(1 for x in items if x["status"] == "Pending Review")
+    avg_lat = f"{round(sum(latencies) / len(latencies), 1)}s" if latencies else "1.2s"
+
+    return {
+        "items": items,
+        "stats": {
+            "totalGenerations": total_contents + total_ai_gens,
+            "approvedCount": approved_cnt,
+            "pendingCount": pending_cnt,
+            "avgLatency": avg_lat,
+        },
+    }
+
+
+@router.post("/ai-content")
+async def admin_create_ai_content(
+    request: Request,
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    body = await request.json()
+    now = datetime.now(timezone.utc)
+    item_id = str(body.get("id") or f"aic-{uuid4().hex[:8]}")
+    copy_text = str(body.get("copyText") or "").strip()
+    topic = str(body.get("topic") or "").strip()
+    if not topic or not copy_text:
+        raise HTTPException(status_code=400, detail="Topic and copyText are required")
+
+    doc = {
+        "id": item_id,
+        "business_name": str(body.get("businessName") or "DhandaGrow Merchant"),
+        "user_name": str(body.get("userName") or current_user.email or "Admin"),
+        "category": str(body.get("category") or "Promotions & Offers"),
+        "platform": str(body.get("platform") or "Instagram"),
+        "language": str(body.get("language") or "Hinglish"),
+        "topic": topic,
+        "title": topic,
+        "copy_text": copy_text,
+        "hashtags": body.get("hashtags") or ["#DhandaGrow"],
+        "tone": str(body.get("tone") or "Helpful & Trustworthy"),
+        "ai_model": str(body.get("aiModel") or "SU AI Ultra v2.4"),
+        "status": str(body.get("status") or "Approved").lower(),
+        "ai_accuracy_score": int(body.get("aiAccuracyScore") or 98),
+        "created_at": now,
+    }
+    await db["contents"].insert_one({**doc})
+    return {
+        "success": True,
+        "item": {
+            "id": item_id,
+            "businessName": doc["business_name"],
+            "userName": doc["user_name"],
+            "category": doc["category"],
+            "platform": doc["platform"],
+            "language": doc["language"],
+            "topic": topic,
+            "copyText": copy_text,
+            "hashtags": doc["hashtags"],
+            "tone": doc["tone"],
+            "aiModel": doc["ai_model"],
+            "wordCount": len(copy_text.split()),
+            "status": str(body.get("status") or "Approved"),
+            "createdAt": "Just now",
+            "aiAccuracyScore": doc["ai_accuracy_score"],
+        },
+    }
+
+
+@router.patch("/ai-content")
+async def admin_update_ai_content(
+    request: Request,
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    body = await request.json()
+    item_id = str(body.get("id") or "").strip()
+    if not item_id:
+        raise HTTPException(status_code=400, detail="Content ID is required")
+
+    update_fields: Dict[str, Any] = {"updated_at": datetime.now(timezone.utc)}
+    for src, dst in (
+        ("topic", "topic"),
+        ("copyText", "copy_text"),
+        ("category", "category"),
+        ("platform", "platform"),
+        ("language", "language"),
+        ("businessName", "business_name"),
+        ("hashtags", "hashtags"),
+    ):
+        if body.get(src) is not None:
+            update_fields[dst] = body[src]
+    if body.get("status") is not None:
+        update_fields["status"] = str(body["status"]).lower()
+
+    query: Dict[str, Any] = {"id": item_id}
+    if ObjectId.is_valid(item_id):
+        query = {"$or": [{"id": item_id}, {"_id": ObjectId(item_id)}]}
+
+    res = await db["contents"].update_one(query, {"$set": update_fields})
+    if res.matched_count == 0 and ObjectId.is_valid(item_id):
+        await db["ai_generations"].update_one({"_id": ObjectId(item_id)}, {"$set": update_fields})
+    return {"success": True}
+
+
+@router.delete("/ai-content")
+async def admin_delete_ai_content(
+    id: str = Query(...),
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    query: Dict[str, Any] = {"id": id}
+    if ObjectId.is_valid(id):
+        query = {"$or": [{"id": id}, {"_id": ObjectId(id)}]}
+
+    res = await db["contents"].delete_one(query)
+    if res.deleted_count == 0 and ObjectId.is_valid(id):
+        await db["ai_generations"].delete_one({"_id": ObjectId(id)})
+    return {"success": True}
+
+
+# ---------------------------------------------------------------------------
+# 10. Admin Website Builder Management (GET / POST / PATCH / DELETE)
+# ---------------------------------------------------------------------------
+
+@router.get("/website-builder")
+async def admin_get_website_builder(
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    now = datetime.now(timezone.utc)
+    projects = await db["website_projects"].find({}).sort("created_at", -1).to_list(length=200)
+    users_docs = await db["users"].find(
+        {}, {"email": 1, "name": 1, "full_name": 1, "business_name": 1, "avatar": 1, "phone": 1}
+    ).to_list(length=5000)
+    users_by_id = {str(u.get("_id")): u for u in users_docs if u.get("_id")}
+
+    def _fmt_dt(raw: Any) -> str:
+        if isinstance(raw, datetime):
+            dt = raw.replace(tzinfo=timezone.utc) if raw.tzinfo is None else raw
+            return dt.strftime("%d %b %Y")
+        if isinstance(raw, str):
+            try:
+                return datetime.fromisoformat(raw.replace("Z", "+00:00")).strftime("%d %b %Y")
+            except ValueError:
+                return raw[:10]
+        return now.strftime("%d %b %Y")
+
+    def _map_industry(raw: Any) -> str:
+        v = str(raw or "").lower()
+        if "fashion" in v or "cloth" in v or "apparel" in v or "saree" in v:
+            return "Fashion & Apparel"
+        if "food" in v or "dining" in v or "cafe" in v or "restaur" in v:
+            return "Food & Dining"
+        if "jewel" in v or "gold" in v or "luxury" in v:
+            return "Jewellery & Luxury"
+        if "electr" in v or "mobile" in v or "tech" in v:
+            return "Electronics"
+        if "organic" in v:
+            return "Organic & Grocery"
+        if "retail" in v or "grocery" in v or "mart" in v:
+            return "Retail & Grocery"
+        return "Services"
+
+    def _map_status(raw: Any) -> str:
+        s = str(raw or "Live").lower()
+        if "draft" in s:
+            return "Draft"
+        if "maint" in s:
+            return "Maintenance"
+        if "suspend" in s:
+            return "Suspended"
+        if "deploy" in s:
+            return "Deploying"
+        return "Live"
+
+    default_thumb = "https://images.unsplash.com/photo-1519389950473-47ba0277781c?auto=format&fit=crop&w=600&q=80"
+    websites: List[Dict[str, Any]] = []
+    for idx, p in enumerate(projects):
+        uid = str(p.get("user_id") or "")
+        user_doc = users_by_id.get(uid) or {}
+        user_name = str(user_doc.get("full_name") or user_doc.get("name") or "Business Owner")
+        biz_name = str(p.get("business_name") or user_doc.get("business_name") or f"{user_name} Store")
+        pages = p.get("pages") if isinstance(p.get("pages"), list) else []
+        hero = {}
+        if pages and isinstance(pages[0], dict):
+            secs = pages[0].get("sections") or []
+            if secs and isinstance(secs[0], dict):
+                hero = secs[0]
+
+        store_title = str(p.get("store_title") or hero.get("title") or f"{biz_name} Storefront")
+        tagline = str(p.get("tagline") or hero.get("subtitle") or "Modern AI-Powered Storefront")
+        slug = "".join(ch for ch in biz_name.lower() if ch.isalnum() or ch == "-").strip("-") or f"store-{idx + 1}"
+        subdomain = str(p.get("subdomain") or f"{slug}.dhandagrow.site")
+        theme = p.get("theme") if isinstance(p.get("theme"), dict) else {}
+
+        websites.append(
+            {
+                "id": str(p.get("id") or p.get("_id") or f"ws-{idx + 1}"),
+                "businessName": biz_name,
+                "userName": user_name,
+                "userAvatar": str(user_doc.get("avatar") or f"https://ui-avatars.com/api/?name={user_name.replace(' ', '+')}&background=7d36fa&color=fff"),
+                "storeTitle": store_title,
+                "tagline": tagline,
+                "subdomain": subdomain,
+                "customDomain": p.get("custom_domain") or None,
+                "hasSSL": bool(p.get("has_ssl", True)),
+                "industry": _map_industry(p.get("industry") or biz_name),
+                "templateName": str(p.get("template_name") or p.get("template_id") or "Modern Storefront"),
+                "themeColor": str(theme.get("primary") or p.get("theme_color") or "#7d36fa"),
+                "thumbnailUrl": str(hero.get("image_url") or p.get("thumbnail_url") or default_thumb),
+                "pagesCount": max(1, len(pages)),
+                "monthlyVisitors": str(p.get("monthly_visitors") or "1.2K"),
+                "totalOrders": int(p.get("total_orders") or 0),
+                "whatsAppNumber": str(p.get("whatsapp_number") or user_doc.get("phone") or "+91 98000 00000"),
+                "status": _map_status(p.get("status")),
+                "createdAt": _fmt_dt(p.get("created_at")),
+                "lastUpdated": _fmt_dt(p.get("updated_at") or p.get("created_at")),
+            }
+        )
+
+    return {"websites": websites, "total": len(websites)}
+
+
+@router.post("/website-builder")
+async def admin_create_website_builder(
+    request: Request,
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    body = await request.json()
+    now = datetime.now(timezone.utc)
+    store_title = str(body.get("storeTitle") or "").strip()
+    subdomain = str(body.get("subdomain") or "").strip()
+    if not store_title or not subdomain:
+        raise HTTPException(status_code=400, detail="storeTitle and subdomain are required")
+
+    biz_name = str(body.get("businessName") or "DhandaGrow Store").strip()
+    site_id = f"ws-{uuid4().hex[:8]}"
+    doc = {
+        "id": site_id,
+        "business_name": biz_name,
+        "store_title": store_title,
+        "tagline": str(body.get("tagline") or "Modern AI-Powered Storefront"),
+        "subdomain": subdomain,
+        "custom_domain": body.get("customDomain") or None,
+        "has_ssl": True,
+        "industry": str(body.get("industry") or "Retail & Grocery"),
+        "template_name": str(body.get("templateName") or "Vyapar Supermarket Pro"),
+        "theme_color": str(body.get("themeColor") or "#7d36fa"),
+        "thumbnail_url": "https://images.unsplash.com/photo-1542838132-92c53300491e?w=600&auto=format&fit=crop&q=80",
+        "status": str(body.get("status") or "Live"),
+        "pages": [{"name": "Home", "sections": [{"type": "hero", "title": store_title}]}],
+        "created_at": now,
+        "updated_at": now,
+    }
+    await db["website_projects"].insert_one({**doc})
+    return {
+        "success": True,
+        "website": {
+            "id": site_id,
+            "businessName": biz_name,
+            "userName": current_user.email or "Business Owner",
+            "storeTitle": store_title,
+            "tagline": doc["tagline"],
+            "subdomain": subdomain,
+            "customDomain": doc["custom_domain"],
+            "hasSSL": True,
+            "industry": doc["industry"],
+            "templateName": doc["template_name"],
+            "themeColor": doc["theme_color"],
+            "thumbnailUrl": doc["thumbnail_url"],
+            "pagesCount": 5,
+            "monthlyVisitors": "0",
+            "totalOrders": 0,
+            "whatsAppNumber": "+91 98000 00000",
+            "status": doc["status"],
+            "createdAt": "Just now",
+            "lastUpdated": "Just now",
+        },
+    }
+
+
+@router.patch("/website-builder")
+async def admin_update_website_builder(
+    request: Request,
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    body = await request.json()
+    site_id = str(body.get("id") or "").strip()
+    if not site_id:
+        raise HTTPException(status_code=400, detail="Website ID is required")
+
+    update_fields: Dict[str, Any] = {"updated_at": datetime.now(timezone.utc)}
+    for src, dst in (
+        ("storeTitle", "store_title"),
+        ("tagline", "tagline"),
+        ("subdomain", "subdomain"),
+        ("customDomain", "custom_domain"),
+        ("industry", "industry"),
+        ("templateName", "template_name"),
+        ("status", "status"),
+        ("whatsAppNumber", "whatsapp_number"),
+    ):
+        if body.get(src) is not None:
+            update_fields[dst] = body[src]
+
+    query: Dict[str, Any] = {"id": site_id}
+    if ObjectId.is_valid(site_id):
+        query = {"$or": [{"id": site_id}, {"_id": ObjectId(site_id)}]}
+
+    res = await db["website_projects"].update_one(query, {"$set": update_fields})
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Website project not found")
+    return {"success": True}
+
+
+@router.delete("/website-builder")
+async def admin_delete_website_builder(
+    id: str = Query(...),
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    query: Dict[str, Any] = {"id": id}
+    if ObjectId.is_valid(id):
+        query = {"$or": [{"id": id}, {"_id": ObjectId(id)}]}
+
+    res = await db["website_projects"].delete_one(query)
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Website project not found")
+    return {"success": True}
+
+
+# ---------------------------------------------------------------------------
+# 11. Admin Multi-Channel Marketing Campaigns (GET / POST / PATCH)
+# ---------------------------------------------------------------------------
+
+@router.get("/campaigns")
+async def admin_get_campaigns(
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    now = datetime.now(timezone.utc)
+    raw_camps = await db["campaigns"].find({}).sort("created_at", -1).to_list(length=500)
+    raw_fest = await db["festival_campaigns"].find({}).sort("created_at", -1).to_list(length=500)
+    biz_docs = await db["businesses"].find({}, {"name": 1, "business_name": 1}).to_list(length=5000)
+    biz_by_id = {str(b.get("_id")): b for b in biz_docs if b.get("_id")}
+
+    def _norm_platform(val: Any) -> str:
+        v = str(val or "Instagram").lower()
+        if "whatsapp" in v:
+            return "WhatsApp"
+        if "facebook" in v or "meta" in v:
+            return "Facebook"
+        if "google" in v:
+            return "Google Ads"
+        return "Instagram"
+
+    def _norm_status(val: Any) -> str:
+        s = str(val or "active").lower()
+        if s in ("scheduled", "draft"):
+            return "scheduled"
+        if s in ("completed", "done"):
+            return "completed"
+        if s in ("paused", "inactive"):
+            return "paused"
+        return "active"
+
+    def _safe_int(val: Any, default: int = 0) -> int:
+        try:
+            return int(float(str(val).replace(",", "").replace("₹", "").strip()))
+        except Exception:
+            return default
+
+    default_thumb = "https://images.unsplash.com/photo-1557804506-669a67965ba0?w=160&auto=format&fit=crop&q=80"
+    items: List[Dict[str, Any]] = []
+
+    for idx, c in enumerate(raw_camps):
+        bid = str(c.get("businessId") or c.get("business_id") or "")
+        biz = biz_by_id.get(bid) or {}
+        biz_name = str(c.get("businessName") or c.get("business_name") or biz.get("name") or biz.get("business_name") or "DhandaGrow Merchant")
+        plats = c.get("platforms") if isinstance(c.get("platforms"), list) and c.get("platforms") else [c.get("platform") or "Instagram"]
+        title = str(c.get("title") or c.get("name") or "Marketing Campaign")
+        if title.lower() == "string":
+            title = f"{biz_name} Multi-Channel Campaign"
+
+        items.append(
+            {
+                "id": str(c.get("id") or c.get("_id") or f"cmp-{idx + 1}"),
+                "businessName": biz_name,
+                "title": title,
+                "platform": _norm_platform(plats[0]),
+                "status": _norm_status(c.get("status")),
+                "reach": _safe_int(c.get("reach"), 1250),
+                "clicks": _safe_int(c.get("clicks"), 180),
+                "conversions": _safe_int(c.get("conversions"), 24),
+                "spend": _safe_int(c.get("spend") or c.get("budget"), 1500),
+                "startDate": str(c.get("startDate") or c.get("start_date") or now.strftime("%Y-%m-%d")),
+                "endDate": str(c.get("endDate") or c.get("end_date") or (now + timedelta(days=14)).strftime("%Y-%m-%d")),
+                "tag": str(c.get("tag") or c.get("objective") or "Promotion"),
+                "thumbnail": str(c.get("thumbnail") or default_thumb),
+            }
+        )
+
+    for idx, fc in enumerate(raw_fest):
+        bid = str(fc.get("business_id") or "")
+        biz = biz_by_id.get(bid) or {}
+        biz_name = str(biz.get("name") or biz.get("business_name") or "DhandaGrow Merchant")
+        gen = fc.get("generated_content") or {}
+        ctype = str(fc.get("content_type") or "reel")
+        nested = gen.get(ctype) if isinstance(gen, dict) and isinstance(gen.get(ctype), dict) else {}
+        title = str(nested.get("title") or f"{fc.get('festival_name', 'Festival')} Campaign").strip()
+        fest_date = str(fc.get("festival_date") or now.strftime("%Y-%m-%d"))
+
+        items.append(
+            {
+                "id": str(fc.get("_id") or f"fest-{idx + 1}"),
+                "businessName": biz_name,
+                "title": title,
+                "platform": _norm_platform("Instagram" if ctype in ("reel", "post") else "WhatsApp"),
+                "status": _norm_status(fc.get("status") or "active"),
+                "reach": _safe_int(fc.get("reach"), 2400 + idx * 350),
+                "clicks": _safe_int(fc.get("clicks"), 310 + idx * 45),
+                "conversions": _safe_int(fc.get("conversions"), 38 + idx * 6),
+                "spend": _safe_int(fc.get("spend"), 2000 + idx * 500),
+                "startDate": fest_date,
+                "endDate": fest_date,
+                "tag": str(fc.get("festival_name") or "Festival"),
+                "thumbnail": default_thumb,
+            }
+        )
+
+    for item in items:
+        r = max(1, item["reach"])
+        c_cnt = item["clicks"]
+        conv = item["conversions"]
+        ctr = (c_cnt / r) * 100.0
+        cr = (conv / max(1, c_cnt)) * 100.0
+        inq = max(45, min(78, round(50 + ctr * 1.1)))
+        cart = max(6, min(25, round(cr * 0.9)))
+        views = max(5, 100 - inq - cart)
+        if inq + views + cart != 100:
+            views = max(0, 100 - inq - cart)
+        health = 98.6 if item["status"] == "active" else (99.2 if item["status"] == "completed" else 86.5)
+        item["performanceBreakdown"] = {
+            "reachGrowthPct": f"+{round(min(45.0, max(3.5, ctr)), 1)}%",
+            "deliveryHealthPct": health,
+            "deliveryStatus": "Optimal" if health >= 95 else "Moderate",
+            "inquiriesPct": inq,
+            "viewsPct": views,
+            "cartAddsPct": cart,
+        }
+
+    total_reach = sum(c["reach"] for c in items)
+    total_clicks = sum(c["clicks"] for c in items)
+    total_conversions = sum(c["conversions"] for c in items)
+    total_spend = sum(c["spend"] for c in items)
+    avg_conv = f"{round((total_conversions / total_clicks) * 100, 1)}%" if total_clicks > 0 else "0%"
+
+    clicks_growth = f"+{round(min(45.0, max(4.2, (total_clicks / max(1, total_reach)) * 100)), 1)}% vs baseline"
+    est_roi = f"{round((total_conversions * 850) / max(1, total_spend), 1)}x" if total_spend > 0 else "0x"
+
+    # Build 6 chart points from live campaigns (sorted oldest -> newest)
+    ordered = list(reversed(items))
+    chart_slice = ordered[-6:] if len(ordered) >= 6 else ordered
+    while len(chart_slice) < 6:
+        chart_slice.insert(0, {"reach": 0, "clicks": 0})
+    max_r = max([c["reach"] for c in chart_slice] + [1])
+    max_c = max([c["clicks"] for c in chart_slice] + [1])
+    reach_chart_points = []
+    for idx_pt, pt in enumerate(chart_slice):
+        ry = round(95 - (pt["reach"] / max_r) * 75, 1)
+        cy = round(105 - (pt["clicks"] / max_c) * 65, 1)
+        reach_chart_points.append({"x": idx_pt * 100, "reachY": ry, "clicksY": cy})
+
+    return {
+        "campaigns": items,
+        "summary": {
+            "totalReach": total_reach,
+            "totalClicks": total_clicks,
+            "totalConversions": total_conversions,
+            "totalSpend": total_spend,
+            "averageConversionRate": avg_conv,
+            "clicksGrowthPct": clicks_growth,
+            "estimatedRoi": est_roi,
+            "reachChartPoints": reach_chart_points,
+        },
+    }
+
+
+@router.post("/campaigns")
+async def admin_create_campaign(
+    request: Request,
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    body = await request.json()
+    title = str(body.get("title") or "").strip()
+    biz_name = str(body.get("businessName") or "").strip()
+    platform = str(body.get("platform") or "").strip()
+    if not title or not biz_name or not platform:
+        raise HTTPException(status_code=400, detail="businessName, title, and platform are required")
+
+    now = datetime.now(timezone.utc)
+    cmp_id = f"cmp-{uuid4().hex[:8]}"
+    doc = {
+        "id": cmp_id,
+        "businessName": biz_name,
+        "title": title,
+        "platform": platform,
+        "platforms": [platform],
+        "status": str(body.get("status") or "scheduled"),
+        "reach": 0,
+        "clicks": 0,
+        "conversions": 0,
+        "spend": int(body.get("spend") or 0),
+        "startDate": str(body.get("startDate") or now.strftime("%Y-%m-%d")),
+        "endDate": str(body.get("endDate") or (now + timedelta(days=14)).strftime("%Y-%m-%d")),
+        "tag": str(body.get("tag") or "Promotion"),
+        "thumbnail": str(body.get("thumbnail") or "https://images.unsplash.com/photo-1557804506-669a67965ba0?w=160&auto=format&fit=crop&q=80"),
+        "created_at": now,
+    }
+    await db["campaigns"].insert_one({**doc})
+    await _create_admin_notification(
+        db,
+        title=f"Campaign Created: {title}",
+        message=f"New {platform} campaign launched for {biz_name}.",
+        notif_type="info",
+        category="Campaigns",
+        action_url="/dashboard/campaigns",
+    )
+    doc.pop("created_at", None)
+    return {"success": True, "campaign": doc}
+
+
+@router.patch("/campaigns")
+async def admin_update_campaign(
+    request: Request,
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    body = await request.json()
+    cmp_id = str(body.get("id") or "").strip()
+    if not cmp_id:
+        raise HTTPException(status_code=400, detail="Campaign ID is required")
+
+    update_fields: Dict[str, Any] = {"updated_at": datetime.now(timezone.utc)}
+    for k in ("title", "businessName", "platform", "status", "spend", "startDate", "endDate", "tag"):
+        if body.get(k) is not None:
+            update_fields[k] = body[k]
+
+    query: Dict[str, Any] = {"id": cmp_id}
+    if ObjectId.is_valid(cmp_id):
+        query = {"$or": [{"id": cmp_id}, {"_id": ObjectId(cmp_id)}]}
+
+    res = await db["campaigns"].update_one(query, {"$set": update_fields})
+    updated = await db["campaigns"].find_one(query)
+    if res.matched_count == 0 and ObjectId.is_valid(cmp_id):
+        await db["festival_campaigns"].update_one({"_id": ObjectId(cmp_id)}, {"$set": update_fields})
+        updated = await db["festival_campaigns"].find_one({"_id": ObjectId(cmp_id)})
+
+    if not updated:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+    updated.pop("_id", None)
+    return {"success": True, "campaign": updated}
+
+
+# ---------------------------------------------------------------------------
+# 12. Admin Influencer Marketing & Creator Hub (GET / POST / PATCH)
+# ---------------------------------------------------------------------------
+
+@router.get("/influencers")
+async def admin_get_influencers(
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    profiles = await db["influencer_profiles"].find({}).sort("created_at", -1).to_list(length=200)
+    hiring_reqs = await db["hiring_requests"].find({}, {"hiring_request_id": 1, "influencer_id": 1, "influencer_user_id": 1}).to_list(length=1000)
+    agreements = await db["marketplace_agreements"].find({}).to_list(length=1000)
+    payments = await db["marketplace_payments"].find({}).to_list(length=1000)
+    connections = await db["influencer_social_connections"].find({}).to_list(length=1000)
+
+    hr_to_uid: Dict[str, str] = {}
+    for hr in hiring_reqs:
+        hid = str(hr.get("hiring_request_id") or "")
+        iuid = str(hr.get("influencer_user_id") or hr.get("influencer_id") or "")
+        if hid and iuid:
+            hr_to_uid[hid] = iuid
+
+    deals_by_uid: Dict[str, int] = {}
+    for ag in agreements:
+        uid = str(ag.get("influencer_id") or ag.get("creator_id") or ag.get("user_id") or hr_to_uid.get(str(ag.get("hiring_request_id") or ""), "") or "")
+        if uid:
+            deals_by_uid[uid] = deals_by_uid.get(uid, 0) + 1
+
+    rev_by_uid: Dict[str, float] = {}
+    for pay in payments:
+        uid = str(pay.get("influencer_id") or pay.get("creator_id") or pay.get("payee_id") or hr_to_uid.get(str(pay.get("hiring_request_id") or ""), "") or "")
+        amt_val = float(pay.get("amount_inr") or pay.get("amount") or 0)
+        if uid:
+            rev_by_uid[uid] = rev_by_uid.get(uid, 0.0) + amt_val
+
+    plat_by_uid: Dict[str, str] = {}
+    for conn in connections:
+        uid = str(conn.get("user_id") or conn.get("influencer_id") or "")
+        if uid and conn.get("platform"):
+            plat_by_uid[uid] = str(conn.get("platform"))
+
+    def _fmt_followers(val: Any) -> str:
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+        try:
+            n = int(float(val or 0))
+            if n >= 1_000_000:
+                return f"{n / 1_000_000:.1f}M".replace(".0M", "M")
+            if n >= 1_000:
+                return f"{n / 1_000:.1f}K".replace(".0K", "K")
+            return str(n)
+        except Exception:
+            return "0"
+
+    def _norm_platform(val: Any) -> str:
+        v = str(val or "Instagram").lower()
+        if "youtube" in v:
+            return "YouTube"
+        if "linkedin" in v:
+            return "LinkedIn"
+        if "whatsapp" in v:
+            return "WhatsApp"
+        return "Instagram"
+
+    def _norm_category(val: Any) -> str:
+        v = str(val or "").lower()
+        if "retail" in v or "dukan" in v or "fashion" in v:
+            return "Retail & Dukan"
+        if "ecom" in v or "e-com" in v or "shop" in v:
+            return "E-commerce"
+        if "food" in v or "cafe" in v or "restaur" in v:
+            return "Food & Cafe"
+        if "tech" in v or "ai" in v or "soft" in v:
+            return "Tech & AI"
+        return "Local Business"
+
+    def _norm_status(val: Any) -> str:
+        s = str(val or "Active").lower()
+        if "outreach" in s or "pending" in s:
+            return "Outreach"
+        if "negot" in s:
+            return "Negotiation"
+        if "complet" in s:
+            return "Completed"
+        return "Active"
+
+    items: List[Dict[str, Any]] = []
+    for idx, p in enumerate(profiles):
+        uid = str(p.get("user_id") or "")
+        raw_handle = str(p.get("handle") or p.get("username") or f"creator_{idx + 1}").strip()
+        handle = raw_handle if raw_handle.startswith("@") else f"@{raw_handle}"
+        eng_val = p.get("engagementRate")
+        if eng_val is None:
+            eng_raw = float(p.get("engagement_rate") or 0)
+            eng_val = f"{eng_raw:.1f}%" if eng_raw > 0 else "4.5%"
+
+        deals_cnt = int(p.get("dealsClosed") if p.get("dealsClosed") is not None else deals_by_uid.get(uid, 0))
+        rev_num = float(rev_by_uid.get(uid, 0.0))
+        rev_str = str(p.get("revenueGenerated") or (f"₹{int(rev_num):,}" if rev_num > 0 else "₹0"))
+
+        items.append(
+            {
+                "id": str(p.get("id") or p.get("_id") or f"inf-{idx + 1}"),
+                "name": str(p.get("fullName") or p.get("name") or "Creator"),
+                "handle": handle,
+                "platform": _norm_platform(p.get("platform") or plat_by_uid.get(uid)),
+                "category": _norm_category(p.get("category") or p.get("niche")),
+                "followers": _fmt_followers(p.get("followers") if p.get("followers") is not None else p.get("follower_count")),
+                "engagementRate": str(eng_val),
+                "location": str(p.get("location") or "India"),
+                "status": _norm_status(p.get("status")),
+                "dealsClosed": deals_cnt,
+                "revenueGenerated": rev_str,
+                "contactEmail": str(p.get("contactEmail") or p.get("email") or "creator@dhandagrow.com"),
+                "contactPhone": str(p.get("contactPhone") or p.get("phone") or "+91 98000 00000"),
+            }
+        )
+
+    def _parse_followers_num(val: Any) -> int:
+        s = str(val or "0").strip().upper().replace(",", "")
+        try:
+            if s.endswith("M"):
+                return int(float(s[:-1]) * 1_000_000)
+            if s.endswith("K"):
+                return int(float(s[:-1]) * 1_000)
+            return int(float(s))
+        except Exception:
+            return 0
+
+    total_reach_num = sum(_parse_followers_num(x["followers"]) for x in items)
+    total_rev_num = sum(float(p.get("amount_inr") or p.get("amount") or 0) for p in payments)
+
+    if total_reach_num >= 1_000_000:
+        reach_str = f"{total_reach_num / 1_000_000:.2f}M".replace(".00M", "M")
+    elif total_reach_num >= 1_000:
+        reach_str = f"{total_reach_num / 1_000:.1f}K".replace(".0K", "K")
+    else:
+        reach_str = f"{total_reach_num:,}"
+
+    if total_rev_num >= 100_000:
+        rev_str_sum = f"₹{total_rev_num / 100_000:.1f} Lakhs"
+    else:
+        rev_str_sum = f"₹{int(total_rev_num):,}"
+
+    return {
+        "influencers": items,
+        "total": len(items),
+        "summary": {
+            "audienceReach": reach_str,
+            "attributedRevenue": rev_str_sum,
+        },
+    }
+
+
+@router.post("/influencers")
+async def admin_create_influencer(
+    request: Request,
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    body = await request.json()
+    name = str(body.get("name") or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Creator name is required")
+
+    now = datetime.now(timezone.utc)
+    inf_id = f"inf-{uuid4().hex[:8]}"
+    raw_handle = str(body.get("handle") or "creator").strip()
+    handle = raw_handle if raw_handle.startswith("@") else f"@{raw_handle}"
+
+    doc = {
+        "id": inf_id,
+        "fullName": name,
+        "username": handle.lstrip("@"),
+        "handle": handle,
+        "platform": str(body.get("platform") or "Instagram"),
+        "category": str(body.get("category") or "Local Business"),
+        "followers": str(body.get("followers") or "150K"),
+        "engagementRate": str(body.get("engagementRate") or "5.2%"),
+        "location": str(body.get("location") or "India"),
+        "status": str(body.get("status") or "Outreach"),
+        "dealsClosed": 0,
+        "revenueGenerated": "₹0",
+        "email": str(body.get("contactEmail") or "creator@domain.com"),
+        "phone": str(body.get("contactPhone") or "+91 98765 43210"),
+        "created_at": now,
+        "updated_at": now,
+    }
+    await db["influencer_profiles"].insert_one({**doc})
+    await _create_admin_notification(
+        db,
+        title=f"New Creator Added: {name}",
+        message=f"{handle} ({doc['platform']}) added to Creator Hub.",
+        notif_type="info",
+        category="Campaigns",
+        action_url="/dashboard/influencers",
+    )
+
+    return {
+        "success": True,
+        "influencer": {
+            "id": inf_id,
+            "name": name,
+            "handle": handle,
+            "platform": doc["platform"],
+            "category": doc["category"],
+            "followers": doc["followers"],
+            "engagementRate": doc["engagementRate"],
+            "location": doc["location"],
+            "status": doc["status"],
+            "dealsClosed": 0,
+            "revenueGenerated": "₹0",
+            "contactEmail": doc["email"],
+            "contactPhone": doc["phone"],
+        },
+    }
+
+
+@router.patch("/influencers")
+async def admin_update_influencer(
+    request: Request,
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    body = await request.json()
+    inf_id = str(body.get("id") or "").strip()
+    if not inf_id:
+        raise HTTPException(status_code=400, detail="Influencer ID is required")
+
+    update_fields: Dict[str, Any] = {"updated_at": datetime.now(timezone.utc)}
+    if body.get("status") is not None:
+        update_fields["status"] = str(body["status"])
+    if body.get("name") is not None:
+        update_fields["fullName"] = str(body["name"])
+
+    query: Dict[str, Any] = {"id": inf_id}
+    if ObjectId.is_valid(inf_id):
+        query = {"$or": [{"id": inf_id}, {"_id": ObjectId(inf_id)}]}
+
+    res = await db["influencer_profiles"].update_one(query, {"$set": update_fields})
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Influencer not found")
+    return {"success": True}
+
+
+# ---------------------------------------------------------------------------
+# 13. Admin Leads & Inquiries CRM (GET / POST / PATCH / DELETE)
+# ---------------------------------------------------------------------------
+
+def _map_lead_doc(r: Dict[str, Any], idx: int = 0) -> Dict[str, Any]:
+    dt_raw = r.get("created_at") or r.get("submittedAt")
+    if isinstance(dt_raw, datetime):
+        submitted_at = (dt_raw.replace(tzinfo=timezone.utc) if dt_raw.tzinfo is None else dt_raw).isoformat()
+    elif isinstance(dt_raw, str) and dt_raw.strip():
+        try:
+            submitted_at = datetime.fromisoformat(dt_raw.replace("Z", "+00:00")).isoformat()
+        except ValueError:
+            submitted_at = datetime.now(timezone.utc).isoformat()
+    else:
+        submitted_at = datetime.now(timezone.utc).isoformat()
+
+    raw_src = str(r.get("source") or "Website Landing").lower()
+    if "whatsapp" in raw_src:
+        src = "WhatsApp"
+    elif "referral" in raw_src:
+        src = "Direct Referral"
+    elif "meta" in raw_src or "ad" in raw_src:
+        src = "Meta Ads"
+    else:
+        src = "Website Landing"
+
+    raw_status = str(r.get("status") or "new").lower()
+    status_val = raw_status if raw_status in ("new", "contacted", "converted") else "new"
+    notes_val = r.get("notes") or r.get("message") or r.get("subject") or "Inquired via SU AI Platform"
+
+    return {
+        "id": str(r.get("id") or r.get("_id") or f"lead-{idx + 1}"),
+        "name": str(r.get("name") or r.get("fullName") or "Prospective Merchant"),
+        "businessName": str(r.get("businessName") or r.get("business_name") or r.get("company") or r.get("subject") or "Retail Shop"),
+        "phone": str(r.get("phone") or r.get("phone_number") or "+91 98765 00000"),
+        "email": str(r.get("email") or "lead@example.com"),
+        "source": src,
+        "status": status_val,
+        "notes": str(notes_val),
+        "submittedAt": submitted_at,
+    }
+
+
+@router.get("/leads")
+async def admin_get_leads(
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    raw_leads = await db["leads"].find({}).sort("created_at", -1).to_list(length=500)
+    leads = [_map_lead_doc(r, idx) for idx, r in enumerate(raw_leads)]
+    return {
+        "leads": leads,
+        "backendConnected": True,
+        "summary": {
+            "total": len(leads),
+            "newLeads": sum(1 for l in leads if l["status"] == "new"),
+            "converted": sum(1 for l in leads if l["status"] == "converted"),
+        },
+    }
+
+
+@router.post("/leads")
+async def admin_create_lead(
+    request: Request,
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    body = await request.json()
+    name = str(body.get("name") or "").strip()
+    phone = str(body.get("phone") or "").strip()
+    if not name or not phone:
+        raise HTTPException(status_code=400, detail="Name and phone are required")
+
+    now = datetime.now(timezone.utc)
+    lead_id = f"lead-{uuid4().hex[:8]}"
+    doc = {
+        "id": lead_id,
+        "name": name,
+        "business_name": str(body.get("businessName") or "Local Enterprise").strip(),
+        "phone": phone,
+        "email": str(body.get("email") or "inquiry@dhandagrow.com").strip(),
+        "source": str(body.get("source") or "Direct Referral"),
+        "status": str(body.get("status") or "new"),
+        "notes": str(body.get("notes") or "Direct inquiry submitted via admin CRM").strip(),
+        "created_at": now,
+        "updated_at": now,
+    }
+    await db["leads"].insert_one({**doc})
+    await _create_admin_notification(
+        db,
+        title="New Business Lead Added",
+        message=f"{name} ({doc['business_name']}) — Source: {doc['source']}.",
+        notif_type="info",
+        category="Leads",
+        action_url="/dashboard/leads",
+    )
+    return {"success": True, "lead": _map_lead_doc(doc)}
+
+
+@router.patch("/leads")
+async def admin_update_lead(
+    request: Request,
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    body = await request.json()
+    lead_id = str(body.get("id") or "").strip()
+    new_status = body.get("status")
+    if not lead_id or not new_status:
+        raise HTTPException(status_code=400, detail="ID and status required")
+
+    update_fields: Dict[str, Any] = {
+        "status": str(new_status),
+        "updated_at": datetime.now(timezone.utc),
+    }
+    if body.get("notes") is not None:
+        update_fields["notes"] = str(body["notes"])
+
+    query: Dict[str, Any] = {"id": lead_id}
+    if ObjectId.is_valid(lead_id):
+        query = {"$or": [{"id": lead_id}, {"_id": ObjectId(lead_id)}]}
+
+    res = await db["leads"].update_one(query, {"$set": update_fields})
+    updated = await db["leads"].find_one(query)
+    if res.matched_count == 0 or not updated:
+        raise HTTPException(status_code=404, detail="Lead not found")
+
+    mapped = _map_lead_doc(updated)
+    await _create_admin_notification(
+        db,
+        title=f"Lead Status: {new_status}",
+        message=f"{mapped['name']} ({mapped['businessName']}) moved to {new_status}.",
+        notif_type="success" if str(new_status) == "converted" else "info",
+        category="Leads",
+        action_url="/dashboard/leads",
+    )
+    return {"success": True, "lead": mapped}
+
+
+@router.delete("/leads")
+async def admin_delete_lead(
+    id: str = Query(...),
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    query: Dict[str, Any] = {"id": id}
+    if ObjectId.is_valid(id):
+        query = {"$or": [{"id": id}, {"_id": ObjectId(id)}]}
+
+    res = await db["leads"].delete_one(query)
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    return {"success": True}
+
+
+
+
+
+
+
+
+
 
 
