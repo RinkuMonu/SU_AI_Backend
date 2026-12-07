@@ -1,4 +1,6 @@
 import logging
+import secrets
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any
 import httpx
@@ -6,6 +8,9 @@ from bson import ObjectId
 from fastapi import HTTPException, status
 
 from app.core.config import settings
+from app.core.security import get_password_hash
+from app.models.user import User
+from app.services.auth_service import AuthService
 from app.services.instagram_service import encrypt_token, decrypt_token
 
 logger = logging.getLogger(__name__)
@@ -32,11 +37,16 @@ class LinkedInService:
         return not LinkedInService.is_configured()
 
     @staticmethod
-    def get_authorization_url(state: str) -> str:
+    def get_authorization_url(
+        state: Optional[str] = None,
+        redirect_uri: Optional[str] = None,
+        mode: str = "login",
+    ) -> str:
         """Generate official LinkedIn OAuth 2.0 authorization URL."""
         client_id = getattr(settings, "LINKEDIN_CLIENT_ID", None) or getattr(settings, "Linkedin_client_id", None)
-        redirect_uri = getattr(settings, "LINKEDIN_REDIRECT_URI", "https://dhandagrow.com/login/user")
+        final_redirect = redirect_uri or getattr(settings, "LINKEDIN_REDIRECT_URI", "https://dhandagrow.com/login/user")
         scope = getattr(settings, "LINKEDIN_SCOPES", "openid profile email w_member_social")
+        final_state = state or f"{mode}_{secrets.token_urlsafe(16)}"
 
         if not client_id:
             raise HTTPException(
@@ -44,25 +54,34 @@ class LinkedInService:
                 detail="LinkedIn integration is not configured. Missing LINKEDIN_CLIENT_ID."
             )
 
-        return (
-            f"{LINKEDIN_AUTH_BASE}/authorization"
-            f"?response_type=code"
-            f"&client_id={client_id}"
-            f"&redirect_uri={redirect_uri}"
-            f"&state={state}"
-            f"&scope={scope}"
-        )
-
+        params = {
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": final_redirect,
+            "state": final_state,
+            "scope": scope,
+        }
+        return f"{LINKEDIN_AUTH_BASE}/authorization?" + urllib.parse.urlencode(params)
 
     @staticmethod
-    async def exchange_code_for_token(code: str) -> Dict[str, Any]:
+    async def exchange_code_for_token(code: str, redirect_uri: Optional[str] = None) -> Dict[str, Any]:
         """Exchange authorization code for access token via LinkedIn OAuth token endpoint."""
+        client_id = getattr(settings, "LINKEDIN_CLIENT_ID", None) or getattr(settings, "Linkedin_client_id", None)
+        client_secret = getattr(settings, "LINKEDIN_CLIENT_SECRET", None) or getattr(settings, "Linkedin_client_secret", None)
+        final_redirect = redirect_uri or getattr(settings, "LINKEDIN_REDIRECT_URI", "https://dhandagrow.com/login/user")
+
+        if not client_id or not client_secret:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="LinkedIn integration is not configured. Missing LINKEDIN_CLIENT_ID or LINKEDIN_CLIENT_SECRET."
+            )
+
         data = {
             "grant_type": "authorization_code",
             "code": code,
-            "redirect_uri": settings.LINKEDIN_REDIRECT_URI,
-            "client_id": settings.LINKEDIN_CLIENT_ID,
-            "client_secret": settings.LINKEDIN_CLIENT_SECRET,
+            "redirect_uri": final_redirect,
+            "client_id": client_id,
+            "client_secret": client_secret,
         }
         headers = {
             "Content-Type": "application/x-www-form-urlencoded"
@@ -106,6 +125,109 @@ class LinkedInService:
                     status_code=status.HTTP_502_BAD_GATEWAY,
                     detail="Failed to communicate with LinkedIn API"
                 )
+
+    @staticmethod
+    async def authenticate_linkedin_user(
+        db,
+        code: Optional[str] = None,
+        access_token: Optional[str] = None,
+        id_token: Optional[str] = None,
+        redirect_uri: Optional[str] = None,
+        account_type: str = "business",
+        mode: str = "login",
+        request: Optional[Any] = None,
+    ):
+        """Authenticate or register user via LinkedIn OAuth."""
+        if not access_token and code:
+            token_data = await LinkedInService.exchange_code_for_token(code, redirect_uri=redirect_uri)
+            access_token = token_data.get("access_token")
+
+        if not access_token:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Please provide a valid LinkedIn 'code' or 'access_token'."
+            )
+
+        profile = await LinkedInService.get_linkedin_profile(access_token)
+        email = (profile.get("email") or "").lower().strip()
+        if not email:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Unable to retrieve email from LinkedIn profile."
+            )
+
+        linkedin_id = str(profile.get("sub") or profile.get("id") or "")
+        first_name = profile.get("given_name") or profile.get("localizedFirstName") or email.split("@")[0]
+        last_name = profile.get("family_name") or profile.get("localizedLastName") or ""
+        full_name = profile.get("name") or f"{first_name} {last_name}".strip()
+        picture_url = profile.get("picture")
+        now = datetime.now(timezone.utc)
+        m = (mode or "login").lower().strip()
+
+        query = [{"email": email}]
+        if linkedin_id:
+            query.extend([{"linkedinId": linkedin_id}, {"linkedin_id": linkedin_id}])
+        existing = await db["users"].find_one({"$or": query})
+
+        if m == "login":
+            if not existing:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="No account found with this LinkedIn account. Please sign up first."
+                )
+            user_id = str(existing["_id"])
+            update_data: Dict[str, Any] = {
+                "email_verified": True,
+                "email_verified_at": existing.get("email_verified_at") or now,
+                "updated_at": now,
+            }
+            if linkedin_id:
+                update_data["linkedinId"] = linkedin_id
+                update_data["linkedin_id"] = linkedin_id
+            if picture_url and not existing.get("profileImageUrl"):
+                update_data["profileImageUrl"] = picture_url
+
+            await db["users"].update_one(
+                {"_id": ObjectId(user_id)},
+                {"$set": update_data, "$addToSet": {"authProviders": "linkedin"}}
+            )
+            user_doc = await db["users"].find_one({"_id": ObjectId(user_id)})
+            user = User.from_mongo(user_doc)
+            user.id = user_id
+        else:
+            if existing:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="An account with this email already exists. Please log in."
+                )
+            random_pwd = get_password_hash(secrets.token_urlsafe(32))
+            user = User(
+                name=full_name,
+                firstName=first_name,
+                lastName=last_name,
+                email=email,
+                hashed_password=random_pwd,
+                accountType=account_type or "business",
+                authProviders=["linkedin"],
+                email_verified=True,
+                email_verified_at=now,
+                termsAcceptedAt=now,
+                profileImageUrl=picture_url,
+                role=None,
+                onboardingCompleted=False,
+                onboarding_step=1,
+                created_at=now,
+                updated_at=now,
+            )
+            doc = user.model_dump(by_alias=True, exclude={"id"})
+            if linkedin_id:
+                doc["linkedinId"] = linkedin_id
+                doc["linkedin_id"] = linkedin_id
+            result = await db["users"].insert_one(doc)
+            user.id = str(result.inserted_id)
+
+        jwt_access_token, jwt_refresh_token = await AuthService.create_session(db, user.id, request=request)
+        return user, jwt_access_token, jwt_refresh_token
 
     @staticmethod
     async def save_connection(
@@ -225,12 +347,12 @@ class LinkedInService:
         This performs REAL publishing - no simulation/dummy posts.
         """
         now = datetime.now(timezone.utc)
-        
+
         # 1. Resolve business or user document
         business = None
         if business_id and ObjectId.is_valid(business_id):
             business = await db["businesses"].find_one({"_id": ObjectId(business_id)})
-            
+
         business_query_or = [
             {"ownerId": user_id},
             {"owner_id": user_id},
@@ -246,13 +368,13 @@ class LinkedInService:
                 {"user_id": oid_val},
                 {"userId": oid_val},
             ])
-            
+
         if not business or not business.get("linkedin_author_id") or not business.get("linkedin_access_token"):
             business = await db["businesses"].find_one({"$or": business_query_or})
-            
+
         linkedin_author_id = business.get("linkedin_author_id") if business else None
         linkedin_access_token = business.get("linkedin_access_token") if business else None
-        
+
         # Fallback to users collection
         if not linkedin_author_id or not linkedin_access_token:
             u_oid = ObjectId(user_id) if ObjectId.is_valid(user_id) else user_id
@@ -272,31 +394,30 @@ class LinkedInService:
                         pass
                 linkedin_access_token = linkedin_access_token or conn.get("access_token")
 
-                
         # Fallback to linkedin_connections
         if not linkedin_author_id or not linkedin_access_token:
             conn = await db["linkedin_connections"].find_one({"user_id": user_id})
             if conn:
                 linkedin_author_id = linkedin_author_id or conn.get("author_id")
                 linkedin_access_token = linkedin_access_token or conn.get("access_token")
-                
+
         if not linkedin_author_id or not linkedin_access_token:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="LinkedIn is not connected. Please connect LinkedIn in Settings > Social Platforms or Login with LinkedIn."
             )
-            
+
         # Ensure author URN format
         author_urn = linkedin_author_id
         if not author_urn.startswith("urn:li:"):
             author_urn = f"urn:li:person:{author_urn}"
-            
+
         full_caption = caption.strip() if caption else "Shared via DhandaGrow AI"
-        
+
         # --- Attempt 1: Use the newer REST Posts API (recommended by LinkedIn) ---
         post_id = None
         post_url = None
-        
+
         try:
             async with httpx.AsyncClient(timeout=25.0) as client:
                 rest_payload = {
@@ -311,7 +432,7 @@ class LinkedInService:
                     "lifecycleState": "PUBLISHED",
                     "isReshareDisabledByAuthor": False
                 }
-                
+
                 # Add media if image_url provided and is a valid public URL
                 if image_url and (str(image_url).startswith("http://") or str(image_url).startswith("https://")) and not ("localhost" in str(image_url) or "127.0.0.1" in str(image_url)):
                     rest_payload["content"] = {
@@ -320,20 +441,20 @@ class LinkedInService:
                             "title": full_caption[:200] if full_caption else "Post from DhandaGrow AI"
                         }
                     }
-                
+
                 rest_headers = {
                     "Authorization": f"Bearer {linkedin_access_token}",
                     "X-Restli-Protocol-Version": "2.0.0",
                     "LinkedIn-Version": "202401",
                     "Content-Type": "application/json"
                 }
-                
+
                 res = await client.post(
                     "https://api.linkedin.com/rest/posts",
                     headers=rest_headers,
                     json=rest_payload
                 )
-                
+
                 if res.status_code in [200, 201]:
                     post_id = res.headers.get("x-restli-id") or res.headers.get("x-linkedin-id")
                     if not post_id:
@@ -352,41 +473,41 @@ class LinkedInService:
                         pass
                     err_msg = err_json.get("message") or res.text
                     logger.warning(f"LinkedIn REST Posts API error ({res.status_code}): {err_msg}")
-                    
+
                     # Check for token issues
                     if res.status_code == 401 or "REVOKED_ACCESS_TOKEN" in str(err_msg) or "EXPIRED" in str(err_msg).upper():
                         raise HTTPException(
                             status_code=status.HTTP_401_UNAUTHORIZED,
                             detail="Your LinkedIn access token has expired or been revoked. Please re-connect LinkedIn in Settings > Social Platforms > LinkedIn to get a new token."
                         )
-                    
+
                     # If REST API failed for other reasons, try UGC API
                     logger.info("Trying UGC Posts API as fallback...")
-                    
+
                     share_content = {
                         "shareCommentary": {"text": full_caption},
                         "shareMediaCategory": "NONE"
                     }
-                    
+
                     if image_url and (str(image_url).startswith("http://") or str(image_url).startswith("https://")) and not ("localhost" in str(image_url) or "127.0.0.1" in str(image_url)):
                         share_content["shareMediaCategory"] = "ARTICLE"
                         share_content["media"] = [{"status": "READY", "originalUrl": str(image_url)}]
-                    
+
                     ugc_payload = {
                         "author": author_urn,
                         "lifecycleState": "PUBLISHED",
                         "specificContent": {"com.linkedin.ugc.ShareContent": share_content},
                         "visibility": {"com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC"}
                     }
-                    
+
                     ugc_headers = {
                         "Authorization": f"Bearer {linkedin_access_token}",
                         "X-Restli-Protocol-Version": "2.0.0",
                         "Content-Type": "application/json"
                     }
-                    
+
                     res2 = await client.post("https://api.linkedin.com/v2/ugcPosts", headers=ugc_headers, json=ugc_payload)
-                    
+
                     if res2.status_code in [200, 201]:
                         res_data = res2.json()
                         post_id = res_data.get("id") or f"li_{int(now.timestamp())}"
@@ -399,24 +520,24 @@ class LinkedInService:
                         except Exception:
                             pass
                         err_msg2 = err_json2.get("message") or res2.text
-                        
+
                         if res2.status_code == 401 or "REVOKED_ACCESS_TOKEN" in str(err_msg2) or "EXPIRED" in str(err_msg2).upper():
                             raise HTTPException(
                                 status_code=status.HTTP_401_UNAUTHORIZED,
                                 detail="Your LinkedIn access token has expired or been revoked. Please re-connect LinkedIn in Settings > Social Platforms > LinkedIn to get a new token."
                             )
-                        
+
                         if res2.status_code == 403 or "ACCESS_DENIED" in str(err_msg2):
                             raise HTTPException(
                                 status_code=status.HTTP_403_FORBIDDEN,
                                 detail=f"LinkedIn denied publishing access. Your LinkedIn app may need the 'w_member_social' permission. Error: {err_msg2}"
                             )
-                        
+
                         raise HTTPException(
                             status_code=res2.status_code,
                             detail=f"LinkedIn publishing error: {err_msg2}"
                         )
-                        
+
         except HTTPException:
             raise
         except Exception as net_err:
@@ -425,7 +546,7 @@ class LinkedInService:
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=f"Could not connect to LinkedIn API: {str(net_err)}. Please try again later."
             )
-            
+
         # Update content status if content_id provided
         if content_id and ObjectId.is_valid(content_id):
             await db["contents"].update_one(
@@ -438,7 +559,7 @@ class LinkedInService:
                     "published_at": now,
                 }}
             )
-            
+
         return {
             "success": True,
             "message": "Successfully published to LinkedIn feed!",

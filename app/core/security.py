@@ -116,7 +116,6 @@ async def get_current_user(
         headers={"WWW-Authenticate": "Bearer"},
     )
 
-
     token: Optional[str] = None
     if credentials and credentials.credentials:
         token = credentials.credentials
@@ -129,6 +128,23 @@ async def get_current_user(
     if payload is None:
         raise credentials_exception
 
+    if payload.get("system_admin") is True:
+        return CurrentUser({
+            "id": str(payload.get("sub") or "6afc2246d7fbb9a519beb1b2"),
+            "name": "System Admin",
+            "fullName": "System Admin",
+            "phone_number": None,
+            "phone_verified": True,
+            "email": "admin@dhandagrow.com",
+            "role": "admin",
+            "accountType": "admin",
+            "email_verified": True,
+            "emailVerified": True,
+            "onboardingCompleted": True,
+            "is_pending": False,
+            "business_id": None,
+        })
+
     user_id: str = payload.get("sub")
     if user_id is None or not ObjectId.is_valid(user_id):
         raise credentials_exception
@@ -139,6 +155,27 @@ async def get_current_user(
         user_doc = await db["pending_users"].find_one({"_id": ObjectId(user_id)})
         is_pending = True
         if user_doc is None:
+            if payload.get("system_admin") is True:
+                return CurrentUser({
+                    "id": user_id,
+                    "name": "System Admin",
+                    "fullName": "System Admin",
+                    "phone_number": "",
+                    "phone_verified": True,
+                    "email": "admin@dhandagrow.com",
+                    "role": "admin",
+                    "accountType": "business",
+                    "email_verified": True,
+                    "emailVerified": True,
+                    "onboardingCompleted": True,
+                    "onboarding_completed_at": None,
+                    "online_presence": None,
+                    "business_type": None,
+                    "onboarding_step": 1,
+                    "onboarding_status": "completed",
+                    "is_pending": False,
+                    "business_id": None,
+                })
             raise credentials_exception
 
     # Enforce Single Device Login Session Check (exempt admin accounts and system tokens)
@@ -369,5 +406,3 @@ async def require_completed_onboarding(current_user: CurrentUser = Depends(get_c
                 detail="Onboarding incomplete. Please complete business onboarding before accessing dashboard."
             )
     return current_user
-
-
