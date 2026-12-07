@@ -549,6 +549,258 @@ async def admin_delete_notifications(
     raise HTTPException(status_code=400, detail="id or clearRead=true is required")
 
 
+USER_NOTIFICATION_MESSAGE_TYPES: Dict[str, str] = {
+    "general": "General Announcement",
+    "offers": "Offers & Deals",
+    "discount": "Discount / Promo Code",
+    "subscription": "Subscription & Billing",
+    "new_feature": "New Feature / Update",
+    "credits": "Credits & Wallet",
+    "warning": "Account / Warning",
+    "maintenance": "System / Maintenance",
+}
+
+USER_NOTIFICATION_MODULES: Dict[str, Dict[str, str]] = {
+    "all": {"label": "All / General Platform", "action_url": ""},
+    "ppt_maker": {"label": "PPT Maker", "action_url": "/ppt-maker"},
+    "photo_studio": {"label": "AI Photo Studio / Photoshoot", "action_url": "/ai-photoshoot"},
+    "ai_content": {"label": "AI Content & Copywriter", "action_url": "/ai-post"},
+    "blog": {"label": "Blog & SEO Writer", "action_url": "/content"},
+    "website_builder": {"label": "Website Builder / Storefront", "action_url": "/website-builder"},
+    "campaigns": {"label": "Marketing Campaigns", "action_url": "/campaigns"},
+    "influencers": {"label": "Influencer Hub", "action_url": "/influencers"},
+    "billing": {"label": "Subscription Plans & Billing", "action_url": "/subscription"},
+    "credits": {"label": "Credits & Wallet", "action_url": "/subscription/credits"},
+    "support": {"label": "Support & Tickets", "action_url": "/support"},
+}
+
+
+@router.post("/notifications/send")
+async def admin_send_user_notification(
+    request: Request,
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    """Send a targeted or broadcast notification from Admin to users (stored in user_notifications)."""
+    db = get_database()
+    body = await request.json()
+
+    target = str(body.get("target") or "single_user").strip().lower()
+    user_id = str(body.get("userId") or body.get("user_id") or "").strip()
+    message_type = str(body.get("messageType") or body.get("type") or "general").strip().lower()
+    module = str(body.get("module") or "all").strip().lower()
+    raw_title = str(body.get("title") or "").strip()
+    message = str(body.get("message") or "").strip()
+    raw_action_url = str(body.get("actionUrl") or body.get("action_url") or "").strip()
+
+    if not message:
+        raise HTTPException(status_code=400, detail="Notification message is required")
+    if len(message) > 1000:
+        raise HTTPException(status_code=400, detail="Notification message must be 1000 characters or less")
+
+    type_label = USER_NOTIFICATION_MESSAGE_TYPES.get(message_type, message_type.replace("_", " ").title())
+    module_info = USER_NOTIFICATION_MODULES.get(module, {"label": module.replace("_", " ").title(), "action_url": "/dashboard"})
+    module_label = module_info["label"]
+    action_url = raw_action_url or module_info["action_url"]
+
+    if raw_title:
+        title = raw_title[:180]
+    elif module == "all":
+        title = type_label
+    else:
+        title = f"{type_label} — {module_label}"
+
+    # Resolve recipient user documents
+    recipient_docs: List[Dict[str, Any]] = []
+    target_user_name: Optional[str] = None
+
+    if target == "single_user":
+        if not user_id:
+            raise HTTPException(status_code=400, detail="userId is required when target is single_user")
+        user_query: Dict[str, Any] = {"_id": ObjectId(user_id)} if ObjectId.is_valid(user_id) else {"_id": user_id}
+        user_doc = await db["users"].find_one(
+            user_query,
+            {"_id": 1, "name": 1, "fullName": 1, "businessName": 1, "business_name": 1, "email": 1, "role": 1},
+        )
+        if not user_doc:
+            raise HTTPException(status_code=404, detail="Target user not found")
+        recipient_docs = [user_doc]
+        target_user_name = (
+            user_doc.get("businessName")
+            or user_doc.get("business_name")
+            or user_doc.get("fullName")
+            or user_doc.get("name")
+            or user_doc.get("email")
+            or user_id
+        )
+    elif target == "all_users":
+        recipient_docs = await db["users"].find(
+            {"role": {"$nin": ["admin", "super_admin", "administrator"]}},
+            {"_id": 1},
+        ).to_list(length=5000)
+    elif target == "businessmen":
+        recipient_docs = await db["users"].find(
+            {"role": {"$nin": ["admin", "super_admin", "administrator", "influencer", "creator"]}},
+            {"_id": 1},
+        ).to_list(length=5000)
+    elif target == "influencers":
+        recipient_docs = await db["users"].find(
+            {"$or": [{"role": {"$in": ["influencer", "creator"]}}, {"accountType": {"$in": ["influencer", "creator"]}}]},
+            {"_id": 1},
+        ).to_list(length=5000)
+    else:
+        raise HTTPException(status_code=400, detail="Invalid target audience")
+
+    if not recipient_docs:
+        raise HTTPException(status_code=404, detail="No matching recipient users found")
+
+    now = datetime.now(timezone.utc)
+    batch_id = f"batch-{uuid4().hex[:12]}"
+    meta = {
+        "module": module,
+        "module_label": module_label,
+        "message_type": message_type,
+        "message_type_label": type_label,
+        "sent_by": str(current_user.id),
+        "audience": target,
+        "campaign_batch_id": batch_id,
+    }
+
+    user_notif_docs = [
+        {
+            "user_id": str(u["_id"]),
+            "type": message_type,
+            "title": title,
+            "message": message,
+            "is_read": False,
+            "action_url": action_url,
+            "meta": meta,
+            "created_at": now,
+            "read_at": None,
+        }
+        for u in recipient_docs
+    ]
+
+    if user_notif_docs:
+        await db["user_notifications"].insert_many(user_notif_docs)
+
+    sent_record = {
+        "id": batch_id,
+        "batchId": batch_id,
+        "target": target,
+        "targetUserId": user_id if target == "single_user" else None,
+        "targetUserName": target_user_name,
+        "messageType": message_type,
+        "messageTypeLabel": type_label,
+        "module": module,
+        "moduleLabel": module_label,
+        "title": title,
+        "message": message,
+        "actionUrl": action_url,
+        "recipientCount": len(user_notif_docs),
+        "sentBy": str(current_user.id),
+        "createdAt": now,
+    }
+    await db["admin_sent_notifications"].insert_one(sent_record)
+
+    return {
+        "success": True,
+        "batchId": batch_id,
+        "recipientCount": len(user_notif_docs),
+        "notification": {
+            "id": batch_id,
+            "target": target,
+            "targetUserId": sent_record["targetUserId"],
+            "targetUserName": target_user_name,
+            "messageType": message_type,
+            "messageTypeLabel": type_label,
+            "module": module,
+            "moduleLabel": module_label,
+            "title": title,
+            "message": message,
+            "actionUrl": action_url,
+            "recipientCount": len(user_notif_docs),
+            "timestamp": "Just now",
+            "createdAt": now.isoformat(),
+        },
+    }
+
+
+@router.get("/notifications/sent")
+async def admin_list_sent_notifications(
+    userId: Optional[str] = Query(None),
+    limit: int = Query(50, ge=1, le=200),
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    """List admin-dispatched notifications, optionally filtered for a specific userId."""
+    db = get_database()
+    items: List[Dict[str, Any]] = []
+
+    if userId:
+        docs = (
+            await db["user_notifications"]
+            .find({"user_id": userId, "meta.sent_by": {"$exists": True}})
+            .sort("created_at", -1)
+            .to_list(length=limit)
+        )
+        for d in docs:
+            meta = d.get("meta") or {}
+            raw_ca = d.get("created_at")
+            ca_iso = (
+                (raw_ca.replace(tzinfo=timezone.utc) if raw_ca.tzinfo is None else raw_ca).isoformat()
+                if isinstance(raw_ca, datetime)
+                else (raw_ca if isinstance(raw_ca, str) else None)
+            )
+            msg_type = str(meta.get("message_type") or d.get("type") or "general")
+            mod = str(meta.get("module") or "all")
+            items.append(
+                {
+                    "id": str(d.get("_id")),
+                    "userId": d.get("user_id"),
+                    "messageType": msg_type,
+                    "messageTypeLabel": meta.get("message_type_label") or USER_NOTIFICATION_MESSAGE_TYPES.get(msg_type, msg_type.title()),
+                    "module": mod,
+                    "moduleLabel": meta.get("module_label") or USER_NOTIFICATION_MODULES.get(mod, {}).get("label", mod.title()),
+                    "title": d.get("title") or "",
+                    "message": d.get("message") or "",
+                    "actionUrl": d.get("action_url"),
+                    "isRead": bool(d.get("is_read", False)),
+                    "audience": meta.get("audience") or "single_user",
+                    "timestamp": _format_relative_time(raw_ca) if raw_ca else "Just now",
+                    "createdAt": ca_iso,
+                }
+            )
+        return {"notifications": items, "total": len(items)}
+
+    docs = await db["admin_sent_notifications"].find({}).sort("createdAt", -1).to_list(length=limit)
+    for d in docs:
+        raw_ca = d.get("createdAt")
+        ca_iso = (
+            (raw_ca.replace(tzinfo=timezone.utc) if raw_ca.tzinfo is None else raw_ca).isoformat()
+            if isinstance(raw_ca, datetime)
+            else (raw_ca if isinstance(raw_ca, str) else None)
+        )
+        items.append(
+            {
+                "id": str(d.get("id") or d.get("_id")),
+                "batchId": d.get("batchId"),
+                "target": d.get("target") or "single_user",
+                "targetUserId": d.get("targetUserId"),
+                "targetUserName": d.get("targetUserName"),
+                "messageType": d.get("messageType") or "general",
+                "messageTypeLabel": d.get("messageTypeLabel") or "General Announcement",
+                "module": d.get("module") or "all",
+                "moduleLabel": d.get("moduleLabel") or "All / General Platform",
+                "title": d.get("title") or "",
+                "message": d.get("message") or "",
+                "actionUrl": d.get("actionUrl"),
+                "recipientCount": int(d.get("recipientCount") or 0),
+                "timestamp": _format_relative_time(raw_ca) if raw_ca else "Just now",
+                "createdAt": ca_iso,
+            }
+        )
+    return {"notifications": items, "total": len(items)}
+
+
 # ---------------------------------------------------------------------------
 # 4. Admin Reports & Analytics Aggregation
 # ---------------------------------------------------------------------------
