@@ -4,6 +4,7 @@ from app.api.endpoints import (
     auth,
     campaigns,
     admin,
+    admin_suite,
     analytics,
     website_builder,
     subscription,
@@ -31,6 +32,7 @@ api_router.include_router(blogs.router, prefix="/blogs", tags=["Blogs & Content 
 api_router.include_router(ai.router, prefix="/ai", tags=["ai"])
 api_router.include_router(auth.router, prefix="/auth", tags=["auth"])
 api_router.include_router(admin.router, prefix="/admin", tags=["admin"])
+api_router.include_router(admin_suite.router, prefix="/admin", tags=["Admin Suite"])
 api_router.include_router(campaigns.router)
 api_router.include_router(analytics.router, prefix="/analytics", tags=["Analytics"])
 api_router.include_router(website_builder.router, prefix="/website-builder", tags=["website-builder"])
