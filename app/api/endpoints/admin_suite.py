@@ -475,6 +475,13 @@ async def admin_get_notifications(current_user: CurrentUser = Depends(require_ad
         cat = d.get("category") or "System"
         if not _is_notification_category_enabled(cat, merged_settings):
             continue
+        raw_ca = d.get("createdAt")
+        if isinstance(raw_ca, datetime):
+            ca_iso = (raw_ca.replace(tzinfo=timezone.utc) if raw_ca.tzinfo is None else raw_ca).isoformat()
+        elif isinstance(raw_ca, str):
+            ca_iso = raw_ca
+        else:
+            ca_iso = None
         items.append(
             {
                 "id": str(d.get("id") or d.get("_id")),
@@ -482,7 +489,8 @@ async def admin_get_notifications(current_user: CurrentUser = Depends(require_ad
                 "message": d.get("message"),
                 "type": d.get("type") or "info",
                 "category": cat,
-                "timestamp": _format_relative_time(d.get("createdAt")) if d.get("createdAt") else (d.get("timestamp") or "Just now"),
+                "timestamp": _format_relative_time(raw_ca) if raw_ca else (d.get("timestamp") or "Just now"),
+                "createdAt": ca_iso,
                 "read": bool(d.get("read")),
                 "pinned": bool(d.get("pinned")),
                 "actionUrl": d.get("actionUrl"),
@@ -603,17 +611,19 @@ async def admin_reports_analytics(
     plan_counts: Dict[str, int] = {}
     active_subs = 0
     for u in filtered_users:
-        p = str(u.get("plan") or u.get("subscription_plan") or "Free").strip() or "Free"
+        raw_p = str(u.get("plan") or u.get("subscription_plan") or "Free").strip() or "Free"
+        p = raw_p.title()
         plan_counts[p] = plan_counts.get(p, 0) + 1
         if u.get("status") != "suspended" and u.get("is_active") is not False and p.lower() != "free":
             active_subs += 1
 
+    total_plan_rev = sum(cnt * PLAN_MONTHLY_PRICING.get(p, 0) for p, cnt in plan_counts.items())
     top_plans = sorted(
         [
             {
                 "title": f"{p} Plan",
                 "revenue": f"₹{(cnt * PLAN_MONTHLY_PRICING.get(p, 0)):,}",
-                "growth": "+22.4%" if "business" in p.lower() else "+14.8%",
+                "growth": f"{round(((cnt * PLAN_MONTHLY_PRICING.get(p, 0)) / max(1, total_plan_rev)) * 100, 1)}% share",
                 "users": f"{cnt:,} subscribers",
                 "rawRev": cnt * PLAN_MONTHLY_PRICING.get(p, 0),
             }
@@ -623,7 +633,7 @@ async def admin_reports_analytics(
         reverse=True,
     )[:4]
 
-    txs = await db["transactions"].find({}).to_list(length=2000)
+    txs = await db["payment_transactions"].find({}).to_list(length=2000)
     if category == "Custom Reports" and plan.lower() != "all":
         txs = [t for t in txs if plan.lower() in str(t.get("plan_name") or t.get("plan") or "").lower()]
 
@@ -638,13 +648,39 @@ async def admin_reports_analytics(
                 return None
         return None
 
+    paid_statuses = ("paid", "success", "captured", "completed")
     paid_in_range = [
         t for t in txs
-        if str(t.get("status") or "paid").lower() == "paid"
+        if str(t.get("status") or "paid").lower() in paid_statuses
         and (dt := _parse_dt(t.get("created_at") or t.get("date"))) is not None
         and start <= dt <= end
     ]
     total_revenue = sum(int(t.get("amount") or 0) for t in paid_in_range)
+
+    span = end - start
+    prev_end = start - timedelta(milliseconds=1)
+    prev_start = prev_end - span
+    prev_paid = [
+        t for t in txs
+        if str(t.get("status") or "paid").lower() in paid_statuses
+        and (dt := _parse_dt(t.get("created_at") or t.get("date"))) is not None
+        and prev_start <= dt <= prev_end
+    ]
+    prev_revenue = sum(int(t.get("amount") or 0) for t in prev_paid)
+    cur_users_new = sum(1 for u in filtered_users if (dt := _parse_dt(u.get("created_at"))) is not None and start <= dt <= end)
+    prev_users_new = sum(1 for u in filtered_users if (dt := _parse_dt(u.get("created_at"))) is not None and prev_start <= dt <= prev_end)
+
+    def _fmt_trend(cur: int, prv: int) -> str:
+        if prv == 0:
+            return "0%" if cur == 0 else "↑ 100%"
+        pct = round(((cur - prv) / prv) * 100, 1)
+        arrow = "↑" if pct >= 0 else "↓"
+        return f"{arrow} {abs(pct)}%"
+
+    users_trend = _fmt_trend(cur_users_new, prev_users_new)
+    revenue_trend = _fmt_trend(total_revenue, prev_revenue)
+    subs_trend = _fmt_trend(active_subs, max(0, active_subs - cur_users_new))
+    mrr_trend = revenue_trend
 
     is_user_cat = category == "User Reports" or (category == "Custom Reports" and focus.lower() == "users")
     is_sub_cat = category == "Subscription Reports" or (category == "Custom Reports" and focus.lower() == "subscriptions")
@@ -696,13 +732,13 @@ async def admin_reports_analytics(
         "category": category,
         "kpis": {
             "totalUsers": f"{len(filtered_users):,}",
-            "usersTrend": "↑ 12.5%",
+            "usersTrend": users_trend,
             "totalRevenue": f"₹{total_revenue:,}",
-            "revenueTrend": "↑ 18.2%",
+            "revenueTrend": revenue_trend,
             "activeSubscriptions": f"{active_subs:,}",
-            "subsTrend": "↑ 10.1%",
+            "subsTrend": subs_trend,
             "monthlyRevenue": f"₹{total_revenue:,}",
-            "mrrTrend": "↑ 8.4%",
+            "mrrTrend": mrr_trend,
         },
         "maxRevenueVal": max_val,
         "chartMeta": chart_meta,
@@ -1450,6 +1486,26 @@ async def admin_get_credits(
         for idx, (name, cnt) in enumerate(sorted_plans)
     ]
 
+    d30_start = now - timedelta(days=30)
+    d60_start = now - timedelta(days=60)
+    iss_30 = sum(t["credits"] for t in tx_items if t["credits"] > 0 and t["_dt"] >= d30_start)
+    iss_prev = sum(t["credits"] for t in tx_items if t["credits"] > 0 and d60_start <= t["_dt"] < d30_start)
+    con_30 = sum(abs(t["credits"]) for t in tx_items if t["credits"] < 0 and t["_dt"] >= d30_start)
+    con_prev = sum(abs(t["credits"]) for t in tx_items if t["credits"] < 0 and d60_start <= t["_dt"] < d30_start)
+
+    def _pct_lbl(cur: int, prv: int) -> str:
+        if prv == 0:
+            return "0% this month" if cur == 0 else "+100% this month"
+        pct = round(((cur - prv) / prv) * 100, 1)
+        return f"{'+' if pct >= 0 else ''}{pct}% this month"
+
+    issued_trend = _pct_lbl(iss_30, iss_prev)
+    consumed_trend = _pct_lbl(con_30, con_prev)
+    circ_pct = round((available_circulation / max(1, total_issued)) * 100, 1)
+    circulation_trend = f"{circ_pct}% of issued active"
+    expired_pct = round((expired_reclaimed / max(1, total_issued)) * 100, 1)
+    expired_trend = f"{expired_pct}% reclaimed rate"
+
     for t in tx_items:
         t.pop("_dt", None)
 
@@ -1461,6 +1517,10 @@ async def admin_get_credits(
             "availableCirculation": available_circulation,
             "expiredReclaimed": expired_reclaimed,
             "activeWallets": len(users_docs),
+            "issuedTrend": issued_trend,
+            "consumedTrend": consumed_trend,
+            "circulationTrend": circulation_trend,
+            "expiredTrend": expired_trend,
         },
         "chartDataMap": chart_data_map,
         "planDistribution": {
@@ -2596,6 +2656,408 @@ async def admin_update_campaign(
         raise HTTPException(status_code=404, detail="Campaign not found")
     updated.pop("_id", None)
     return {"success": True, "campaign": updated}
+
+
+# ---------------------------------------------------------------------------
+# 12. Admin Influencer Marketing & Creator Hub (GET / POST / PATCH)
+# ---------------------------------------------------------------------------
+
+@router.get("/influencers")
+async def admin_get_influencers(
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    profiles = await db["influencer_profiles"].find({}).sort("created_at", -1).to_list(length=200)
+    hiring_reqs = await db["hiring_requests"].find({}, {"hiring_request_id": 1, "influencer_id": 1, "influencer_user_id": 1}).to_list(length=1000)
+    agreements = await db["marketplace_agreements"].find({}).to_list(length=1000)
+    payments = await db["marketplace_payments"].find({}).to_list(length=1000)
+    connections = await db["influencer_social_connections"].find({}).to_list(length=1000)
+
+    hr_to_uid: Dict[str, str] = {}
+    for hr in hiring_reqs:
+        hid = str(hr.get("hiring_request_id") or "")
+        iuid = str(hr.get("influencer_user_id") or hr.get("influencer_id") or "")
+        if hid and iuid:
+            hr_to_uid[hid] = iuid
+
+    deals_by_uid: Dict[str, int] = {}
+    for ag in agreements:
+        uid = str(ag.get("influencer_id") or ag.get("creator_id") or ag.get("user_id") or hr_to_uid.get(str(ag.get("hiring_request_id") or ""), "") or "")
+        if uid:
+            deals_by_uid[uid] = deals_by_uid.get(uid, 0) + 1
+
+    rev_by_uid: Dict[str, float] = {}
+    for pay in payments:
+        uid = str(pay.get("influencer_id") or pay.get("creator_id") or pay.get("payee_id") or hr_to_uid.get(str(pay.get("hiring_request_id") or ""), "") or "")
+        amt_val = float(pay.get("amount_inr") or pay.get("amount") or 0)
+        if uid:
+            rev_by_uid[uid] = rev_by_uid.get(uid, 0.0) + amt_val
+
+    plat_by_uid: Dict[str, str] = {}
+    for conn in connections:
+        uid = str(conn.get("user_id") or conn.get("influencer_id") or "")
+        if uid and conn.get("platform"):
+            plat_by_uid[uid] = str(conn.get("platform"))
+
+    def _fmt_followers(val: Any) -> str:
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+        try:
+            n = int(float(val or 0))
+            if n >= 1_000_000:
+                return f"{n / 1_000_000:.1f}M".replace(".0M", "M")
+            if n >= 1_000:
+                return f"{n / 1_000:.1f}K".replace(".0K", "K")
+            return str(n)
+        except Exception:
+            return "0"
+
+    def _norm_platform(val: Any) -> str:
+        v = str(val or "Instagram").lower()
+        if "youtube" in v:
+            return "YouTube"
+        if "linkedin" in v:
+            return "LinkedIn"
+        if "whatsapp" in v:
+            return "WhatsApp"
+        return "Instagram"
+
+    def _norm_category(val: Any) -> str:
+        v = str(val or "").lower()
+        if "retail" in v or "dukan" in v or "fashion" in v:
+            return "Retail & Dukan"
+        if "ecom" in v or "e-com" in v or "shop" in v:
+            return "E-commerce"
+        if "food" in v or "cafe" in v or "restaur" in v:
+            return "Food & Cafe"
+        if "tech" in v or "ai" in v or "soft" in v:
+            return "Tech & AI"
+        return "Local Business"
+
+    def _norm_status(val: Any) -> str:
+        s = str(val or "Active").lower()
+        if "outreach" in s or "pending" in s:
+            return "Outreach"
+        if "negot" in s:
+            return "Negotiation"
+        if "complet" in s:
+            return "Completed"
+        return "Active"
+
+    items: List[Dict[str, Any]] = []
+    for idx, p in enumerate(profiles):
+        uid = str(p.get("user_id") or "")
+        raw_handle = str(p.get("handle") or p.get("username") or f"creator_{idx + 1}").strip()
+        handle = raw_handle if raw_handle.startswith("@") else f"@{raw_handle}"
+        eng_val = p.get("engagementRate")
+        if eng_val is None:
+            eng_raw = float(p.get("engagement_rate") or 0)
+            eng_val = f"{eng_raw:.1f}%" if eng_raw > 0 else "4.5%"
+
+        deals_cnt = int(p.get("dealsClosed") if p.get("dealsClosed") is not None else deals_by_uid.get(uid, 0))
+        rev_num = float(rev_by_uid.get(uid, 0.0))
+        rev_str = str(p.get("revenueGenerated") or (f"₹{int(rev_num):,}" if rev_num > 0 else "₹0"))
+
+        items.append(
+            {
+                "id": str(p.get("id") or p.get("_id") or f"inf-{idx + 1}"),
+                "name": str(p.get("fullName") or p.get("name") or "Creator"),
+                "handle": handle,
+                "platform": _norm_platform(p.get("platform") or plat_by_uid.get(uid)),
+                "category": _norm_category(p.get("category") or p.get("niche")),
+                "followers": _fmt_followers(p.get("followers") if p.get("followers") is not None else p.get("follower_count")),
+                "engagementRate": str(eng_val),
+                "location": str(p.get("location") or "India"),
+                "status": _norm_status(p.get("status")),
+                "dealsClosed": deals_cnt,
+                "revenueGenerated": rev_str,
+                "contactEmail": str(p.get("contactEmail") or p.get("email") or "creator@dhandagrow.com"),
+                "contactPhone": str(p.get("contactPhone") or p.get("phone") or "+91 98000 00000"),
+            }
+        )
+
+    def _parse_followers_num(val: Any) -> int:
+        s = str(val or "0").strip().upper().replace(",", "")
+        try:
+            if s.endswith("M"):
+                return int(float(s[:-1]) * 1_000_000)
+            if s.endswith("K"):
+                return int(float(s[:-1]) * 1_000)
+            return int(float(s))
+        except Exception:
+            return 0
+
+    total_reach_num = sum(_parse_followers_num(x["followers"]) for x in items)
+    total_rev_num = sum(float(p.get("amount_inr") or p.get("amount") or 0) for p in payments)
+
+    if total_reach_num >= 1_000_000:
+        reach_str = f"{total_reach_num / 1_000_000:.2f}M".replace(".00M", "M")
+    elif total_reach_num >= 1_000:
+        reach_str = f"{total_reach_num / 1_000:.1f}K".replace(".0K", "K")
+    else:
+        reach_str = f"{total_reach_num:,}"
+
+    if total_rev_num >= 100_000:
+        rev_str_sum = f"₹{total_rev_num / 100_000:.1f} Lakhs"
+    else:
+        rev_str_sum = f"₹{int(total_rev_num):,}"
+
+    return {
+        "influencers": items,
+        "total": len(items),
+        "summary": {
+            "audienceReach": reach_str,
+            "attributedRevenue": rev_str_sum,
+        },
+    }
+
+
+@router.post("/influencers")
+async def admin_create_influencer(
+    request: Request,
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    body = await request.json()
+    name = str(body.get("name") or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Creator name is required")
+
+    now = datetime.now(timezone.utc)
+    inf_id = f"inf-{uuid4().hex[:8]}"
+    raw_handle = str(body.get("handle") or "creator").strip()
+    handle = raw_handle if raw_handle.startswith("@") else f"@{raw_handle}"
+
+    doc = {
+        "id": inf_id,
+        "fullName": name,
+        "username": handle.lstrip("@"),
+        "handle": handle,
+        "platform": str(body.get("platform") or "Instagram"),
+        "category": str(body.get("category") or "Local Business"),
+        "followers": str(body.get("followers") or "150K"),
+        "engagementRate": str(body.get("engagementRate") or "5.2%"),
+        "location": str(body.get("location") or "India"),
+        "status": str(body.get("status") or "Outreach"),
+        "dealsClosed": 0,
+        "revenueGenerated": "₹0",
+        "email": str(body.get("contactEmail") or "creator@domain.com"),
+        "phone": str(body.get("contactPhone") or "+91 98765 43210"),
+        "created_at": now,
+        "updated_at": now,
+    }
+    await db["influencer_profiles"].insert_one({**doc})
+    await _create_admin_notification(
+        db,
+        title=f"New Creator Added: {name}",
+        message=f"{handle} ({doc['platform']}) added to Creator Hub.",
+        notif_type="info",
+        category="Campaigns",
+        action_url="/dashboard/influencers",
+    )
+
+    return {
+        "success": True,
+        "influencer": {
+            "id": inf_id,
+            "name": name,
+            "handle": handle,
+            "platform": doc["platform"],
+            "category": doc["category"],
+            "followers": doc["followers"],
+            "engagementRate": doc["engagementRate"],
+            "location": doc["location"],
+            "status": doc["status"],
+            "dealsClosed": 0,
+            "revenueGenerated": "₹0",
+            "contactEmail": doc["email"],
+            "contactPhone": doc["phone"],
+        },
+    }
+
+
+@router.patch("/influencers")
+async def admin_update_influencer(
+    request: Request,
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    body = await request.json()
+    inf_id = str(body.get("id") or "").strip()
+    if not inf_id:
+        raise HTTPException(status_code=400, detail="Influencer ID is required")
+
+    update_fields: Dict[str, Any] = {"updated_at": datetime.now(timezone.utc)}
+    if body.get("status") is not None:
+        update_fields["status"] = str(body["status"])
+    if body.get("name") is not None:
+        update_fields["fullName"] = str(body["name"])
+
+    query: Dict[str, Any] = {"id": inf_id}
+    if ObjectId.is_valid(inf_id):
+        query = {"$or": [{"id": inf_id}, {"_id": ObjectId(inf_id)}]}
+
+    res = await db["influencer_profiles"].update_one(query, {"$set": update_fields})
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Influencer not found")
+    return {"success": True}
+
+
+# ---------------------------------------------------------------------------
+# 13. Admin Leads & Inquiries CRM (GET / POST / PATCH / DELETE)
+# ---------------------------------------------------------------------------
+
+def _map_lead_doc(r: Dict[str, Any], idx: int = 0) -> Dict[str, Any]:
+    dt_raw = r.get("created_at") or r.get("submittedAt")
+    if isinstance(dt_raw, datetime):
+        submitted_at = (dt_raw.replace(tzinfo=timezone.utc) if dt_raw.tzinfo is None else dt_raw).isoformat()
+    elif isinstance(dt_raw, str) and dt_raw.strip():
+        try:
+            submitted_at = datetime.fromisoformat(dt_raw.replace("Z", "+00:00")).isoformat()
+        except ValueError:
+            submitted_at = datetime.now(timezone.utc).isoformat()
+    else:
+        submitted_at = datetime.now(timezone.utc).isoformat()
+
+    raw_src = str(r.get("source") or "Website Landing").lower()
+    if "whatsapp" in raw_src:
+        src = "WhatsApp"
+    elif "referral" in raw_src:
+        src = "Direct Referral"
+    elif "meta" in raw_src or "ad" in raw_src:
+        src = "Meta Ads"
+    else:
+        src = "Website Landing"
+
+    raw_status = str(r.get("status") or "new").lower()
+    status_val = raw_status if raw_status in ("new", "contacted", "converted") else "new"
+    notes_val = r.get("notes") or r.get("message") or r.get("subject") or "Inquired via SU AI Platform"
+
+    return {
+        "id": str(r.get("id") or r.get("_id") or f"lead-{idx + 1}"),
+        "name": str(r.get("name") or r.get("fullName") or "Prospective Merchant"),
+        "businessName": str(r.get("businessName") or r.get("business_name") or r.get("company") or r.get("subject") or "Retail Shop"),
+        "phone": str(r.get("phone") or r.get("phone_number") or "+91 98765 00000"),
+        "email": str(r.get("email") or "lead@example.com"),
+        "source": src,
+        "status": status_val,
+        "notes": str(notes_val),
+        "submittedAt": submitted_at,
+    }
+
+
+@router.get("/leads")
+async def admin_get_leads(
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    raw_leads = await db["leads"].find({}).sort("created_at", -1).to_list(length=500)
+    leads = [_map_lead_doc(r, idx) for idx, r in enumerate(raw_leads)]
+    return {
+        "leads": leads,
+        "backendConnected": True,
+        "summary": {
+            "total": len(leads),
+            "newLeads": sum(1 for l in leads if l["status"] == "new"),
+            "converted": sum(1 for l in leads if l["status"] == "converted"),
+        },
+    }
+
+
+@router.post("/leads")
+async def admin_create_lead(
+    request: Request,
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    body = await request.json()
+    name = str(body.get("name") or "").strip()
+    phone = str(body.get("phone") or "").strip()
+    if not name or not phone:
+        raise HTTPException(status_code=400, detail="Name and phone are required")
+
+    now = datetime.now(timezone.utc)
+    lead_id = f"lead-{uuid4().hex[:8]}"
+    doc = {
+        "id": lead_id,
+        "name": name,
+        "business_name": str(body.get("businessName") or "Local Enterprise").strip(),
+        "phone": phone,
+        "email": str(body.get("email") or "inquiry@dhandagrow.com").strip(),
+        "source": str(body.get("source") or "Direct Referral"),
+        "status": str(body.get("status") or "new"),
+        "notes": str(body.get("notes") or "Direct inquiry submitted via admin CRM").strip(),
+        "created_at": now,
+        "updated_at": now,
+    }
+    await db["leads"].insert_one({**doc})
+    await _create_admin_notification(
+        db,
+        title="New Business Lead Added",
+        message=f"{name} ({doc['business_name']}) — Source: {doc['source']}.",
+        notif_type="info",
+        category="Leads",
+        action_url="/dashboard/leads",
+    )
+    return {"success": True, "lead": _map_lead_doc(doc)}
+
+
+@router.patch("/leads")
+async def admin_update_lead(
+    request: Request,
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    body = await request.json()
+    lead_id = str(body.get("id") or "").strip()
+    new_status = body.get("status")
+    if not lead_id or not new_status:
+        raise HTTPException(status_code=400, detail="ID and status required")
+
+    update_fields: Dict[str, Any] = {
+        "status": str(new_status),
+        "updated_at": datetime.now(timezone.utc),
+    }
+    if body.get("notes") is not None:
+        update_fields["notes"] = str(body["notes"])
+
+    query: Dict[str, Any] = {"id": lead_id}
+    if ObjectId.is_valid(lead_id):
+        query = {"$or": [{"id": lead_id}, {"_id": ObjectId(lead_id)}]}
+
+    res = await db["leads"].update_one(query, {"$set": update_fields})
+    updated = await db["leads"].find_one(query)
+    if res.matched_count == 0 or not updated:
+        raise HTTPException(status_code=404, detail="Lead not found")
+
+    mapped = _map_lead_doc(updated)
+    await _create_admin_notification(
+        db,
+        title=f"Lead Status: {new_status}",
+        message=f"{mapped['name']} ({mapped['businessName']}) moved to {new_status}.",
+        notif_type="success" if str(new_status) == "converted" else "info",
+        category="Leads",
+        action_url="/dashboard/leads",
+    )
+    return {"success": True, "lead": mapped}
+
+
+@router.delete("/leads")
+async def admin_delete_lead(
+    id: str = Query(...),
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
+    db = get_database()
+    query: Dict[str, Any] = {"id": id}
+    if ObjectId.is_valid(id):
+        query = {"$or": [{"id": id}, {"_id": ObjectId(id)}]}
+
+    res = await db["leads"].delete_one(query)
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    return {"success": True}
+
+
 
 
 
