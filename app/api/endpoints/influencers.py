@@ -213,33 +213,43 @@ async def get_campaigns(current_user = Depends(get_current_user)):
     campaigns = await InfluencerService.get_campaigns(str(business.id))
     return {"success": True, "data": campaigns}
 
-@router.get("/campaigns/{campaign_id}/dashboard")
-async def get_campaign_dashboard(campaign_id: str, current_user = Depends(get_current_user)):
-    db = get_database()
+async def _get_campaign_metrics(db, campaign_id: str, current_user) -> tuple[dict, float, int, int]:
+    """Validate campaign ID, verify business ownership, and aggregate campaign stats."""
+    from bson import ObjectId
+
+    if not ObjectId.is_valid(campaign_id):
+        raise HTTPException(status_code=400, detail="Invalid campaign ID format")
+
     business = await BusinessService.get_business_by_owner(str(current_user.id))
     if not business:
         raise HTTPException(status_code=400, detail="No business profile found")
-        
-    from bson import ObjectId
+
     campaign = await db["influencer_campaigns"].find_one({
         "_id": ObjectId(campaign_id),
-        "business_id": str(business.id)
+        "business_id": str(business.id),
     })
     if not campaign:
         raise HTTPException(status_code=404, detail="Campaign not found")
-        
-    # Aggregate data
+
     collabs = await db["collaborations"].find({"campaign_id": campaign_id}).to_list(length=100)
-    
-    total_spent = sum(c.get("agreed_price", 0) for c in collabs if c.get("status") not in ["cancelled"])
-    influencer_count = len(set(c["influencer_id"] for c in collabs))
-    
-    # Published content count
-    content = await db["content_submissions"].count_documents({
+    total_spent = sum((c.get("agreed_price") or 0) for c in collabs if c.get("status") not in ["cancelled"])
+    influencer_ids = {
+        str(c.get("influencer_id") or c.get("influencerId"))
+        for c in collabs
+        if c.get("influencer_id") or c.get("influencerId")
+    }
+    content_published = await db["content_submissions"].count_documents({
         "collaboration_id": {"$in": [str(c["_id"]) for c in collabs]},
-        "status": "published"
+        "status": "published",
     })
-    
+    return campaign, total_spent, len(influencer_ids), content_published
+
+
+@router.get("/campaigns/{campaign_id}/dashboard")
+async def get_campaign_dashboard(campaign_id: str, current_user=Depends(get_current_user)):
+    db = get_database()
+    campaign, total_spent, influencer_count, content = await _get_campaign_metrics(db, campaign_id, current_user)
+
     dashboard = {
         "campaign_name": campaign.get("name", "Campaign Overview"),
         "budget": campaign.get("budget", 0),
@@ -249,49 +259,25 @@ async def get_campaign_dashboard(campaign_id: str, current_user = Depends(get_cu
         "reach": "Awaiting data",
         "engagement": "Awaiting data",
         "clicks": "Awaiting data",
-        "roi": "Awaiting data"
+        "roi": "Awaiting data",
     }
-    
     return {"success": True, "data": dashboard}
 
+
 @router.get("/campaigns/{campaign_id}/insights")
-async def get_campaign_insights(campaign_id: str, current_user = Depends(get_current_user)):
+async def get_campaign_insights(campaign_id: str, current_user=Depends(get_current_user)):
     db = get_database()
-    business = await BusinessService.get_business_by_owner(str(current_user.id))
-    if not business:
-        raise HTTPException(status_code=400, detail="No business profile found")
-        
-    from bson import ObjectId
-    campaign = await db["influencer_campaigns"].find_one({
-        "_id": ObjectId(campaign_id),
-        "business_id": str(business.id)
-    })
-    if not campaign:
-        raise HTTPException(status_code=404, detail="Campaign not found")
-        
-    # Aggregate data
-    collabs = await db["collaborations"].find({"campaign_id": campaign_id}).to_list(length=100)
-    
-    total_spent = sum(c.get("agreed_price", 0) for c in collabs if c.get("status") not in ["cancelled"])
-    influencer_count = len(set(c["influencer_id"] for c in collabs))
-    
-    content_published = await db["content_submissions"].count_documents({
-        "collaboration_id": {"$in": [str(c["_id"]) for c in collabs]},
-        "status": "published"
-    })
-    
+    campaign, total_spent, influencer_count, content_published = await _get_campaign_metrics(db, campaign_id, current_user)
+
     if content_published == 0:
         return {
             "success": True,
             "data": {
                 "insights": "Not enough data. Content must be published to generate insights.",
-                "recommendations": "Continue tracking the campaign until content goes live."
-            }
+                "recommendations": "Continue tracking the campaign until content goes live.",
+            },
         }
-        
-    from app.ai.factory import AIProviderFactory
-    ai = AIProviderFactory.get_provider()
-    
+
     prompt = f"""
     Analyze the following influencer campaign data and provide insights:
     Campaign Name: {campaign.get('name', 'N/A')}
@@ -300,55 +286,94 @@ async def get_campaign_insights(campaign_id: str, current_user = Depends(get_cur
     Influencers engaged: {influencer_count}
     Content published: {content_published}
     Reach/Engagement: Awaiting live data (Assume baseline micro-influencer performance for now)
-    
+
     Provide two short paragraphs:
     1. What worked (Insights based on spent vs published ratio).
     2. Recommendations for the future.
-    
+
     Format as JSON with keys 'insights' and 'recommendations'.
     """
-    
+
     try:
-        result = await ai.generate_text(prompt, system_prompt="You are a data-driven marketing analyst.", is_json=True)
         import json
+        from app.ai.factory import AIProviderFactory
+
+        ai = AIProviderFactory.get_provider()
+        result = await ai.generate_text(prompt, system_prompt="You are a data-driven marketing analyst.", is_json=True)
         text_result = result.get("text", "{}")
         if text_result.startswith("```json"):
             text_result = text_result.split("```json")[1].split("```")[0].strip()
         elif text_result.startswith("```"):
             text_result = text_result.split("```")[1].strip()
-            
+
         parsed = json.loads(text_result)
         return {"success": True, "data": parsed}
-    except Exception as e:
+    except Exception:
         return {
-            "success": True, 
+            "success": True,
             "data": {
-                "insights": "Basic campaign metrics indicate content is being published successfully.", 
-                "recommendations": "Wait for detailed reach metrics to analyze further."
-            }
+                "insights": "Basic campaign metrics indicate content is being published successfully.",
+                "recommendations": "Wait for detailed reach metrics to analyze further.",
+            },
         }
 
+
 @router.get("/locations/search")
-async def search_locations(text: str, current_user = Depends(get_current_user)):
+async def search_locations(
+    text: str = Query(..., min_length=1, description="City or location search text"),
+    current_user=Depends(get_current_user),
+):
+    import os
     import httpx
     from app.core.config import settings
-    import os
-    
-    # Optionally load from environment explicitly if not in settings yet
-    api_key = os.getenv("GEOAPIFY_API_KEY", "")
-    if not api_key:
-        api_key = getattr(settings, "GEOAPIFY_API_KEY", "")
-        
-    if not api_key:
-        raise HTTPException(status_code=500, detail="GEOAPIFY_API_KEY is not configured")
-        
+
+    query_text = text.strip()
+    if not query_text:
+        return {"success": True, "data": {"features": [], "suggestions": []}}
+
+    api_key = os.getenv("GEOAPIFY_API_KEY", "") or getattr(settings, "GEOAPIFY_API_KEY", "")
+
     try:
         async with httpx.AsyncClient(timeout=10) as client:
-            url = f"https://api.geoapify.com/v1/geocode/search?text={text}&apiKey={api_key}"
-            response = await client.get(url)
+            if api_key:
+                response = await client.get(
+                    "https://api.geoapify.com/v1/geocode/search",
+                    params={"text": query_text, "apiKey": api_key},
+                )
+                response.raise_for_status()
+                return {"success": True, "data": response.json()}
+
+            # Fallback to OpenStreetMap Nominatim when GEOAPIFY_API_KEY is not configured
+            response = await client.get(
+                "https://nominatim.openstreetmap.org/search",
+                params={"q": query_text, "format": "json", "limit": 5, "addressdetails": 1},
+                headers={"User-Agent": "DhandaGrow/1.0"},
+            )
             response.raise_for_status()
-            return {"success": True, "data": response.json()}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Failed to fetch locations: {str(e)}")
-
-
+            places = response.json() or []
+            features = []
+            suggestions = []
+            for p in places:
+                addr = p.get("address") or {}
+                formatted = p.get("display_name", "")
+                city = addr.get("city") or addr.get("town") or addr.get("village") or addr.get("state_district") or ""
+                country = addr.get("country", "")
+                features.append({
+                    "type": "Feature",
+                    "properties": {
+                        "formatted": formatted,
+                        "city": city,
+                        "state": addr.get("state", ""),
+                        "country": country,
+                        "place_id": str(p.get("place_id", "")),
+                    },
+                    "geometry": {
+                        "type": "Point",
+                        "coordinates": [float(p.get("lon", 0)), float(p.get("lat", 0))],
+                    },
+                })
+                if formatted:
+                    suggestions.append(formatted)
+            return {"success": True, "data": {"features": features, "suggestions": suggestions}}
+    except Exception:
+        return {"success": True, "data": {"features": [], "suggestions": []}}

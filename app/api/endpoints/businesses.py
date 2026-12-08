@@ -72,6 +72,7 @@ async def create_business(req: BusinessCreate, current_user: CurrentUser = Depen
 @router.get("/")
 async def get_businesses(current_user: CurrentUser = Depends(get_current_user)):
     uid = str(current_user["id"])
+    db = get_database()
     docs = await db["businesses"].find({
         "$or": [
             {"owner_id": uid},
@@ -344,12 +345,19 @@ async def update_my_business(req: dict, current_user: CurrentUser = Depends(get_
         **(doc or {})
     }
 
+def _owner_business_filter(business_id: str, current_user: CurrentUser) -> dict:
+    uid = str(current_user["id"])
+    return {
+        "_id": ObjectId(business_id),
+        "$or": [{"owner_id": uid}, {"ownerId": uid}, {"user_id": uid}, {"userId": uid}],
+    }
+
 @router.get("/{id}")
 async def get_business(id: str, current_user: CurrentUser = Depends(get_current_user)):
     if not ObjectId.is_valid(id):
-        raise HTTPException(status_code=404, detail="Invalid business ID format")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid business ID format")
     db = get_database()
-    doc = await db["businesses"].find_one({"_id": ObjectId(id), "ownerId": current_user["id"]})
+    doc = await db["businesses"].find_one(_owner_business_filter(id, current_user))
     if not doc:
         raise HTTPException(status_code=404, detail="Business not found")
     doc["id"] = str(doc.pop("_id"))
@@ -358,13 +366,16 @@ async def get_business(id: str, current_user: CurrentUser = Depends(get_current_
         "data": doc
     }
 
+
 @router.patch("/{id}")
 async def update_business(id: str, req: BusinessUpdate, current_user: CurrentUser = Depends(get_current_user)):
+    if not ObjectId.is_valid(id):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid business ID format")
     db = get_database()
-    doc = await db["businesses"].find_one({"_id": ObjectId(id), "ownerId": current_user["id"]})
+    doc = await db["businesses"].find_one(_owner_business_filter(id, current_user))
     if not doc:
         raise HTTPException(status_code=404, detail="Business not found")
-        
+
     update_data = req.model_dump(exclude_unset=True)
     if update_data:
         await db["businesses"].update_one(
@@ -382,8 +393,10 @@ async def update_business(id: str, req: BusinessUpdate, current_user: CurrentUse
 
 @router.delete("/{id}")
 async def delete_business(id: str, current_user: CurrentUser = Depends(get_current_user)):
+    if not ObjectId.is_valid(id):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid business ID format")
     db = get_database()
-    result = await db["businesses"].delete_one({"_id": ObjectId(id), "ownerId": current_user["id"]})
+    result = await db["businesses"].delete_one(_owner_business_filter(id, current_user))
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Business not found")
     return {
