@@ -138,7 +138,6 @@ async def instagram_connect(
 
 
 @router.get("/callback")
-@router.get("/callback/")
 async def instagram_callback(
     request: Request,
     code: str = Query(None),
@@ -545,8 +544,6 @@ async def instagram_profile(
 # ──────────────────────────────────────────────
 
 @router.post("/post", response_model=InstagramPublishResponse)
-@router.post("/publish-image", response_model=InstagramPublishResponse)
-@router.post("/publish", response_model=InstagramPublishResponse)
 async def instagram_post(
     request: InstagramPostRequest,
     current_user=Depends(get_current_user),
@@ -1155,7 +1152,6 @@ async def webhook_receive(
 
 
 @router.get("/signup-url")
-@router.get("/create-account-url")
 async def instagram_signup_url():
     """Returns official Instagram account signup URL."""
     return {
@@ -1164,4 +1160,12 @@ async def instagram_signup_url():
         "official_signup_url": "https://www.instagram.com/accounts/emailsignup/",
         "instructions": "Create your Instagram account on the official website, then return and connect it."
     }
+
+
+# Legacy /api/instagram mount limited strictly to OAuth callback & Meta webhook
+legacy_router = APIRouter()
+legacy_router.add_api_route("/callback", instagram_callback, methods=["GET"])
+legacy_router.add_api_route("/webhook", webhook_verify, methods=["GET"])
+legacy_router.add_api_route("/webhook", webhook_receive, methods=["POST"])
+legacy_router.add_api_route("/callback", webhook_receive, methods=["POST"])
 
