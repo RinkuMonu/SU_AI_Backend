@@ -646,13 +646,7 @@ async def _extract_image_value_from_request(request: Request, user_id: str, kind
 # 1. PROFILE RETRIEVAL & STATUS
 # =====================================================================
 
-@router.get("/influencer/profile/me")
-@router.get("/influencer/profile")
-@router.get("/influencers/profile")
-@router.get("/influencer/me")
 @router.get("/influencer")
-@router.get("/influencers/me")
-@router.get("/influencers/profile/me")
 async def get_my_profile(current_user: CurrentUser = Depends(require_influencer)):
     user_id = str(getattr(current_user, "id", None) or (current_user.get("id") if isinstance(current_user, dict) else None))
     _, user_doc, profile_doc, ver_info, comp = await _get_or_create_influencer_context(user_id)
@@ -667,7 +661,6 @@ async def get_my_profile(current_user: CurrentUser = Depends(require_influencer)
 
 
 @router.get("/influencer/profile/completion", response_model=ProfileCompletionResponse)
-@router.get("/influencers/profile/completion", response_model=ProfileCompletionResponse)
 async def get_profile_completion_status(current_user: CurrentUser = Depends(require_influencer)):
     user_id = str(current_user.id)
     _, _, _, _, comp = await _get_or_create_influencer_context(user_id)
@@ -675,7 +668,6 @@ async def get_profile_completion_status(current_user: CurrentUser = Depends(requ
 
 
 @router.get("/influencer/profile/verification-status", response_model=ProfileVerificationResponse)
-@router.get("/influencers/profile/verification-status", response_model=ProfileVerificationResponse)
 async def get_profile_verification_status(current_user: CurrentUser = Depends(require_influencer)):
     user_id = str(current_user.id)
     _, _, _, ver_info, _ = await _get_or_create_influencer_context(user_id)
@@ -693,7 +685,6 @@ async def get_profile_verification_status(current_user: CurrentUser = Depends(re
 # =====================================================================
 
 @router.get("/influencer/check-username", response_model=UsernameCheckResponse)
-@router.get("/influencers/check-username", response_model=UsernameCheckResponse)
 async def check_creator_username(
     username: str = Query(..., min_length=1, max_length=50, description="Proposed creator handle"),
     current_user: CurrentUser = Depends(get_current_user)
@@ -702,27 +693,9 @@ async def check_creator_username(
     return await InfluencerOnboardingService.check_username_availability(username, user_id=user_id)
 
 
-@router.put("/influencer/profile/me")
-@router.post("/influencer/profile/me")
-@router.patch("/influencer/profile/me")
-@router.put("/influencer/profile")
-@router.post("/influencer/profile")
-@router.patch("/influencer/profile")
-@router.put("/influencers/profile")
-@router.post("/influencers/profile")
-@router.patch("/influencers/profile")
-@router.put("/influencer/me")
-@router.post("/influencer/me")
-@router.patch("/influencer/me")
 @router.put("/influencer")
 @router.post("/influencer")
 @router.patch("/influencer")
-@router.put("/influencers/me")
-@router.post("/influencers/me")
-@router.patch("/influencers/me")
-@router.put("/influencers/profile/me")
-@router.post("/influencers/profile/me")
-@router.patch("/influencers/profile/me")
 async def update_my_profile(profile_data: dict, current_user: CurrentUser = Depends(require_influencer)):
     user_id = str(getattr(current_user, "id", None) or (current_user.get("id") if isinstance(current_user, dict) else None))
     db = get_database()
@@ -959,8 +932,6 @@ async def update_my_profile(profile_data: dict, current_user: CurrentUser = Depe
 
 @router.post("/influencer/profile/image")
 @router.put("/influencer/profile/image")
-@router.post("/influencers/profile/image")
-@router.put("/influencers/profile/image")
 async def update_profile_image(request: Request, current_user: CurrentUser = Depends(require_influencer)):
     user_id = str(current_user.id)
     image_url = await _extract_image_value_from_request(
@@ -1015,8 +986,6 @@ async def update_profile_image(request: Request, current_user: CurrentUser = Dep
 
 @router.post("/influencer/profile/banner")
 @router.put("/influencer/profile/banner")
-@router.post("/influencers/profile/banner")
-@router.put("/influencers/profile/banner")
 async def update_banner_image(request: Request, current_user: CurrentUser = Depends(require_influencer)):
     user_id = str(current_user.id)
     banner_url = await _extract_image_value_from_request(
@@ -1057,7 +1026,6 @@ async def update_banner_image(request: Request, current_user: CurrentUser = Depe
 
 
 @router.delete("/influencer/profile/banner")
-@router.delete("/influencers/profile/banner")
 async def clear_banner_image(current_user: CurrentUser = Depends(require_influencer)):
     user_id = str(current_user.id)
     db, user_doc, profile_doc, ver_info, comp = await _get_or_create_influencer_context(user_id)
@@ -1330,7 +1298,6 @@ async def _build_influencer_dashboard_data(user_id: str) -> InfluencerDashboardD
 
 
 @router.get("/influencer/dashboard", response_model=InfluencerDashboardResponse)
-@router.get("/influencers/dashboard", response_model=InfluencerDashboardResponse)
 async def get_influencer_dashboard(current_user: CurrentUser = Depends(require_influencer)):
     """Return authoritative authenticated creator dashboard data backed strictly by MongoDB."""
     user_id = str(current_user.id)
@@ -1339,7 +1306,6 @@ async def get_influencer_dashboard(current_user: CurrentUser = Depends(require_i
 
 
 @router.get("/influencer/dashboard/summary")
-@router.get("/influencers/dashboard/summary")
 async def get_influencer_dashboard_summary(current_user: CurrentUser = Depends(require_influencer)):
     """Return compact dashboard overview (profile + statistics + recent activity + recommended businesses)."""
     user_id = str(current_user.id)
@@ -1375,7 +1341,6 @@ async def get_influencer_dashboard_summary(current_user: CurrentUser = Depends(r
 # 4. BUSINESS OPPORTUNITIES API
 # =====================================================================
 
-@router.get("/influencers/opportunities")
 @router.get("/influencer/opportunities")
 async def get_opportunities(
     page: int = Query(1, ge=1),
@@ -1624,7 +1589,6 @@ async def get_opportunities(
     }
 
 
-@router.get("/influencers/opportunities/{opportunity_id}")
 @router.get("/influencer/opportunities/{opportunity_id}")
 async def get_opportunity_by_id(opportunity_id: str, current_user: CurrentUser = Depends(get_current_user)):
     user_id = str(current_user.id)
@@ -1705,9 +1669,6 @@ async def get_opportunity_by_id(opportunity_id: str, current_user: CurrentUser =
 # =====================================================================
 
 @router.get("/influencer/collaborations")
-@router.get("/influencers/collaborations")
-@router.get("/influencer/my-collaborations")
-@router.get("/influencers/my-collaborations")
 async def list_collaborations(
     status: Optional[str] = Query(None, description="REQUESTED, ACCEPTED, IN_PROGRESS, PENDING_REVIEW, COMPLETED, REJECTED, CANCELLED"),
     current_user: CurrentUser = Depends(get_current_user)
@@ -1856,7 +1817,6 @@ async def list_collaborations(
 
 
 @router.get("/influencer/collaborations/{collaboration_id}")
-@router.get("/influencers/collaborations/{collaboration_id}")
 async def get_collaboration_by_id(
     collaboration_id: str,
     current_user: CurrentUser = Depends(get_current_user)
@@ -1952,10 +1912,7 @@ async def get_collaboration_by_id(
     return {"success": True, "data": result}
 
 
-@router.post("/influencer/collaborations/{collaboration_id}/apply")
-@router.post("/influencers/collaborations/{collaboration_id}/apply")
 @router.post("/influencer/opportunities/{collaboration_id}/apply")
-@router.post("/influencers/opportunities/{collaboration_id}/apply")
 async def apply_for_collaboration(
     collaboration_id: str,
     payload: dict,
@@ -2046,7 +2003,6 @@ async def apply_for_collaboration(
 # 6. PAYOUT ACCOUNT & PORTFOLIO
 # =====================================================================
 
-@router.get("/influencers/me/payout-account")
 @router.get("/influencer/me/payout-account")
 async def get_payout_account(current_user: CurrentUser = Depends(get_current_user)):
     user_id = str(current_user.id)
@@ -2056,7 +2012,6 @@ async def get_payout_account(current_user: CurrentUser = Depends(get_current_use
     return {"success": True, "data": payout}
 
 
-@router.post("/influencers/me/payout-account")
 @router.post("/influencer/me/payout-account")
 async def save_payout_account(payload: dict, current_user: CurrentUser = Depends(get_current_user)):
     user_id = str(current_user.id)
@@ -2148,10 +2103,7 @@ def _normalize_portfolio_entry(item: dict, existing: Optional[dict] = None) -> d
     }
 
 
-@router.get("/me/portfolio")
-@router.get("/influencers/me/portfolio")
 @router.get("/influencer/me/portfolio")
-@router.get("/influencer/portfolio")
 async def get_portfolio_items(current_user: CurrentUser = Depends(require_influencer)):
     user_id = str(current_user.id)
     _, _, profile_doc, _, _ = await _get_or_create_influencer_context(user_id)
@@ -2159,10 +2111,7 @@ async def get_portfolio_items(current_user: CurrentUser = Depends(require_influe
     return {"success": True, "items": portfolio, "total": len(portfolio)}
 
 
-@router.post("/me/portfolio/upload")
-@router.post("/influencers/me/portfolio/upload")
 @router.post("/influencer/me/portfolio/upload")
-@router.post("/influencer/portfolio/upload")
 async def upload_portfolio_media(
     file: UploadFile = File(...),
     current_user: CurrentUser = Depends(require_influencer),
@@ -2205,10 +2154,7 @@ async def upload_portfolio_media(
     }
 
 
-@router.post("/me/portfolio")
-@router.post("/influencers/me/portfolio")
 @router.post("/influencer/me/portfolio")
-@router.post("/influencer/portfolio")
 async def add_portfolio_item(item: dict, current_user: CurrentUser = Depends(require_influencer)):
     user_id = str(current_user.id)
     db, user_doc, profile_doc, ver_info, _ = await _get_or_create_influencer_context(user_id)
@@ -2249,14 +2195,8 @@ async def add_portfolio_item(item: dict, current_user: CurrentUser = Depends(req
     }
 
 
-@router.put("/me/portfolio/{item_id}")
-@router.patch("/me/portfolio/{item_id}")
-@router.put("/influencers/me/portfolio/{item_id}")
-@router.patch("/influencers/me/portfolio/{item_id}")
 @router.put("/influencer/me/portfolio/{item_id}")
 @router.patch("/influencer/me/portfolio/{item_id}")
-@router.put("/influencer/portfolio/{item_id}")
-@router.patch("/influencer/portfolio/{item_id}")
 async def update_portfolio_item(item_id: str, item: dict, current_user: CurrentUser = Depends(require_influencer)):
     user_id = str(current_user.id)
     db, user_doc, profile_doc, ver_info, _ = await _get_or_create_influencer_context(user_id)
@@ -2302,10 +2242,7 @@ async def update_portfolio_item(item_id: str, item: dict, current_user: CurrentU
     }
 
 
-@router.delete("/me/portfolio/{item_id}")
 @router.delete("/influencer/me/portfolio/{item_id}")
-@router.delete("/influencers/me/portfolio/{item_id}")
-@router.delete("/influencer/portfolio/{item_id}")
 async def delete_portfolio_item(item_id: str, current_user: CurrentUser = Depends(require_influencer)):
     user_id = str(current_user.id)
     db, user_doc, profile_doc, ver_info, _ = await _get_or_create_influencer_context(user_id)
@@ -2347,7 +2284,6 @@ async def delete_portfolio_item(item_id: str, current_user: CurrentUser = Depend
 
 
 @router.get("/influencer/reviews")
-@router.get("/influencers/reviews")
 async def get_my_influencer_reviews(current_user: CurrentUser = Depends(require_influencer)):
     from app.services.marketplace_service import MarketplaceService
     res = await MarketplaceService.list_influencer_reviews(str(current_user.id))
@@ -2355,7 +2291,6 @@ async def get_my_influencer_reviews(current_user: CurrentUser = Depends(require_
 
 
 @router.get("/influencer/analytics")
-@router.get("/influencers/analytics")
 async def get_influencer_analytics(current_user: CurrentUser = Depends(require_influencer)):
     """Return real analytics for the authenticated influencer (profile/portfolio views, engagement, collaborations, monthly growth)."""
     user_id = str(current_user.id)
@@ -2455,8 +2390,6 @@ async def get_influencer_analytics(current_user: CurrentUser = Depends(require_i
 # =====================================================================
 
 @router.get("/influencer/recommended-businesses")
-@router.get("/influencers/recommended-businesses")
-@router.get("/influencer/businesses/recommended")
 async def get_recommended_businesses(
     category: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
@@ -2486,7 +2419,6 @@ async def get_recommended_businesses(
 
 
 @router.get("/influencer/saved-businesses")
-@router.get("/influencers/saved-businesses")
 async def get_saved_businesses(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=50),
@@ -2502,7 +2434,6 @@ async def get_saved_businesses(
 
 
 @router.get("/influencer/saved-businesses/{business_id}/status")
-@router.get("/influencers/saved-businesses/{business_id}/status")
 async def get_saved_business_status(
     business_id: str,
     current_user: CurrentUser = Depends(require_influencer),
@@ -2516,7 +2447,6 @@ async def get_saved_business_status(
 
 
 @router.post("/influencer/saved-businesses")
-@router.post("/influencers/saved-businesses")
 async def save_business_body(
     payload: SaveBusinessRequest,
     current_user: CurrentUser = Depends(require_influencer),
@@ -2533,7 +2463,6 @@ async def save_business_body(
 
 
 @router.post("/influencer/saved-businesses/{business_id}")
-@router.post("/influencers/saved-businesses/{business_id}")
 async def save_business_by_id(
     business_id: str,
     payload: Optional[SaveBusinessRequest] = Body(default=None),
@@ -2550,7 +2479,6 @@ async def save_business_by_id(
 
 
 @router.delete("/influencer/saved-businesses/{business_id}")
-@router.delete("/influencers/saved-businesses/{business_id}")
 async def remove_saved_business(
     business_id: str,
     current_user: CurrentUser = Depends(require_influencer),
@@ -2564,9 +2492,6 @@ async def remove_saved_business(
 
 
 @router.get("/influencer/activity", response_model=ActivityListResponse)
-@router.get("/influencer/activities", response_model=ActivityListResponse)
-@router.get("/influencers/activity", response_model=ActivityListResponse)
-@router.get("/influencers/activities", response_model=ActivityListResponse)
 async def get_recent_activities(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=50),
@@ -2593,7 +2518,6 @@ async def get_recent_activities(
 
 
 @router.get("/influencer/notifications", response_model=NotificationListResponse)
-@router.get("/influencers/notifications", response_model=NotificationListResponse)
 async def get_influencer_notifications(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=50),
@@ -2611,7 +2535,6 @@ async def get_influencer_notifications(
 
 
 @router.get("/influencer/notifications/unread-count")
-@router.get("/influencers/notifications/unread-count")
 async def get_influencer_unread_notifications_count(
     current_user: CurrentUser = Depends(require_influencer),
 ):
@@ -2622,8 +2545,6 @@ async def get_influencer_unread_notifications_count(
 
 @router.post("/influencer/notifications/read-all")
 @router.patch("/influencer/notifications/read-all")
-@router.post("/influencers/notifications/read-all")
-@router.patch("/influencers/notifications/read-all")
 async def mark_all_influencer_notifications_read(
     current_user: CurrentUser = Depends(require_influencer),
 ):
@@ -2633,7 +2554,6 @@ async def mark_all_influencer_notifications_read(
 
 
 @router.get("/influencer/notifications/{notification_id}")
-@router.get("/influencers/notifications/{notification_id}")
 async def get_influencer_notification_detail(
     notification_id: str,
     current_user: CurrentUser = Depends(require_influencer),
@@ -2648,8 +2568,6 @@ async def get_influencer_notification_detail(
 
 @router.patch("/influencer/notifications/{notification_id}/read")
 @router.post("/influencer/notifications/{notification_id}/read")
-@router.patch("/influencers/notifications/{notification_id}/read")
-@router.post("/influencers/notifications/{notification_id}/read")
 async def mark_influencer_notification_read(
     notification_id: str,
     current_user: CurrentUser = Depends(require_influencer),

@@ -125,7 +125,6 @@ async def generate_advertisement_image_endpoint(
 
 
 @router.post("/generateContent", response_model=dict)
-@router.post("/generate-content", response_model=dict)
 async def generate_content_endpoint(
     payload: dict,
     model: Optional[str] = None,

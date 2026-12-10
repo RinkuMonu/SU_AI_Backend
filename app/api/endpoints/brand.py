@@ -36,7 +36,6 @@ router = APIRouter(
 
 
 @router.get("/onboarding-status", response_model=BrandKitStatusResponse, operation_id="brand_get_onboarding_status")
-@router.get("/status", response_model=BrandKitStatusResponse, operation_id="brand_get_status_alias")
 async def get_brand_onboarding_status(
     current_user: CurrentUser = Depends(get_current_user),
     db=Depends(get_database)
@@ -76,7 +75,6 @@ async def save_draft(
 
 
 @router.post("/submit-kit", response_model=BrandKitActionResponse, operation_id="brand_submit_kit")
-@router.post("/complete", response_model=BrandKitActionResponse, operation_id="brand_complete_kit")
 async def complete_brand_kit(
     data: BrandKitSubmission,
     current_user: CurrentUser = Depends(require_businessman),
@@ -129,7 +127,6 @@ async def create_or_save_brand(
 
 
 @router.get("", operation_id="brand_get_my_kit_root")
-@router.get("/me", operation_id="brand_get_my_kit_me")
 async def get_my_brand_kit(
     current_user: CurrentUser = Depends(get_current_user),
     db=Depends(get_database)
@@ -221,7 +218,6 @@ async def generate_ai_logo(
 
 
 @router.post("/dismiss", operation_id="brand_dismiss_modal")
-@router.post("/skip", operation_id="brand_skip_modal")
 async def dismiss_brand_kit_modal(
     current_user: CurrentUser = Depends(get_current_user),
     db=Depends(get_database)
@@ -290,7 +286,6 @@ async def apply_brand_autofill(
 
 
 @router.post("/analyze-website", operation_id="brand_analyze_website")
-@router.post("/website-analysis", operation_id="brand_website_analysis")
 async def analyze_website_for_brand_kit(
     request: WebsiteAnalysisRequest,
     current_user: CurrentUser = Depends(require_businessman),
