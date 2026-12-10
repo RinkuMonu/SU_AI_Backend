@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 ENCODERS_BY_TYPE[ObjectId] = str
 
 from app.core.config import settings
-from app.core.database import connect_to_mongo, close_mongo_connection, init_db_indexes
+from app.core.database import connect_to_mongo, close_mongo_connection, init_db_indexes, ensure_default_admin
 from app.services.scheduler_service import scheduler_service
 from app.api.api_router import api_router
 from app.api.endpoints import content, insights, messages, reviews, social
@@ -53,6 +53,7 @@ async def lifespan(app: FastAPI):
     # Startup
     connect_to_mongo()
     await init_db_indexes()
+    await ensure_default_admin()
     await scheduler_service.start()
     yield
     # Shutdown

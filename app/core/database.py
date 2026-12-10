@@ -179,6 +179,62 @@ async def init_db_indexes():
     await _safe_create_index("support_conversations", [("user_role", 1), ("status", 1), ("updated_at", -1)], background=True)
     await _safe_create_index("support_messages", [("conversation_id", 1), ("created_at", 1)], background=True)
 
+async def ensure_default_admin():
+    """Ensure the backend admin user exists in MongoDB with a valid bcrypt password hash."""
+    from datetime import datetime, timezone
+    from app.core.security import get_password_hash
+
+    db = get_database()
+    admin_email = (getattr(settings, "ADMIN_EMAIL", None) or "admin@dhandagrow.com").strip().lower()
+    initial_pwd = getattr(settings, "ADMIN_INITIAL_PASSWORD", None) or "Dhandagrow@0041"
+    now = datetime.now(timezone.utc)
+
+    existing = await db["users"].find_one({"email": admin_email})
+    if not existing:
+        await db["users"].insert_one({
+            "email": admin_email,
+            "name": "Super Admin",
+            "fullName": "Super Admin",
+            "firstName": "Super",
+            "lastName": "Admin",
+            "hashed_password": get_password_hash(initial_pwd),
+            "role": "admin",
+            "accountType": "admin",
+            "is_active": True,
+            "status": "active",
+            "email_verified": True,
+            "emailVerified": True,
+            "phone_verified": True,
+            "onboardingCompleted": True,
+            "onboarding_completed": True,
+            "onboarding_status": "completed",
+            "authProviders": ["email"],
+            "created_at": now,
+            "updated_at": now,
+        })
+        return
+
+    update_fields: dict[str, Any] = {}
+    if not existing.get("hashed_password"):
+        update_fields["hashed_password"] = get_password_hash(initial_pwd)
+    if existing.get("role") != "admin":
+        update_fields["role"] = "admin"
+    if not existing.get("email_verified"):
+        update_fields["email_verified"] = True
+        update_fields["emailVerified"] = True
+    if not existing.get("phone_verified"):
+        update_fields["phone_verified"] = True
+    if not existing.get("onboardingCompleted"):
+        update_fields["onboardingCompleted"] = True
+        update_fields["onboarding_completed"] = True
+        update_fields["onboarding_status"] = "completed"
+    if existing.get("is_active") is False:
+        update_fields["is_active"] = True
+        update_fields["status"] = "active"
+    if update_fields:
+        update_fields["updated_at"] = now
+        await db["users"].update_one({"_id": existing["_id"]}, {"$set": update_fields})
+
 def close_mongo_connection():
     if db_manager.client:
         db_manager.client.close()
