@@ -29,31 +29,11 @@ class CashfreeService:
                 .replace("{order_id}", subscription_id)
                 .replace("{link_id}", subscription_id)
             )
-        if str(getattr(settings, "CASHFREE_ENV", "PROD") or "PROD").upper() not in {"SANDBOX", "TEST"} and url.lower().startswith("http://"):
-            url = "https://" + url[7:]
-        return url
-
-        is_prod = (settings.CASHFREE_ENV or "TEST").upper() == "PROD"
-
-        if "localhost" in url.lower() or "127.0.0.1" in url:
-            if url.startswith("https://localhost"):
-                url = "http://" + url[len("https://"):]
-            elif url.startswith("https://127.0.0.1"):
-                url = "http://" + url[len("https://"):]
-            elif not url.startswith("http://"):
-                url = f"http://{url.lstrip('/')}"
-        elif is_prod:
-            # Cashfree Subscriptions and Orders APIs strictly mandate HTTPS for all public URLs in production
+        if str(getattr(settings, "CASHFREE_ENV", "PROD") or "PROD").upper() not in {"SANDBOX", "TEST"}:
             if url.startswith("http://"):
                 url = "https://" + url[len("http://"):]
             elif not url.startswith("https://"):
                 url = f"https://{url.lstrip('/')}"
-        else:
-            if url.startswith("http://"):
-                url = "https://" + url[len("http://"):]
-            elif not url.startswith("https://"):
-                url = f"https://{url.lstrip('/')}"
-
         return url
 
     @classmethod
@@ -106,7 +86,7 @@ class CashfreeService:
                 "notify_url": cls._build_notify_url(notify_url),
                 "return_url": return_url,
                 "upi_intent": False,
-                "payment_methods": "cc,dc,upi,nb,app,paylater",
+                "payment_methods": "cc,dc,upi,nb,app",
             },
             "link_expiry_time": expiry_time,
             "link_partial_payments": False,
@@ -888,7 +868,7 @@ class CashfreeService:
                             cf_sub_id = str(cf_data.get("cf_order_id") or "")
                             gateway_flow = "order"
                             cf_link = cf_data.get("payment_link") or cf_data.get("payment_url")
-                            payment_url = cf_link or (f"https://payments.cashfree.com/order/#{session_id}" if is_prod else f"https://payments-test.cashfree.com/order/#{session_id}")
+                            payment_url = cf_link
                             logger.info("Successfully created Cashfree PG Order %s with all payment methods: Cards, UPI, Netbanking (session %s)", subscription_id, session_id)
                         else:
                             logger.error("Cashfree order create returned %s: %s", res.status_code, res.text)
@@ -939,12 +919,9 @@ class CashfreeService:
             detail_msg = last_error_detail or "Payment gateway temporarily unavailable. Please retry shortly."
             raise HTTPException(status_code=502, detail=f"Payment gateway error: {detail_msg}")
 
-        # Ensure payment_url points directly to the authentic Cashfree hosted checkout page
-        if not payment_url and session_id:
-            if str(session_id).startswith("sub_session_"):
-                payment_url = f"https://api.cashfree.com/checkout/subscriptions?pt={session_id}" if is_prod else f"https://sandbox.cashfree.com/checkout/subscriptions?pt={session_id}"
-            else:
-                payment_url = f"https://payments.cashfree.com/order/#{session_id}" if is_prod else f"https://payments-test.cashfree.com/order/#{session_id}"
+        # Ensure payment_url only uses Cashfree hosted checkout URLs for subscriptions (never broken /order/# hashes)
+        if not payment_url and session_id and str(session_id).startswith("sub_session_"):
+            payment_url = f"https://api.cashfree.com/checkout/subscriptions?pt={session_id}" if is_prod else f"https://sandbox.cashfree.com/checkout/subscriptions?pt={session_id}"
 
         cycle_multiplier = 3 if cycle == "quarterly" else (12 if cycle == "yearly" else 1)
         credits_included = int(plan.get("credits", 0) or 0) * cycle_multiplier
