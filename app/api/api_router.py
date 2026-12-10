@@ -25,6 +25,7 @@ from app.api.endpoints import (
     marketplace,
     collaboration_workspace,
     support,
+    search,
 )
 
 api_router = APIRouter()
@@ -55,3 +56,4 @@ api_router.include_router(support.router, prefix="/support", tags=["Support Cent
 api_router.include_router(leads.router, prefix="/leads", tags=["Leads"])
 api_router.include_router(leads.router, prefix="/contact", tags=["Contact"], include_in_schema=False)
 api_router.include_router(settings_endpoint.router, prefix="/settings", tags=["Settings"])
+api_router.include_router(search.router, prefix="/search", tags=["Global Search"])

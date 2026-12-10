@@ -22,7 +22,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["LinkedIn"])
 
 
-@router.get("/auth-url", operation_id="linkedin_auth_url")
 @router.get("/connect", operation_id="linkedin_connect")
 async def linkedin_connect(
     current_user=Depends(get_current_user),
@@ -178,7 +177,6 @@ async def linkedin_disconnect(
 
 
 @router.get("/signup-url", operation_id="linkedin_get_signup_url")
-@router.get("/create-account-url", operation_id="linkedin_get_create_account_url")
 async def linkedin_signup_url():
     """Returns official LinkedIn member signup URL."""
     return {
@@ -203,8 +201,6 @@ class LinkedInPublishResponse(BaseModel):
     data: Optional[Dict[str, Any]] = None
 
 
-@router.post("/publish-image", response_model=LinkedInPublishResponse, operation_id="linkedin_publish_image_post")
-@router.post("/publish", response_model=LinkedInPublishResponse, operation_id="linkedin_publish_general_post")
 @router.post("/post", response_model=LinkedInPublishResponse, operation_id="linkedin_publish_text_post")
 async def linkedin_publish_post(
     request: LinkedInPublishRequest,

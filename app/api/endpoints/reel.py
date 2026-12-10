@@ -37,12 +37,6 @@ router = APIRouter(
     tags=["Reels"]
 )
 
-# Alias router for direct /api/v1/reels path
-reels_router = APIRouter(
-    prefix="/api/v1/reels",
-    tags=["Reels"]
-)
-
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/jpg"}
 ALLOWED_AUDIO_TYPES = {"audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/ogg", "audio/m4a", "audio/x-m4a", "audio/aac"}
 MAX_IMAGE_SIZE_BYTES = 15 * 1024 * 1024  # 15 MB
@@ -54,7 +48,6 @@ MAX_AUDIO_SIZE_BYTES = 25 * 1024 * 1024  # 25 MB
 # ============================================================================
 
 @router.get("/reels/categories")
-@reels_router.get("/categories")
 async def get_categories_endpoint(q: Optional[str] = None):
     """Returns structured product categories and subcategories with keyword search."""
     if q:
@@ -63,7 +56,6 @@ async def get_categories_endpoint(q: Optional[str] = None):
 
 
 @router.get("/reels/subcategories")
-@reels_router.get("/subcategories")
 async def get_subcategories_endpoint(category_id: Optional[str] = None):
     """Returns subcategories, optionally filtered by category_id."""
     data = get_subcategories(category_id)
@@ -71,7 +63,6 @@ async def get_subcategories_endpoint(category_id: Optional[str] = None):
 
 
 @router.get("/reels/products/search")
-@reels_router.get("/products/search")
 async def search_products_endpoint(
     q: str = Query(..., description="Search keyword for products"),
     current_user = Depends(get_current_user)
@@ -127,7 +118,6 @@ async def search_products_endpoint(
 
 
 @router.get("/reels/products")
-@reels_router.get("/products")
 async def get_products_by_category_endpoint(
     category_id: Optional[str] = None,
     current_user = Depends(get_current_user)
@@ -165,7 +155,6 @@ async def get_products_by_category_endpoint(
 # ============================================================================
 
 @router.post("/reels/upload-image")
-@reels_router.post("/upload-image")
 async def upload_product_image_endpoint(
     file: UploadFile = File(...),
     current_user = Depends(get_current_user)
@@ -208,8 +197,6 @@ async def upload_product_image_endpoint(
 
 
 @router.post("/upload-audio")
-@router.post("/reels/upload-audio")
-@reels_router.post("/upload-audio")
 async def upload_audio_endpoint(
     file: UploadFile = File(...),
     current_user = Depends(get_current_user)
@@ -256,7 +243,6 @@ async def upload_audio_endpoint(
 # ============================================================================
 
 @router.post("/reels/enhance-image", response_model=EnhanceImageResponse)
-@reels_router.post("/enhance-image", response_model=EnhanceImageResponse)
 async def enhance_product_image_endpoint(
     request: EnhanceImageRequest,
     current_user = Depends(get_current_user)
@@ -289,7 +275,6 @@ async def enhance_product_image_endpoint(
 # ============================================================================
 
 @router.post("/generate-reel", response_model=ReelGenerationResponse, dependencies=[Depends(require_feature("ai_reel")), Depends(require_credits("ai_reel")), Depends(require_usage_limit("reel"))])
-@reels_router.post("/generate-reel", response_model=ReelGenerationResponse, dependencies=[Depends(require_feature("ai_reel")), Depends(require_credits("ai_reel")), Depends(require_usage_limit("reel"))])
 async def generate_reel(
     request: GenerateReelRequest,
     current_user = Depends(get_current_user)
@@ -454,7 +439,6 @@ async def generate_reel(
 # ============================================================================
 
 @router.get("/reel/{job_id}/status", response_model=ReelJobStatus)
-@reels_router.get("/{job_id}/status", response_model=ReelJobStatus)
 async def get_reel_status(
     job_id: str,
     current_user = Depends(get_current_user)
@@ -471,7 +455,6 @@ async def get_reel_status(
 
 
 @router.post("/reel/{job_id}/retry")
-@reels_router.post("/{job_id}/retry")
 async def retry_reel_endpoint(
     job_id: str,
     current_user = Depends(get_current_user)
@@ -486,7 +469,6 @@ async def retry_reel_endpoint(
 
 
 @router.get("/reels")
-@reels_router.get("")
 async def get_reels(
     current_user = Depends(get_current_user)
 ):
@@ -513,7 +495,6 @@ async def get_reels(
 
 
 @router.get("/reel/{reel_id}")
-@reels_router.get("/{reel_id}")
 async def get_reel(
     reel_id: str,
     current_user = Depends(get_current_user)
@@ -537,7 +518,6 @@ async def get_reel(
 
 
 @router.delete("/reel/{reel_id}")
-@reels_router.delete("/{reel_id}")
 async def delete_reel(
     reel_id: str,
     current_user = Depends(get_current_user)

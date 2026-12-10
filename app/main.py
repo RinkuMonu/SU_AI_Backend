@@ -19,14 +19,13 @@ from app.core.database import connect_to_mongo, close_mongo_connection, init_db_
 from app.services.scheduler_service import scheduler_service
 from app.api.api_router import api_router
 from app.api.endpoints import content, insights, messages, reviews, social
-from app.api.endpoints.reel import router as reel_router, reels_router
+from app.api.endpoints.reel import router as reel_router
 from app.api.endpoints.credits import router as credits_router
-from app.api.endpoints.subscription import router as subscription_router
 from app.api.endpoints.festivals import router as festivals_router
 from app.api.endpoints.agent import router as agent_router
 from app.api.endpoints.fashion import router as fashion_router
-from app.api.endpoints.instagram import router as instagram_router
-from app.api.endpoints.facebook import router as facebook_router
+from app.api.endpoints.instagram import router as instagram_router, legacy_router as instagram_legacy_router
+from app.api.endpoints.facebook import router as facebook_router, legacy_router as facebook_legacy_router
 from app.api.endpoints.linkedin import router as linkedin_router
 from app.api.endpoints.brand import router as brand_router
 from app.api.endpoints.influencers import router as influencers_router
@@ -167,15 +166,13 @@ app.include_router(insights.router, prefix="/api/v1/insights", tags=["Insights"]
 app.include_router(messages.router, prefix="/api/v1/messages", tags=["Messages"])
 app.include_router(reviews.router, prefix="/api/v1/reviews", tags=["Reviews"])
 app.include_router(reel_router)
-app.include_router(reels_router)
 app.include_router(credits_router)
-app.include_router(subscription_router)
 app.include_router(festivals_router, prefix="/api/v1")
 app.include_router(agent_router, prefix="/api/v1")
 app.include_router(fashion_router)
-app.include_router(instagram_router, prefix="/api/instagram")
+app.include_router(instagram_legacy_router, prefix="/api/instagram", include_in_schema=False)
 app.include_router(instagram_router, prefix="/api/v1/instagram")
-app.include_router(facebook_router, prefix="/api/facebook")
+app.include_router(facebook_legacy_router, prefix="/api/facebook", include_in_schema=False)
 app.include_router(facebook_router, prefix="/api/v1/facebook")
 app.include_router(linkedin_router, prefix="/api/linkedin", include_in_schema=False)
 app.include_router(brand_router, prefix="/api/brands", tags=["Brand Kit"], include_in_schema=False)
