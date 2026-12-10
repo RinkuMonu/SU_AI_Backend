@@ -106,6 +106,7 @@ class CashfreeService:
                 "notify_url": cls._build_notify_url(notify_url),
                 "return_url": return_url,
                 "upi_intent": False,
+                "payment_methods": "cc,dc,upi,nb,app,paylater",
             },
             "link_expiry_time": expiry_time,
             "link_partial_payments": False,
@@ -335,7 +336,7 @@ class CashfreeService:
             "order_meta": {
                 "return_url": default_return_url,
                 "notify_url": notify_url,
-                "payment_methods": "cc,dc,upi,nb"
+                "payment_methods": "cc,dc,upi,nb,app,paylater"
             },
             "order_note": f"DhandaGrow {plan.get('name', normalized_plan)} Plan ({cycle.capitalize()})"
         }
@@ -870,7 +871,7 @@ class CashfreeService:
                     "order_meta": {
                         "return_url": default_return_url,
                         "notify_url": cls._build_notify_url(),
-                        "payment_methods": "cc,dc,upi,nb"
+                        "payment_methods": "cc,dc,upi,nb,app,paylater"
                     },
                     "order_note": f"DhandaGrow {plan.get('name', normalized_plan)} Plan ({cycle.capitalize()})"
                 }
