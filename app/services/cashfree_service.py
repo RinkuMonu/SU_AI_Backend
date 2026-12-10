@@ -362,6 +362,9 @@ class CashfreeService:
         payment_url = cf_data.get("payment_link") or cf_data.get("payment_url")
         order_status = cf_data.get("order_status", "ACTIVE")
 
+        cycle_multiplier = 3 if cycle == "quarterly" else (12 if cycle == "yearly" else 1)
+        credits_included = int(plan.get("credits", 0) or 0) * cycle_multiplier
+
         now = datetime.now(timezone.utc)
         from app.services.payin_service import PayinService
         try:
@@ -374,6 +377,7 @@ class CashfreeService:
             "order_id": order_id,
             "cf_order_id": cf_order_id,
             "payment_session_id": session_id,
+            "gateway_flow": "order",
             "user_id": user_id,
             "user_email": clean_email,
             "user_name": user_name or "Subscriber",
@@ -388,6 +392,8 @@ class CashfreeService:
             "gst_percentage": gst_percentage,
             "total_payable": total_amount,
             "currency": "INR",
+            "purchased_credits": credits_included,
+            "credits_included": credits_included,
             "payment_mode": "Cards / UPI / NetBanking",
             "payment_gateway": "Cashfree Payment Gateway",
             "payment_provider": "cashfree",
@@ -440,7 +446,7 @@ class CashfreeService:
             "transaction_id": tx_seq_id,
             "payment_session_id": session_id,
             "payment_url": payment_url,
-            "status": order_status,
+            "status": "PAID" if str(order_status or "").upper() == "PAID" else "pending",
             "amount": total_amount,
             "base_amount": base_amount,
             "gst_rate": gst_rate,
@@ -578,7 +584,7 @@ class CashfreeService:
             # 3. Update DB records
             await db["payment_subscriptions"].update_one(
                 {"$or": [{"order_id": clean_order_id}, {"subscription_id": clean_order_id}]},
-                {"$set": {"status": "ACTIVE", "activated_at": now, "updated_at": now}}
+                {"$set": {"status": "PAID", "activated_at": now, "updated_at": now}}
             )
             await db["payment_transactions"].update_one(
                 {"$or": [{"order_id": clean_order_id}, {"subscription_id": clean_order_id}]},
@@ -939,6 +945,9 @@ class CashfreeService:
             else:
                 payment_url = f"https://payments.cashfree.com/order/#{session_id}" if is_prod else f"https://payments-test.cashfree.com/order/#{session_id}"
 
+        cycle_multiplier = 3 if cycle == "quarterly" else (12 if cycle == "yearly" else 1)
+        credits_included = int(plan.get("credits", 0) or 0) * cycle_multiplier
+
         now = datetime.now(timezone.utc)
         record = {
             "user_id": user_id,
@@ -981,6 +990,7 @@ class CashfreeService:
             "subscription_id": subscription_id,
             "cf_subscription_id": cf_sub_id,
             "cf_link_id": cf_link_id,
+            "gateway_flow": gateway_flow,
             "user_id": user_id,
             "user_email": user_email,
             "user_name": user_name,
@@ -993,6 +1003,8 @@ class CashfreeService:
             "gst_amount": gst_amount,
             "gst_rate": gst_rate,
             "currency": "INR",
+            "purchased_credits": credits_included,
+            "credits_included": credits_included,
             "payment_mode": "Cards / UPI / NetBanking" if gateway_flow in ["order", "payment_link"] else "AutoPay Mandate",
             "payment_gateway": (
                 "Cashfree Payment Links" if gateway_flow == "payment_link"
@@ -1159,6 +1171,7 @@ class CashfreeService:
             "order_id": order_id,
             "subscription_id": order_id,
             "cf_link_id": cf_link_id,
+            "gateway_flow": gateway_flow,
             "api_transaction_no": order_id,
             "user_id": user_id,
             "customer_id": user_id,
@@ -1348,11 +1361,13 @@ class CashfreeService:
                     payment_provider="cashfree",
                 )
             if subscription:
+                sub_flow = str(subscription.get("gateway_flow") or "").lower()
+                paid_sub_status = "ACTIVE" if sub_flow == "subscription" else "PAID"
                 await db["payment_subscriptions"].update_one(
                     {"$or": [{"subscription_id": canonical_id}, {"order_id": canonical_id}]},
                     {
                         "$set": {
-                            "status": "ACTIVE",
+                            "status": paid_sub_status,
                             "auth_status": auth_details.get("authorization_status", "SUCCESS"),
                             "cf_subscription_id": sub_data.get("cf_subscription_id") or str(payment_data.get("cf_payment_id") or subscription.get("cf_subscription_id") or ""),
                             "cf_link_id": cf_link_id or subscription.get("cf_link_id"),
@@ -1446,7 +1461,8 @@ class CashfreeService:
     @classmethod
     async def get_subscription_status(cls, db, subscription_id: str, current_user_id: str) -> Dict[str, Any]:
         """
-        Fetches subscription status from DB and syncs with Cashfree if needed.
+        Fetches subscription / order / payment-link status from DB and syncs with Cashfree live API.
+        Strictly prevents unpaid Cashfree Orders/Payment Links ("ACTIVE" state) from marking transactions as paid.
         """
         record = await db["payment_subscriptions"].find_one({
             "$or": [{"subscription_id": subscription_id}, {"order_id": subscription_id}]
@@ -1457,12 +1473,49 @@ class CashfreeService:
             })
             if not tx_fallback:
                 raise HTTPException(status_code=404, detail="Subscription or Order not found")
-            if tx_fallback["user_id"] != str(current_user_id):
+            if str(tx_fallback.get("user_id")) != str(current_user_id):
                 raise HTTPException(status_code=403, detail="Not authorized to view this transaction")
+
+            # If transaction was created via Finunique Payin fallback, verify with Finunique instead of Cashfree
+            if str(tx_fallback.get("payment_provider") or "").lower() == "finunique":
+                from app.services.payin_service import PayinService
+                v_res = await PayinService.verify_payment_with_provider(db, subscription_id)
+                refreshed_tx = await db["payment_transactions"].find_one({"order_id": subscription_id}) or tx_fallback
+                is_paid_fin = bool(v_res.get("verified") or refreshed_tx.get("status") == "success")
+                return {
+                    "success": is_paid_fin,
+                    "subscription_id": subscription_id,
+                    "order_id": subscription_id,
+                    "status": "ACTIVE" if is_paid_fin else str(refreshed_tx.get("status", "PENDING")).upper(),
+                    "auth_amount": refreshed_tx.get("amount", 0.0),
+                    "recurring_amount": refreshed_tx.get("amount", 0.0),
+                    "amount": refreshed_tx.get("amount", 0.0),
+                    "base_amount": refreshed_tx.get("base_amount"),
+                    "gst_amount": refreshed_tx.get("gst_amount"),
+                    "gst_rate": refreshed_tx.get("gst_rate"),
+                    "plan_id": refreshed_tx.get("plan_id"),
+                    "plan_name": refreshed_tx.get("plan_name"),
+                    "billing_cycle": refreshed_tx.get("billing_cycle"),
+                    "customer_email": refreshed_tx.get("user_email"),
+                    "verified": is_paid_fin,
+                    "message": v_res.get("message", "Synced Finunique payment status"),
+                }
+
+            inferred_flow = str(tx_fallback.get("gateway_flow") or "").lower()
+            if not inferred_flow:
+                gw_text = str(tx_fallback.get("payment_gateway") or "").lower()
+                if tx_fallback.get("cf_link_id") or "link" in gw_text:
+                    inferred_flow = "payment_link"
+                elif tx_fallback.get("cf_order_id") or "payment gateway" in gw_text:
+                    inferred_flow = "order"
+
             record = {
                 "user_id": tx_fallback["user_id"],
                 "subscription_id": subscription_id,
                 "order_id": subscription_id,
+                "cf_link_id": tx_fallback.get("cf_link_id"),
+                "cf_subscription_id": tx_fallback.get("cf_subscription_id"),
+                "gateway_flow": inferred_flow,
                 "plan_id": tx_fallback.get("plan_id"),
                 "plan_name": tx_fallback.get("plan_name"),
                 "billing_cycle": tx_fallback.get("billing_cycle", "monthly"),
@@ -1471,12 +1524,25 @@ class CashfreeService:
                 "base_amount": tx_fallback.get("base_amount"),
                 "gst_amount": tx_fallback.get("gst_amount"),
                 "gst_rate": tx_fallback.get("gst_rate"),
-                "status": tx_fallback.get("status", "pending").upper(),
-                "customer_email": tx_fallback.get("user_email")
+                "status": str(tx_fallback.get("status", "pending")).upper(),
+                "customer_email": tx_fallback.get("user_email"),
             }
 
-        if record["user_id"] != str(current_user_id):
+        if str(record.get("user_id")) != str(current_user_id):
             raise HTTPException(status_code=403, detail="Not authorized to view this subscription")
+
+        flow = str(record.get("gateway_flow") or "").lower()
+        is_link_flow = flow == "payment_link" or bool(record.get("cf_link_id"))
+        is_order_flow = flow == "order"
+        is_sub_flow = (
+            not is_link_flow
+            and not is_order_flow
+            and (
+                flow == "subscription"
+                or bool(record.get("cf_subscription_id"))
+                or str(subscription_id).startswith("SUB_")
+            )
+        )
 
         # Sync with Cashfree live API
         base_url = cls.get_base_url()
@@ -1485,18 +1551,6 @@ class CashfreeService:
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 cf_status = None
-                is_link_flow = (
-                    record.get("gateway_flow") == "payment_link"
-                    or bool(record.get("cf_link_id"))
-                )
-                is_sub_flow = (
-                    not is_link_flow
-                    and (
-                        record.get("gateway_flow") == "subscription"
-                        or bool(record.get("cf_subscription_id"))
-                        or str(subscription_id).startswith("SUB_")
-                    )
-                )
 
                 # 1. Check Payment Links API when flow is payment_link
                 if is_link_flow:
@@ -1505,7 +1559,7 @@ class CashfreeService:
                         cf_data_link = res_link.json()
                         link_stat = (cf_data_link.get("link_status") or "").upper()
                         if link_stat == "PAID":
-                            cf_status = "ACTIVE"
+                            cf_status = "PAID"
                             try:
                                 link_orders_res = await client.get(f"{base_url}/links/{subscription_id}/orders", headers=headers)
                                 if link_orders_res.status_code == 200:
@@ -1530,9 +1584,10 @@ class CashfreeService:
                         elif link_stat in ["EXPIRED", "CANCELLED"]:
                             cf_status = "FAILED"
                         else:
-                            cf_status = link_stat or "INITIALIZED"
+                            # Cashfree Payment Links return "ACTIVE" while still UNPAID — keep it PENDING!
+                            cf_status = "PENDING"
 
-                # 2. Prioritize checking Subscriptions API when flow is a recurring mandate
+                # 2. Check Subscriptions API ONLY when flow is truly a recurring mandate
                 if not cf_status and is_sub_flow:
                     res_sub = await client.get(f"{base_url}/subscriptions/{subscription_id}", headers=headers)
                     if res_sub.status_code == 200:
@@ -1542,14 +1597,17 @@ class CashfreeService:
                         auth_det = sub_details.get("authorization_details") or {}
                         auth_stat = (auth_det.get("authorization_status") or "").upper()
 
-                        if sub_stat in ["ACTIVE", "AUTHENTICATED", "PAID", "SUCCESS"] or auth_stat in ["SUCCESS", "ACTIVE"]:
+                        if (
+                            (sub_stat in ["ACTIVE", "AUTHENTICATED", "PAID", "SUCCESS"] and auth_stat not in ["PENDING", "INITIALIZED", "FAILED", "USER_DROPPED"])
+                            or auth_stat in ["SUCCESS", "ACTIVE", "AUTHORIZED"]
+                        ):
                             cf_status = "ACTIVE"
                         elif sub_stat in ["FAILED", "CANCELLED", "TERMINATED", "REJECTED", "EXPIRED"] or auth_stat in ["FAILED", "USER_DROPPED"]:
                             cf_status = "FAILED"
                         else:
-                            cf_status = sub_stat or auth_stat or "INITIALIZED"
+                            cf_status = "PENDING"
 
-                        if auth_det:
+                        if cf_status == "ACTIVE" and auth_det:
                             pay_method = auth_det.get("payment_method") or "AutoPay Mandate"
                             bank_ref = (
                                 auth_det.get("authorization_reference")
@@ -1562,20 +1620,14 @@ class CashfreeService:
                                 "cf_payment_id": auth_det.get("payment_id") or sub_details.get("cf_subscription_id")
                             }
 
-                # If not a subscription or Subscriptions check didn't return a status, check Orders API
+                # 3. Check Orders API (Cashfree returns order_status == "ACTIVE" while UNPAID!)
                 if not cf_status:
                     res_ord = await client.get(f"{base_url}/orders/{subscription_id}", headers=headers)
                     if res_ord.status_code == 200:
                         cf_data_ord = res_ord.json()
                         order_status = (cf_data_ord.get("order_status") or "").upper()
                         if order_status == "PAID":
-                            cf_status = "ACTIVE"
-                        elif order_status in ["EXPIRED", "TERMINATED", "FAILED"]:
-                            cf_status = "FAILED"
-                        else:
-                            cf_status = order_status
-
-                        if cf_status == "ACTIVE":
+                            cf_status = "PAID"
                             try:
                                 pay_res = await client.get(f"{base_url}/orders/{subscription_id}/payments", headers=headers)
                                 if pay_res.status_code == 200:
@@ -1587,14 +1639,10 @@ class CashfreeService:
                                         )
                             except Exception as pay_err:
                                 logger.warning("Could not fetch detailed payments for order %s: %s", subscription_id, pay_err)
-
-                # Fallback check Subscriptions API if not checked yet
-                if not cf_status and not is_sub_flow:
-                    res_sub_fb = await client.get(f"{base_url}/subscriptions/{subscription_id}", headers=headers)
-                    if res_sub_fb.status_code == 200:
-                        cf_data_sub = res_sub_fb.json()
-                        sub_details = cf_data_sub.get("subscription_details") or cf_data_sub
-                        cf_status = (sub_details.get("subscription_status") or sub_details.get("status") or "").upper()
+                        elif order_status in ["EXPIRED", "TERMINATED", "FAILED", "CANCELLED"]:
+                            cf_status = "FAILED"
+                        else:
+                            cf_status = "PENDING"
 
                 prev_status = record.get("status")
                 if cf_status:
@@ -1604,8 +1652,9 @@ class CashfreeService:
                             {"$set": {"status": cf_status, "updated_at": datetime.now(timezone.utc)}}
                         )
                         record["status"] = cf_status
-                    # Automatically activate plan in subscription collection
-                    if cf_status in ["ACTIVE", "AUTHENTICATED", "PAID", "SUCCESS"]:
+
+                    paid_states = ["ACTIVE", "AUTHENTICATED", "PAID", "SUCCESS"] if is_sub_flow else ["PAID", "SUCCESS"]
+                    if cf_status in paid_states:
                         plan_id_val = (record.get("plan_id") or "").upper().strip()
                         if plan_id_val in PLANS:
                             await SubscriptionService.upgrade_plan(
@@ -1622,7 +1671,8 @@ class CashfreeService:
         except Exception as e:
             logger.warning("Could not sync live Cashfree subscription status: %s", e)
 
-        is_active = (record.get("status") in ["ACTIVE", "AUTHENTICATED", "PAID", "SUCCESS"])
+        final_paid_states = ["ACTIVE", "AUTHENTICATED", "PAID", "SUCCESS"] if is_sub_flow else ["PAID", "SUCCESS"]
+        is_active = (record.get("status") in final_paid_states)
         now = datetime.now(timezone.utc)
         if is_active:
             try:
@@ -1670,7 +1720,7 @@ class CashfreeService:
             "subscription_id": subscription_id,
             "order_id": subscription_id,
             "cf_subscription_id": record.get("cf_subscription_id"),
-            "status": "ACTIVE" if is_active else record.get("status", "INITIALIZED"),
+            "status": "ACTIVE" if is_active else record.get("status", "PENDING"),
             "auth_amount": record.get("auth_amount", record.get("recurring_amount", 0.0)),
             "recurring_amount": record.get("recurring_amount", 0.0),
             "amount": record.get("recurring_amount", record.get("auth_amount", 0.0)),
@@ -1685,5 +1735,5 @@ class CashfreeService:
             "customer_email": record.get("customer_email"),
             "auth_status": record.get("auth_status"),
             "verified": is_active,
-            "message": "Subscription is active" if is_active else f"Subscription status: {record.get('status', 'INITIALIZED')}"
+            "message": "Subscription is active" if is_active else f"Payment status: {record.get('status', 'PENDING')}"
         }
