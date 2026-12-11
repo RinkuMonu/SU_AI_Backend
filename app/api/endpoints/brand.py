@@ -14,6 +14,7 @@ from app.services.brand_service import (
     create_brand_kit,
     get_brand_kit,
     get_brand_kit_by_owner,
+    get_brand_kits_by_owner,
     get_brand_kit_autofill_data,
     update_brand_kit,
     save_brand_kit_submission,
@@ -125,6 +126,24 @@ async def create_or_save_brand(
         "completed_sections": brand.get("completed_sections", []),
         "pending_sections": brand.get("pending_sections", []),
         "data": brand
+    }
+
+
+@router.get("/list", operation_id="brand_list_my_kits")
+@router.get("/all", operation_id="brand_all_my_kits")
+async def list_my_brand_kits(
+    current_user: CurrentUser = Depends(get_current_user),
+    db=Depends(get_database)
+):
+    """
+    Lists all Brand Kits created by the authenticated user (newest updated first).
+    """
+    owner_id = str(current_user["id"])
+    brands = await get_brand_kits_by_owner(db, owner_id)
+    return {
+        "success": True,
+        "message": "Brand Kits fetched successfully",
+        "data": brands
     }
 
 
