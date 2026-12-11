@@ -1,9 +1,10 @@
 """Business-Influencer Marketplace Connection API endpoints."""
 
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from pydantic import BaseModel
 
-from app.core.security import CurrentUser, get_current_user, require_businessman, require_influencer
+from app.core.security import CurrentUser, get_current_user, require_admin, require_businessman, require_influencer
 from app.schemas.marketplace import (
     BusinessRespondPayload,
     CollaborationRequestCreate,
@@ -18,10 +19,43 @@ from app.services.influencer_dashboard_service import (
     sanitize_string_list,
 )
 from app.services.marketplace_service import MarketplaceService
+from app.services.marketplace_agreement_service import (
+    MarketplaceAgreementService,
+    PLATFORM_FEE_TAX_INR,
+    PLATFORM_SERVICE_FEE_INR,
+    PLATFORM_TOTAL_FEE_INR,
+)
 from app.core.database import get_database
 
 router = APIRouter(tags=["Marketplace Connection"])
 notifications_router = APIRouter(tags=["User Notifications"])
+
+
+class SignAgreementPayload(BaseModel):
+    signer_name: str
+    declaration_accepted: bool = True
+    signer_title: Optional[str] = None
+    signature_image: Optional[str] = None
+
+
+class DeclineAgreementPayload(BaseModel):
+    reason: str
+
+
+class PaymentVerifyPayload(BaseModel):
+    order_id: str
+    payment_id: Optional[str] = None
+    signature: Optional[str] = None
+
+
+class AdminReviewAgreementPayload(BaseModel):
+    action: str
+    notes: Optional[str] = None
+
+
+class AdminResolveDisputePayload(BaseModel):
+    action: str
+    resolution_notes: str
 
 
 # =====================================================================
@@ -31,6 +65,137 @@ notifications_router = APIRouter(tags=["User Notifications"])
 @router.get("/categories")
 async def get_marketplace_categories():
     return {"success": True, "data": STANDARD_BUSINESS_CATEGORIES}
+
+
+@router.get("/service-fee")
+async def get_marketplace_service_fee():
+    return {
+        "success": True,
+        "data": {
+            "service_fee": PLATFORM_SERVICE_FEE_INR,
+            "currency": "INR",
+            "tax_percentage": 18,
+            "tax_amount": PLATFORM_FEE_TAX_INR,
+            "total_fee": PLATFORM_TOTAL_FEE_INR,
+            "fee_description": "Platform Escrow & Contract Protection Fee (₹200 base + 18% GST)",
+        },
+    }
+
+
+@router.get("/agreements")
+async def list_my_marketplace_agreements(
+    status_filter: Optional[str] = Query(None, alias="status"),
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    role = str(getattr(current_user, "role", "") or "").lower()
+    items = await MarketplaceAgreementService.list_my_agreements(
+        user_id=str(current_user.id),
+        user_role=role,
+        status_filter=status_filter,
+    )
+    return {"success": True, "data": items, "agreements": items}
+
+
+@router.get("/agreements/{agreement_number}/pdf")
+async def download_agreement_pdf_by_number(
+    agreement_number: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    db = get_database()
+    ag = await db["marketplace_agreements"].find_one({"agreement_number": agreement_number})
+    if not ag:
+        raise HTTPException(status_code=404, detail="Agreement not found")
+    role = str(getattr(current_user, "role", "") or "").lower()
+    await MarketplaceAgreementService.authorize_request_participant(
+        str(ag.get("hiring_request_id") or ""),
+        str(current_user.id),
+        role,
+        db,
+    )
+    pdf_bytes = MarketplaceAgreementService.render_agreement_pdf(ag)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="Agreement_{agreement_number}.pdf"'},
+    )
+
+
+@router.get("/earnings")
+async def get_creator_marketplace_earnings(
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    data = await MarketplaceAgreementService.get_wallet_and_earnings(str(current_user.id))
+    return {"success": True, "data": data}
+
+
+@router.get("/wallet")
+async def get_creator_marketplace_wallet(
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    data = await MarketplaceAgreementService.get_wallet_and_earnings(str(current_user.id))
+    return {"success": True, "data": data}
+
+
+# =====================================================================
+# ADMIN MARKETPLACE OVERSIGHT & AGREEMENT APPROVALS
+# =====================================================================
+
+@router.get("/admin/overview")
+async def get_admin_marketplace_overview(
+    current_user: CurrentUser = Depends(require_admin),
+):
+    data = await MarketplaceAgreementService.get_admin_overview()
+    return {"success": True, "data": data}
+
+
+@router.get("/admin/hiring-requests")
+async def get_admin_hiring_requests(
+    status_filter: Optional[str] = Query(None, alias="status"),
+    current_user: CurrentUser = Depends(require_admin),
+):
+    items = await MarketplaceAgreementService.list_admin_hiring_requests(status_filter=status_filter)
+    return {"success": True, "data": items}
+
+
+@router.post("/admin/hiring-requests/{request_id}/review-agreement")
+async def admin_review_marketplace_agreement(
+    request_id: str,
+    payload: AdminReviewAgreementPayload,
+    current_user: CurrentUser = Depends(require_admin),
+):
+    return await MarketplaceAgreementService.admin_review_agreement(
+        request_id=request_id,
+        action=payload.action,
+        notes=payload.notes,
+        admin_user_id=str(current_user.id),
+    )
+
+
+@router.post("/admin/hiring-requests/{request_id}/resolve-dispute")
+async def admin_resolve_marketplace_dispute(
+    request_id: str,
+    payload: AdminResolveDisputePayload,
+    current_user: CurrentUser = Depends(require_admin),
+):
+    return await MarketplaceAgreementService.admin_resolve_dispute(
+        request_id=request_id,
+        action=payload.action,
+        resolution_notes=payload.resolution_notes,
+        admin_user_id=str(current_user.id),
+    )
+
+
+@router.post("/admin/hiring-requests/{request_id}/release-payout-to-wallet")
+async def admin_release_marketplace_payout(
+    request_id: str,
+    notes: Optional[str] = Query(None),
+    current_user: CurrentUser = Depends(require_admin),
+):
+    return await MarketplaceAgreementService.admin_release_payout_to_wallet(
+        request_id=request_id,
+        notes=notes,
+        admin_user_id=str(current_user.id),
+    )
 
 
 @router.get("/discover")
@@ -204,7 +369,7 @@ async def list_incoming_collaboration_requests(
     current_user: CurrentUser = Depends(get_current_user),
 ):
     role = str(getattr(current_user, "role", "") or "").lower()
-    if role not in {"businessman", "business", "merchant", "brand", "influencer", "creator", "admin"}:
+    if role not in {"businessman", "business", "merchant", "brand", "influencer", "creator", "admin", "system_admin", "super_admin"}:
         raise HTTPException(status_code=403, detail="Role selection required to view collaborations.")
     res = await MarketplaceService.list_collaboration_requests(
         user_id=str(current_user.id),
@@ -227,7 +392,7 @@ async def list_sent_collaboration_requests(
     current_user: CurrentUser = Depends(get_current_user),
 ):
     role = str(getattr(current_user, "role", "") or "").lower()
-    if role not in {"businessman", "business", "merchant", "brand", "influencer", "creator", "admin"}:
+    if role not in {"businessman", "business", "merchant", "brand", "influencer", "creator", "admin", "system_admin", "super_admin"}:
         raise HTTPException(status_code=403, detail="Role selection required to view collaborations.")
     res = await MarketplaceService.list_collaboration_requests(
         user_id=str(current_user.id),
@@ -252,7 +417,7 @@ async def list_my_collaborations_and_requests(
     current_user: CurrentUser = Depends(get_current_user),
 ):
     role = str(getattr(current_user, "role", "") or "").lower()
-    if role not in {"businessman", "business", "merchant", "brand", "influencer", "creator", "admin"}:
+    if role not in {"businessman", "business", "merchant", "brand", "influencer", "creator", "admin", "system_admin", "super_admin"}:
         raise HTTPException(status_code=403, detail="Role selection required to view collaborations.")
     res = await MarketplaceService.list_collaboration_requests(
         user_id=str(current_user.id),
@@ -369,6 +534,176 @@ async def get_public_influencer_reviews(
 ):
     res = await MarketplaceService.list_influencer_reviews(influencer_id)
     return {"success": True, "data": res}
+
+
+# =====================================================================
+# 2B. BILATERAL AGREEMENTS, E-SIGNATURES, PDF EXPORT & ESCROW PAYMENTS
+# =====================================================================
+
+@router.post("/hiring/{request_id}/make-agreement")
+@router.post("/collaborations/{request_id}/make-agreement")
+async def make_marketplace_agreement(
+    request_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    role = str(getattr(current_user, "role", "") or "").lower()
+    return await MarketplaceAgreementService.make_agreement(
+        request_id=request_id,
+        user_id=str(current_user.id),
+        user_role=role,
+    )
+
+
+@router.get("/hiring/{request_id}/agreement")
+@router.get("/collaborations/{request_id}/agreement")
+async def get_marketplace_agreement(
+    request_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    role = str(getattr(current_user, "role", "") or "").lower()
+    return await MarketplaceAgreementService.get_agreement(
+        request_id=request_id,
+        user_id=str(current_user.id),
+        user_role=role,
+    )
+
+
+@router.post("/hiring/{request_id}/sign-agreement")
+@router.post("/collaborations/{request_id}/sign-agreement")
+async def sign_marketplace_agreement(
+    request_id: str,
+    payload: SignAgreementPayload,
+    raw_req: Request,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    role = str(getattr(current_user, "role", "") or "").lower()
+    client_ip = raw_req.client.host if raw_req.client else "127.0.0.1"
+    return await MarketplaceAgreementService.sign_agreement(
+        request_id=request_id,
+        signer_name=payload.signer_name,
+        declaration_accepted=payload.declaration_accepted,
+        signer_title=payload.signer_title,
+        signature_image=payload.signature_image,
+        ip_address=client_ip,
+        user_id=str(current_user.id),
+        user_role=role,
+    )
+
+
+@router.post("/hiring/{request_id}/decline-agreement")
+@router.post("/collaborations/{request_id}/decline-agreement")
+async def decline_marketplace_agreement(
+    request_id: str,
+    payload: DeclineAgreementPayload,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    role = str(getattr(current_user, "role", "") or "").lower()
+    return await MarketplaceAgreementService.decline_agreement(
+        request_id=request_id,
+        reason=payload.reason,
+        user_id=str(current_user.id),
+        user_role=role,
+    )
+
+
+@router.get("/hiring/{request_id}/agreement/audit")
+@router.get("/collaborations/{request_id}/agreement/audit")
+async def get_marketplace_agreement_audit(
+    request_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    role = str(getattr(current_user, "role", "") or "").lower()
+    audit = await MarketplaceAgreementService.get_agreement_audit(
+        request_id=request_id,
+        user_id=str(current_user.id),
+        user_role=role,
+    )
+    return {"success": True, "data": audit}
+
+
+@router.get("/hiring/{request_id}/agreement/pdf")
+@router.get("/collaborations/{request_id}/agreement/pdf")
+async def download_marketplace_agreement_pdf(
+    request_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    role = str(getattr(current_user, "role", "") or "").lower()
+    _, ag, _ = await MarketplaceAgreementService.ensure_agreement_for_request(
+        request_id=request_id,
+        user_id=str(current_user.id),
+        user_role=role,
+    )
+    pdf_bytes = MarketplaceAgreementService.render_agreement_pdf(ag)
+    agr_num = ag.get("agreement_number") or request_id
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="Agreement_{agr_num}.pdf"'},
+    )
+
+
+@router.post("/hiring/{request_id}/pay-hire-fee")
+async def pay_marketplace_hire_fee(
+    request_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    role = str(getattr(current_user, "role", "") or "").lower()
+    order = await MarketplaceAgreementService.initiate_payment_order(
+        request_id=request_id,
+        payment_type="hire_influencer_fee",
+        user_id=str(current_user.id),
+        user_role=role,
+    )
+    return {"success": True, **order, "message": "Hiring fee order created."}
+
+
+@router.post("/hiring/{request_id}/verify-hire-fee")
+async def verify_marketplace_hire_fee(
+    request_id: str,
+    payload: PaymentVerifyPayload,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    role = str(getattr(current_user, "role", "") or "").lower()
+    return await MarketplaceAgreementService.verify_payment_order(
+        request_id=request_id,
+        order_id=payload.order_id,
+        payment_id=payload.payment_id,
+        payment_type="hire_influencer_fee",
+        user_id=str(current_user.id),
+        user_role=role,
+    )
+
+
+@router.post("/hiring/{request_id}/payment/create")
+async def create_marketplace_escrow_payment(
+    request_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    role = str(getattr(current_user, "role", "") or "").lower()
+    order = await MarketplaceAgreementService.initiate_payment_order(
+        request_id=request_id,
+        payment_type="escrow_deposit",
+        user_id=str(current_user.id),
+        user_role=role,
+    )
+    return {"success": True, "data": order}
+
+
+@router.post("/hiring/{request_id}/payment/verify")
+async def verify_marketplace_escrow_payment(
+    request_id: str,
+    payload: PaymentVerifyPayload,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    role = str(getattr(current_user, "role", "") or "").lower()
+    return await MarketplaceAgreementService.verify_payment_order(
+        request_id=request_id,
+        order_id=payload.order_id,
+        payment_id=payload.payment_id,
+        payment_type="escrow_deposit",
+        user_id=str(current_user.id),
+        user_role=role,
+    )
 
 
 # =====================================================================

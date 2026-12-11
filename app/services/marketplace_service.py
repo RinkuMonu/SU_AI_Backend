@@ -1572,6 +1572,19 @@ class MarketplaceService:
             await cls._ensure_collaboration_conversation(updated_hr, actor_user_id, database)
             updated_hr = await database["hiring_requests"].find_one({"_id": hr["_id"]})
 
+        if next_status == "ACCEPTED":
+            try:
+                from app.services.marketplace_agreement_service import MarketplaceAgreementService
+                await MarketplaceAgreementService.ensure_agreement_for_request(
+                    request_id=str(updated_hr["_id"]),
+                    user_id=actor_user_id,
+                    user_role=participant_role,
+                    db=database,
+                )
+                updated_hr = await database["hiring_requests"].find_one({"_id": hr["_id"]})
+            except Exception as exc:
+                logger.warning("Auto-agreement generation skipped for %s: %s", hr["_id"], exc)
+
         # Notifications + activity
         camp_title = updated_hr.get("campaign_title") or updated_hr.get("campaign_name") or "Collaboration"
         biz_name = updated_hr.get("business_name") or "Business"
@@ -1608,8 +1621,12 @@ class MarketplaceService:
         user_role: str,
         database: Any,
     ) -> Tuple[Dict[str, Any], str]:
-        oid = validate_object_id(request_id, "collaboration_id")
-        hr = await database["hiring_requests"].find_one({"_id": oid})
+        from app.services.marketplace_agreement_service import MarketplaceAgreementService
+
+        hr = await MarketplaceAgreementService.find_hiring_request(request_id, database)
+        if not hr:
+            oid = validate_object_id(request_id, "collaboration_id")
+            hr = await database["hiring_requests"].find_one({"_id": oid})
         if not hr:
             raise HTTPException(status_code=404, detail="Collaboration request not found")
 
@@ -1626,7 +1643,7 @@ class MarketplaceService:
             if biz and cls._extract_business_owner_id(biz) == uid_str:
                 is_business = True
 
-        is_admin = (user_role or "").lower() == "admin"
+        is_admin = (user_role or "").lower() in {"admin", "system_admin", "super_admin"}
         if not (is_influencer or is_business or is_admin):
             raise HTTPException(
                 status_code=403,
@@ -1908,10 +1925,24 @@ class MarketplaceService:
         recipient_uid = str(hr_doc.get("recipient_user_id") or (hirer_id if doc_dir == "INFLUENCER_TO_BUSINESS" else inf_uid))
         recipient_role = str(hr_doc.get("recipient_role") or ("business" if doc_dir == "INFLUENCER_TO_BUSINESS" else "influencer"))
 
+        hr_key = str(hr_doc.get("hiring_request_id") or hr_id)
+        ag_doc = await db["marketplace_agreements"].find_one(
+            {"hiring_request_id": {"$in": list({hr_key, hr_id})}}
+        )
+        comp_amount = float(
+            hr_doc.get("proposed_compensation")
+            or hr_doc.get("agreed_budget")
+            or hr_doc.get("proposed_budget")
+            or 0.0
+        )
+        ag_sigs = (ag_doc.get("signatures") or {}) if ag_doc else {}
+        hirer_sig_info = ag_sigs.get("hirer") or {}
+        inf_sig_info = ag_sigs.get("influencer") or {}
+
         return {
             "id": hr_id,
-            "request_id": str(hr_doc.get("request_id") or hr_id),
-            "hiring_request_id": hr_id,
+            "request_id": str(hr_doc.get("request_id") or hr_key),
+            "hiring_request_id": hr_key,
             "collaboration_id": str(hr_doc.get("collaboration_id") or hr_id),
             "direction": doc_dir,
             "initiator_user_id": initiator_uid,
@@ -1920,6 +1951,8 @@ class MarketplaceService:
             "recipient_role": recipient_role,
             "business_id": biz_info["id"] or biz_id,
             "hirer_id": hirer_id,
+            "hirer_name": hr_doc.get("hirer_name") or biz_info["business_name"],
+            "hirer_email": hr_doc.get("hirer_email") or "",
             "business_name": biz_info["business_name"],
             "business": biz_info,
             "influencer_id": str(hr_doc.get("influencer_id") or inf_uid),
@@ -1931,11 +1964,19 @@ class MarketplaceService:
             "campaign_title": hr_doc.get("campaign_title") or hr_doc.get("campaign_name") or "",
             "campaign_name": hr_doc.get("campaign_title") or hr_doc.get("campaign_name") or "",
             "campaign_description": hr_doc.get("campaign_description") or hr_doc.get("campaign_objectives") or "",
+            "campaign_objectives": hr_doc.get("campaign_objectives") or hr_doc.get("campaign_description") or "",
+            "product_or_service": hr_doc.get("product_or_service") or "Influencer Marketing & Promotion",
             "collaboration_type": hr_doc.get("collaboration_type"),
             "deliverables": hr_doc.get("deliverables") or [],
+            "social_platform": (hr_doc.get("platforms") or [hr_doc.get("social_platform") or "Instagram"])[0],
             "platforms": hr_doc.get("platforms") or ([hr_doc["social_platform"]] if hr_doc.get("social_platform") else ["Instagram"]),
-            "proposed_budget": float(hr_doc.get("proposed_budget") or hr_doc.get("proposed_compensation") or 0.0),
-            "agreed_budget": float(hr_doc.get("agreed_budget") or hr_doc.get("proposed_budget") or hr_doc.get("proposed_compensation") or 0.0),
+            "proposed_budget": comp_amount,
+            "proposed_compensation": comp_amount,
+            "agreed_budget": comp_amount,
+            "platform_fee": float(hr_doc.get("platform_fee") or 200.0),
+            "platform_fee_tax": float(hr_doc.get("platform_fee_tax") or 36.0),
+            "total_platform_fee": float(hr_doc.get("total_platform_fee") or 236.0),
+            "total_payable": float(hr_doc.get("total_payable") or (comp_amount + 236.0)),
             "currency": hr_doc.get("currency") or "INR",
             "expected_timeline": hr_doc.get("expected_timeline"),
             "start_date": hr_doc.get("start_date") or hr_doc.get("proposed_start_date"),
@@ -1944,7 +1985,26 @@ class MarketplaceService:
             "proposed_end_date": hr_doc.get("proposed_end_date") or hr_doc.get("end_date"),
             "additional_requirements": hr_doc.get("additional_requirements") or hr_doc.get("additional_notes") or hr_doc.get("special_instructions"),
             "additional_notes": hr_doc.get("additional_notes") or hr_doc.get("additional_requirements") or hr_doc.get("special_instructions"),
+            "revision_requirements": hr_doc.get("revision_requirements") or "Up to 2 creative revisions included (5-day acceptance policy).",
+            "special_instructions": hr_doc.get("special_instructions") or hr_doc.get("additional_notes"),
             "status": st,
+            "fee_paid": bool(hr_doc.get("fee_paid") or hr_doc.get("hire_fee_paid")),
+            "hire_fee_paid": bool(hr_doc.get("hire_fee_paid") or hr_doc.get("fee_paid")),
+            "payment_id": hr_doc.get("payment_id"),
+            "order_id": hr_doc.get("order_id"),
+            "payment_status": hr_doc.get("payment_status"),
+            "wallet_disbursed": bool(hr_doc.get("wallet_disbursed")),
+            "agreement_number": (ag_doc.get("agreement_number") if ag_doc else None) or hr_doc.get("agreement_number"),
+            "agreement_version": (ag_doc.get("version") if ag_doc else None) or hr_doc.get("agreement_version") or "1.0",
+            "agreement_status": (ag_doc.get("status") if ag_doc else None) or hr_doc.get("agreement_status"),
+            "hirer_signed": bool(hirer_sig_info.get("signed") or hr_doc.get("hirer_signed")),
+            "influencer_signed": bool(inf_sig_info.get("signed") or hr_doc.get("influencer_signed")),
+            "hirer_signed_at": hirer_sig_info.get("signed_at") or hr_doc.get("hirer_signed_at"),
+            "influencer_signed_at": inf_sig_info.get("signed_at") or hr_doc.get("influencer_signed_at"),
+            "hirer_signature_hash": hirer_sig_info.get("signature_hash") or hr_doc.get("hirer_signature_hash"),
+            "influencer_signature_hash": inf_sig_info.get("signature_hash") or hr_doc.get("influencer_signature_hash"),
+            "admin_approval": (ag_doc.get("admin_approval") if ag_doc else None) or hr_doc.get("admin_approval"),
+            "rejection_reason": (ag_doc.get("rejection_reason") if ag_doc else None) or hr_doc.get("rejection_reason"),
             "awaiting_response_from": awaiting if st in {"PENDING", "NEGOTIATION"} else hr_doc.get("awaiting_response_from"),
             "negotiation_round": int(hr_doc.get("negotiation_round") or 0),
             "counterproposal": hr_doc.get("counterproposal"),

@@ -111,6 +111,8 @@ class BrandBase(BaseModel):
     completion_percentage: Optional[int] = 0
     completed_sections: Optional[List[str]] = Field(default_factory=list)
     pending_sections: Optional[List[str]] = Field(default_factory=list)
+    brand_id: Optional[str] = None
+    create_new: Optional[bool] = False
 
     @model_validator(mode="after")
     def sync_description_and_name(self):

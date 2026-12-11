@@ -12,6 +12,17 @@ QUALIFYING_PAID_PLANS = {
 
 class SubscriptionService:
     @staticmethod
+    def _serialize_datetimes(obj: Any) -> Any:
+        if isinstance(obj, datetime):
+            dt = obj if obj.tzinfo is not None else obj.replace(tzinfo=timezone.utc)
+            return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        if isinstance(obj, dict):
+            return {k: SubscriptionService._serialize_datetimes(v) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [SubscriptionService._serialize_datetimes(v) for v in obj]
+        return obj
+
+    @staticmethod
     def _uid_query(uid: str):
         s = str(uid or "").strip()
         if ObjectId.is_valid(s):
@@ -577,7 +588,7 @@ class SubscriptionService:
         history = []
         async for doc in cursor:
             doc["id"] = str(doc.pop("_id"))
-            history.append(doc)
+            history.append(SubscriptionService._serialize_datetimes(doc))
         return history
 
     @staticmethod
@@ -619,7 +630,7 @@ class SubscriptionService:
                 tx["provider_reference"] = tx.get("external_transaction_id") or tx.get("order_id")
             if not tx.get("completed_at"):
                 tx["completed_at"] = tx.get("verified_at") or (tx.get("updated_at") if tx.get("status") in ["success", "failed", "cancelled", "expired"] else None)
-            transactions.append(tx)
+            transactions.append(SubscriptionService._serialize_datetimes(tx))
 
         # 4. Credit summary and recent ledger
         from app.services.credit_service import CreditService
@@ -628,9 +639,9 @@ class SubscriptionService:
 
         return {
             "user_id": user_id,
-            "current_subscription": sub,
+            "current_subscription": SubscriptionService._serialize_datetimes(sub),
             "subscription_history": sub_history,
             "payment_transactions": transactions,
-            "credit_summary": credit_summary,
-            "credit_transactions": credit_history
+            "credit_summary": SubscriptionService._serialize_datetimes(credit_summary),
+            "credit_transactions": SubscriptionService._serialize_datetimes(credit_history)
         }
