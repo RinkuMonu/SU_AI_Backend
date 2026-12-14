@@ -41,6 +41,7 @@ class GenerateContentRequest(BaseModel):
         description="Marketing objective (product_promotion, sale, brand_awareness, lead_generation, etc.)"
     )
     language: str = "English"
+    aspect_ratio: Optional[str] = "1:1"
     additional_instruction: Optional[str] = None
     reference_images: Optional[List[str]] = Field(default_factory=list)
 

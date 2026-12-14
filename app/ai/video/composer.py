@@ -193,7 +193,16 @@ class VideoComposer:
                     return local_target
         except Exception as e:
             logger.warning(f"Could not download fallback image: {e}")
-        return None
+        return self._create_solid_backdrop(os.path.join(self.temp_dir, "fallback_backdrop.jpg"))
+
+    def _create_solid_backdrop(self, target_path: str) -> str:
+        """Creates a clean 9:16 dark gradient backdrop image when no visual asset is available."""
+        if os.path.exists(target_path):
+            return target_path
+        os.makedirs(os.path.dirname(target_path), exist_ok=True)
+        img = Image.new("RGB", (1080, 1920), (15, 12, 36))
+        img.save(target_path, format="JPEG", quality=90)
+        return target_path
 
     async def _resolve_image_path(self, image_url_or_path: str, temp_prefix: str, product_name: str = "general") -> str:
         if not image_url_or_path:
@@ -267,9 +276,16 @@ class VideoComposer:
                 return c
         return self.bgm_path
 
-    def _get_camera_motion_filter(self, motion_type: str, frames: int, fps: int = 30) -> str:
+    def _get_camera_motion_filter(
+        self,
+        motion_type: str,
+        frames: int,
+        fps: int = 30,
+        target_w: int = 720,
+        target_h: int = 1280,
+    ) -> str:
         """
-        Generates genuine cinematic camera motions in 9:16 vertical orientation:
+        Generates genuine cinematic camera motions for the target video orientation:
         1. lateral_dolly_right: Smooth horizontal tracking pan right
         2. lateral_dolly_left: Smooth horizontal tracking pan left
         3. push_in: Controlled cinematic push towards hero focal center
@@ -279,34 +295,35 @@ class VideoComposer:
         7. arc_glide: Curved orbital gimbal glide
         """
         m = (motion_type or "").lower().replace("-", "_").replace(" ", "_")
+        size = f"{target_w}x{target_h}"
 
         if "push" in m or "dolly_in" in m or "zoom_in" in m:
             # Cinematic Push-In (Smooth sinusoidal deceleration towards product center)
-            return f"zoompan=z='min(1.04+0.18*(sin(PI/2*on/{frames})),1.22)':x='(iw-iw/zoom)*0.50':y='(ih-ih/zoom)*0.42':d={frames}:s=720x1280:fps={fps}"
+            return f"zoompan=z='min(1.04+0.18*(sin(PI/2*on/{frames})),1.22)':x='(iw-iw/zoom)*0.50':y='(ih-ih/zoom)*0.42':d={frames}:s={size}:fps={fps}"
 
         elif "left" in m or "dolly_left" in m or "pan_left" in m:
             # Lateral Dolly Left
-            return f"zoompan=z='1.14':x='(iw-iw/zoom)*(0.85-0.70*(sin(PI/2*on/{frames})))':y='(ih-ih/zoom)*0.45':d={frames}:s=720x1280:fps={fps}"
+            return f"zoompan=z='1.14':x='(iw-iw/zoom)*(0.85-0.70*(sin(PI/2*on/{frames})))':y='(ih-ih/zoom)*0.45':d={frames}:s={size}:fps={fps}"
 
         elif "macro" in m or "detail" in m or "texture" in m:
             # Macro Craftsmanship Diagonal Drift
-            return f"zoompan=z='1.28':x='(iw-iw/zoom)*(0.20+0.55*(on/{frames}))':y='(ih-ih/zoom)*(0.30+0.35*(on/{frames}))':d={frames}:s=720x1280:fps={fps}"
+            return f"zoompan=z='1.28':x='(iw-iw/zoom)*(0.20+0.55*(on/{frames}))':y='(ih-ih/zoom)*(0.30+0.35*(on/{frames}))':d={frames}:s={size}:fps={fps}"
 
         elif "pedestal" in m or "tilt" in m or "crane" in m or "low_angle" in m or "upward" in m:
             # Low-angle Pedestal Crane Reveal (rising from bottom to top)
-            return f"zoompan=z='1.12':x='(iw-iw/zoom)*0.50':y='(ih-ih/zoom)*(0.85-0.70*(sin(PI/2*on/{frames})))':d={frames}:s=720x1280:fps={fps}"
+            return f"zoompan=z='1.12':x='(iw-iw/zoom)*0.50':y='(ih-ih/zoom)*(0.85-0.70*(sin(PI/2*on/{frames})))':d={frames}:s={size}:fps={fps}"
 
         elif "pull" in m or "pull_out" in m or "dolly_out" in m or "reveal" in m:
             # Smooth Pull-Out Reveal
-            return f"zoompan=z='max(1.20-0.14*(sin(PI/2*on/{frames})),1.04)':x='(iw-iw/zoom)*0.50':y='(ih-ih/zoom)*0.40':d={frames}:s=720x1280:fps={fps}"
+            return f"zoompan=z='max(1.20-0.14*(sin(PI/2*on/{frames})),1.04)':x='(iw-iw/zoom)*0.50':y='(ih-ih/zoom)*0.40':d={frames}:s={size}:fps={fps}"
 
         elif "orbit" in m or "arc" in m or "gimbal" in m:
             # Orbital Gimbal Arc
-            return f"zoompan=z='1.10+0.06*sin(PI*on/{frames})':x='(iw-iw/zoom)*(0.5+0.35*cos(PI*on/{frames}))':y='(ih-ih/zoom)*(0.45+0.25*sin(PI*on/{frames}))':d={frames}:s=720x1280:fps={fps}"
+            return f"zoompan=z='1.10+0.06*sin(PI*on/{frames})':x='(iw-iw/zoom)*(0.5+0.35*cos(PI*on/{frames}))':y='(ih-ih/zoom)*(0.45+0.25*sin(PI*on/{frames}))':d={frames}:s={size}:fps={fps}"
 
         else:
             # Default: Lateral Dolly Right (Smooth horizontal tracking glide)
-            return f"zoompan=z='1.14':x='(iw-iw/zoom)*(0.15+0.70*(sin(PI/2*on/{frames})))':y='(ih-ih/zoom)*0.45':d={frames}:s=720x1280:fps={fps}"
+            return f"zoompan=z='1.14':x='(iw-iw/zoom)*(0.15+0.70*(sin(PI/2*on/{frames})))':y='(ih-ih/zoom)*0.45':d={frames}:s={size}:fps={fps}"
 
     async def compose_reel(
         self,
@@ -321,6 +338,7 @@ class VideoComposer:
         captions_enabled: bool = True,
         voiceover_mode: str = "ai",
         font_family: str = None,
+        aspect_ratio: str = "9:16",
         **kwargs
     ) -> str:
         if not HAS_FFMPEG:
@@ -333,6 +351,14 @@ class VideoComposer:
         ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
         job_id = str(uuid.uuid4())
         fps = 30
+
+        ratio_map = {
+            "1:1": (1080, 1080),
+            "16:9": (1280, 720),
+            "9:16": (720, 1280),
+        }
+        target_w, target_h = ratio_map.get((aspect_ratio or "9:16").strip(), (720, 1280))
+        buf_w, buf_h = target_w * 2, target_h * 2
 
         scenes = []
         if script and hasattr(script, "scenes") and script.scenes:
@@ -380,24 +406,29 @@ class VideoComposer:
                 sc_motion = default_motions[i % len(default_motions)]
 
             # If Scene 2 represents macro/detail and we only have 1 input image, synthesize macro detail crop
-            if (i == 2 or "macro" in sc_motion or "texture" in sc_motion) and len(set(video_segments)) <= 1:
+            if (
+                local_img_path
+                and not local_img_path.lower().endswith((".mp4", ".mov", ".webm", ".mkv"))
+                and (i == 2 or "macro" in sc_motion or "texture" in sc_motion)
+                and len(set(video_segments)) <= 1
+            ):
                 macro_crop_path = os.path.join(self.temp_dir, f"{job_id}_macro_crop_{i}.jpg")
                 local_img_path = self._create_macro_detail_crop(local_img_path, macro_crop_path)
                 sc_motion = "macro_scan"
 
-            camera_filter = self._get_camera_motion_filter(sc_motion, frames, fps)
+            camera_filter = self._get_camera_motion_filter(sc_motion, frames, fps, target_w, target_h)
 
             scene_out_path = os.path.join(self.temp_dir, f"{job_id}_scene_{i}.mp4")
             scene_video_files.append(scene_out_path)
 
-            is_video = local_img_path.lower().endswith((".mp4", ".mov", ".webm", ".mkv"))
+            is_video = bool(local_img_path) and local_img_path.lower().endswith((".mp4", ".mov", ".webm", ".mkv"))
             fade_in_d = min(0.35, duration * 0.15)
             fade_out_st = max(0.0, duration - fade_in_d)
 
             if is_video:
-                # Video input: 9:16 vertical scale, color grade & boundary crossfade
+                # Video input: target aspect ratio scale, color grade & boundary crossfade
                 vf = (
-                    "[0:v]scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1,"
+                    f"[0:v]scale={target_w}:{target_h}:force_original_aspect_ratio=increase,crop={target_w}:{target_h},setsar=1,"
                     "eq=contrast=1.06:brightness=0.01:saturation=1.08,unsharp=5:5:0.6:5:5:0.0,vignette=PI/4,"
                     f"fade=t=in:st=0:d={fade_in_d},fade=t=out:st={fade_out_st}:d={fade_in_d}[v]"
                 )
@@ -414,10 +445,9 @@ class VideoComposer:
                     scene_out_path
                 ]
             else:
-                # Still image input: Full-bleed 9:16 vertical canvas with high-res subpixel camera motion
-                # Buffer image to 1440x2560 for smooth camera tracking without pixelation
+                # Still image input: Full-bleed target aspect ratio canvas with high-res subpixel camera motion
                 vf = (
-                    "[0:v]scale=1440:2560:force_original_aspect_ratio=increase,crop=1440:2560,setsar=1[buf];"
+                    f"[0:v]scale={buf_w}:{buf_h}:force_original_aspect_ratio=increase,crop={buf_w}:{buf_h},setsar=1[buf];"
                     f"[buf]{camera_filter}[mot];"
                     "[mot]eq=contrast=1.06:brightness=0.01:saturation=1.08,unsharp=5:5:0.6:5:5:0.0,vignette=PI/4,"
                     f"fade=t=in:st=0:d={fade_in_d},fade=t=out:st={fade_out_st}:d={fade_in_d},setsar=1[v]"

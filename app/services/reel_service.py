@@ -513,7 +513,8 @@ class ReelService:
                 product_name=product_name,
                 music_style=getattr(request, "music_style", "cinematic"),
                 captions_enabled=getattr(request, "captions_enabled", True),
-                voiceover_mode=voiceover_mode
+                voiceover_mode=voiceover_mode,
+                aspect_ratio=getattr(request, "aspect_ratio", "9:16") or "9:16"
             )
 
             if not final_video_url:

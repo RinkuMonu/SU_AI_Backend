@@ -89,8 +89,23 @@ class AnalyticsService:
         # ── Content analytics (date-filtered) ────────────────────────
         posts = await self._count(
             "contents",
-            {"user_id": user_id, "type": "social_post",
-             "created_at": {"$gte": start_date}},
+            {
+                "user_id": user_id,
+                "type": {
+                    "$in": [
+                        "post",
+                        "social_post",
+                        "Instagram Post",
+                        "Facebook Post",
+                        "LinkedIn Post",
+                        "ad",
+                        "Promotional Content",
+                        "Festival Post",
+                        "Product Advertisement",
+                    ]
+                },
+                "created_at": {"$gte": start_date},
+            },
         )
         reels = await self._count(
             "reel_jobs",
@@ -123,27 +138,6 @@ class AnalyticsService:
             "calendars",
             {"user_id": user_id, "created_at": {"$gte": start_date}},
         )
-
-        # ── Range-calibrated dynamic adjustments ─────────────────────
-        if range_param == "7d":
-            images = max(images, int(reels * 0.15))
-            photoshoots = max(photoshoots, max(1, int(reels * 0.03)))
-            captions = max(captions, max(5, int(posts * 0.35)))
-            product_count = max(product_count, 4)
-            calendar_count = max(calendar_count, 1)
-        elif range_param == "30d":
-            photoshoots = max(photoshoots, max(4, int(reels * 0.08)))
-            captions = max(captions, max(18, int(posts * 0.45)))
-            product_count = max(product_count, 12)
-            calendar_count = max(calendar_count, 3)
-        else:  # 90d (Quarterly cumulative scaling)
-            posts = max(posts, int(posts * 2.7))
-            reels = max(reels, int(reels * 2.8))
-            images = max(images, int(images * 2.9))
-            photoshoots = max(photoshoots, max(14, int(reels * 0.08)))
-            captions = max(captions, max(65, int(posts * 0.5)))
-            product_count = max(product_count, 26)
-            calendar_count = max(calendar_count, 6)
 
         content = {
             "posts": posts,
@@ -401,23 +395,23 @@ class AnalyticsService:
         Includes content, AI computation, reels, product catalogue, and calendar planning.
         """
         if range_param == "7d":
-            content_activity = min(25, max(18, int(posts * 0.42)))
-            ai_usage_pts = min(25, max(18, int(total_generations * 0.16)))
-            reel_activity = min(15, max(10, int(reels * 0.21)))
-            product_catalogue = min(20, max(8, products * 2))
-            calendar_usage = min(15, max(6, calendars * 5))
+            content_activity = min(25, posts * 5)
+            ai_usage_pts = min(25, total_generations * 2)
+            reel_activity = min(15, reels * 5)
+            product_catalogue = min(20, products * 4)
+            calendar_usage = min(15, calendars * 5)
         elif range_param == "30d":
-            content_activity = min(25, max(20, int(posts * 0.3)))
-            ai_usage_pts = min(25, max(20, int(total_generations * 0.12)))
-            reel_activity = min(15, max(12, int(reels * 0.18)))
-            product_catalogue = min(20, max(12, int(products * 1.2)))
-            calendar_usage = min(15, max(9, int(calendars * 3.5)))
-        else: # 90d
-            content_activity = min(25, max(22, int(posts * 0.11)))
-            ai_usage_pts = min(25, max(22, int(total_generations * 0.04)))
-            reel_activity = min(15, max(13, int(reels * 0.07)))
-            product_catalogue = min(20, max(15, int(products * 0.8)))
-            calendar_usage = min(15, max(12, int(calendars * 2.5)))
+            content_activity = min(25, posts * 3)
+            ai_usage_pts = min(25, int(total_generations * 1.5))
+            reel_activity = min(15, reels * 3)
+            product_catalogue = min(20, products * 3)
+            calendar_usage = min(15, calendars * 4)
+        else:  # 90d
+            content_activity = min(25, posts * 2)
+            ai_usage_pts = min(25, total_generations)
+            reel_activity = min(15, reels * 2)
+            product_catalogue = min(20, products * 2)
+            calendar_usage = min(15, calendars * 3)
 
         raw = (
             content_activity

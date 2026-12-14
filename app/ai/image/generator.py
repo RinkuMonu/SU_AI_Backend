@@ -946,9 +946,9 @@ class ImageGenerator:
         # 4. Fallback to Pollinations AI Image Engine (ultra-fast, photorealistic, no API key required)
         safe_prompt = urllib.parse.quote(final_prompt[:400])
         candidate_urls = [
-            f"https://image.pollinations.ai/prompt/{safe_prompt}?width={width}&height={height}&seed={seed}&nologo=true",
-            f"https://image.pollinations.ai/prompt/{safe_prompt}?width=1080&height=1080&seed={seed}&nologo=true",
-            f"https://image.pollinations.ai/prompt/{safe_prompt}?seed={seed}&nologo=true",
+            f"https://image.pollinations.ai/prompt/{safe_prompt}?width={width}&height={height}&seed={seed}&nologo=true&safe=true",
+            f"https://image.pollinations.ai/prompt/{safe_prompt}?width=1080&height=1080&seed={seed}&nologo=true&safe=true",
+            f"https://image.pollinations.ai/prompt/{safe_prompt}?seed={seed}&nologo=true&safe=true",
         ]
 
         headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}

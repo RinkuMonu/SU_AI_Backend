@@ -8,12 +8,23 @@ import random
 import httpx
 from PIL import Image
 
+from fastapi import HTTPException
 from app.core.config import settings
 from app.ai.prompts.post import build_post_prompt
 from app.ai.image.generator import ImageGenerator
 from app.utils.image_composer import ImageComposer
 
 _log = logging.getLogger(__name__)
+
+_UNSAFE_PROMPT_RE = re.compile(
+    r"\b(nude|nudity|naked|nsfw|porn|pornography|xxx|sex|sexual|erotic|topless|bottomless|lingerie|bikini\s+nude|boobs|breasts|nipple|genitals|hentai|explicit|fetish|stripper|undress)\b",
+    re.IGNORECASE,
+)
+
+_SFW_GUARD = (
+    "strictly safe for work, brand-safe commercial photography, modest and fully clothed, "
+    "no nudity, no NSFW, no explicit or suggestive content"
+)
 
 
 class PostGenerationService:
@@ -70,6 +81,7 @@ class PostGenerationService:
         manual_brand: dict | None = None,
         content_type: str = "post",
         product_images: list[str] | None = None,
+        aspect_ratio: str = "1:1",
     ) -> dict:
         if brand is None:
             brand = {}
@@ -79,6 +91,12 @@ class PostGenerationService:
             product = {}
         if not product and products:
             product = products[0]
+
+        if additional_instruction and _UNSAFE_PROMPT_RE.search(additional_instruction):
+            raise HTTPException(
+                status_code=400,
+                detail="Unsafe or explicit prompt is not allowed. Please use brand-safe commercial descriptions.",
+            )
 
         # Combine all product and reference images
         all_refs = []
@@ -263,6 +281,7 @@ class PostGenerationService:
                 color_str = ", ".join(m_colors) if isinstance(m_colors, list) else str(m_colors)
                 img_prompt = f"{img_prompt}, subtle color accents of {color_str}"
 
+            img_prompt = f"{img_prompt}, {_SFW_GUARD}"
             _log.info(f"Final image generation prompt: {img_prompt[:200]}...")
 
             image_gen = ImageGenerator()
@@ -270,7 +289,7 @@ class PostGenerationService:
             try:
                 img_res = await image_gen.generate(
                     prompt=img_prompt,
-                    aspect_ratio="1:1",
+                    aspect_ratio=aspect_ratio or "1:1",
                     seed=seed,
                     pil_refs=pil_refs
                 )

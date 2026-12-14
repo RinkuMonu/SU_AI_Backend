@@ -432,6 +432,7 @@ async def generate_post(
             use_brand_kit=request.use_brand_kit,
             manual_brand=manual_brand,
             content_type=clean_type,
+            aspect_ratio=request.aspect_ratio or "1:1",
         )
 
         # ---------------------------------

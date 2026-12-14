@@ -259,3 +259,16 @@ async def download_presentation(
         filename=filename,
         media_type=media_type,
     )
+
+
+@router.delete("/{presentation_id}")
+async def delete_presentation(
+    presentation_id: str,
+    pipeline: PPTPipelineService = Depends(get_pipeline_service),
+) -> dict:
+    """Delete a generated presentation by ID."""
+    try:
+        pipeline.delete_presentation(presentation_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"success": True, "presentation_id": presentation_id}

@@ -9,6 +9,7 @@ from typing import Callable, Dict, List, Tuple
 from PIL import Image, ImageDraw, ImageFont
 
 from tools.ppt_maker.core.themes import ThemePalette, get_dimensions, get_font_spec, get_theme
+from tools.ppt_maker.services.media_helper import load_media_images
 from tools.ppt_maker.schemas.ppt_schemas import (
     ChartData,
     PPTGenerationRequest,
@@ -137,6 +138,8 @@ class PreviewRendererService:
         }
 
         total = len(context.slides)
+        media_images = load_media_images(getattr(request, "media_urls", None))
+        media_idx = 0
         paths: List[Path] = []
         rendered_images: List[Image.Image] = []
         for slide in context.slides:
@@ -147,6 +150,21 @@ class PreviewRendererService:
 
             handler = handlers.get(slide.layout, self._draw_bullets_slide)
             handler(draw, slide, width_px, height_px, theme, fonts, request, total)
+
+            if media_images and slide.layout in {"title", "bullets", "cta"}:
+                pil_media = media_images[media_idx % len(media_images)]
+                box_w = int(width_px * 0.28)
+                box_h = int(height_px * 0.42)
+                m_left = width_px - box_w - int(width_px * 0.04)
+                m_top = height_px - box_h - int(height_px * 0.10)
+                mw, mh = pil_media.size
+                scale = min(box_w / max(mw, 1), box_h / max(mh, 1))
+                nw, nh = max(1, int(mw * scale)), max(1, int(mh * scale))
+                resized = pil_media.resize((nw, nh), Image.Resampling.LANCZOS)
+                paste_x = m_left + (box_w - nw) // 2
+                paste_y = m_top + (box_h - nh) // 2
+                img.paste(resized, (paste_x, paste_y))
+                media_idx += 1
 
             if slide.layout != "title":
                 self._draw_footer(draw, slide, width_px, height_px, theme, fonts, request, total)
