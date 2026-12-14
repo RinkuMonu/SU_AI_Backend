@@ -29,31 +29,18 @@ class CashfreeService:
                 .replace("{order_id}", subscription_id)
                 .replace("{link_id}", subscription_id)
             )
-        if str(getattr(settings, "CASHFREE_ENV", "PROD") or "PROD").upper() not in {"SANDBOX", "TEST"} and url.lower().startswith("http://"):
-            url = "https://" + url[7:]
-        return url
-
-        is_prod = (settings.CASHFREE_ENV or "TEST").upper() == "PROD"
-
-        if "localhost" in url.lower() or "127.0.0.1" in url:
+        is_sandbox = str(getattr(settings, "CASHFREE_ENV", "PROD") or "PROD").upper() in {"SANDBOX", "TEST"}
+        if is_sandbox and ("localhost" in url.lower() or "127.0.0.1" in url):
             if url.startswith("https://localhost"):
                 url = "http://" + url[len("https://"):]
             elif url.startswith("https://127.0.0.1"):
                 url = "http://" + url[len("https://"):]
             elif not url.startswith("http://"):
                 url = f"http://{url.lstrip('/')}"
-        elif is_prod:
-            # Cashfree Subscriptions and Orders APIs strictly mandate HTTPS for all public URLs in production
-            if url.startswith("http://"):
-                url = "https://" + url[len("http://"):]
-            elif not url.startswith("https://"):
-                url = f"https://{url.lstrip('/')}"
-        else:
-            if url.startswith("http://"):
-                url = "https://" + url[len("http://"):]
-            elif not url.startswith("https://"):
-                url = f"https://{url.lstrip('/')}"
-
+        elif url.lower().startswith("http://"):
+            url = "https://" + url[7:]
+        elif not url.lower().startswith("https://"):
+            url = f"https://{url.lstrip('/')}"
         return url
 
     @classmethod
@@ -736,10 +723,14 @@ class CashfreeService:
         else:
             phone = phone[-10:]
 
+        clean_email = (user_email or "").strip()
+        if not clean_email or "@" not in clean_email:
+            clean_email = f"user_{user_id[:12]}@dhandagrow.com"
+
         customer_details = {
             "customer_id": f"CUST_{user_id[:20]}",
-            "customer_name": user_name or "Subscriber",
-            "customer_email": user_email or "user@example.com",
+            "customer_name": (user_name or "Subscriber").strip()[:50],
+            "customer_email": clean_email,
             "customer_phone": phone
         }
 
@@ -748,22 +739,27 @@ class CashfreeService:
 
         # 1. Primary Flow: Official Cashfree Subscriptions & AutoPay (Recurring Mandates)
         # Sets up recurring UPI AutoPay, Cards Standing Instructions, and eNACH mandates.
-        # Cashfree Orders API is kept strictly as a fallback if subscriptions mandate fails.
         payment_url = None
         session_id = None
         cf_sub_id = None
         cf_link_id = None
         cf_data = {}
         last_error_detail = None
-        gateway_flow = "payment_link"
+        gateway_flow = "subscription"
 
         if settings.CASHFREE_APP_ID and settings.CASHFREE_SECRET_KEY:
             base_url = cls.get_base_url()
             is_prod = (settings.CASHFREE_ENV or "TEST").upper() == "PROD"
+            cf_env_flow = str(getattr(settings, "CASHFREE_FLOW", "SUBSCRIPTION") or "SUBSCRIPTION").upper().strip()
             req_mode = (payment_mode or "").upper().strip()
 
-            # Only use Cashfree Subscriptions Mandate API if explicitly requested via AUTOPAY/MANDATE
-            run_subscription_mandate = req_mode in ["AUTOPAY", "MANDATE"]
+            # Default to Cashfree Subscriptions Mandate API unless client explicitly asks for ORDER or PAYMENT_LINK
+            if req_mode in ["ORDER", "ONE_TIME", "PAYMENT_LINK", "LINK"]:
+                run_subscription_mandate = False
+            elif req_mode in ["AUTOPAY", "MANDATE", "SUBSCRIPTION"] or cf_env_flow == "SUBSCRIPTION":
+                run_subscription_mandate = True
+            else:
+                run_subscription_mandate = False
 
             if run_subscription_mandate:
                 # AutoPay recurring mandate flow (UPI AutoPay, Cards SI, and eNACH Mandates)
@@ -830,13 +826,18 @@ class CashfreeService:
                             logger.info("Created Cashfree AutoPay subscription %s with UPI, Card, and Bank Account (session %s)", subscription_id, session_id)
                         else:
                             last_error_detail = res.text
-                            logger.warning("Cashfree subscriptions API returned %s: %s; falling back to Payment Links API", res.status_code, res.text)
+                            logger.warning("Cashfree subscriptions API returned %s: %s", res.status_code, res.text)
                 except Exception as sub_err:
                     last_error_detail = str(sub_err)
                     logger.error("Cashfree subscriptions API exception: %s", sub_err)
 
-            # Primary Flow: Cashfree Hosted Payment Links (https://payments.cashfree.com/links/...)
-            if not payment_url and req_mode not in ["ORDER", "ONE_TIME"]:
+                # Do not silently fall back to PG Orders/Links when Subscription mandate flow was requested
+                if not session_id:
+                    detail_msg = last_error_detail or "Failed to initialize Cashfree subscription checkout."
+                    raise HTTPException(status_code=502, detail=f"Cashfree subscription error: {detail_msg}")
+
+            # Optional explicit Payment Links flow (only when payment_mode='PAYMENT_LINK'/'LINK' or CASHFREE_FLOW!='SUBSCRIPTION')
+            if not payment_url and not run_subscription_mandate and req_mode in ["PAYMENT_LINK", "LINK", ""]:
                 link_res = await cls._create_payment_link(
                     link_id=subscription_id,
                     amount=float(recurring_total),
@@ -854,8 +855,8 @@ class CashfreeService:
                 elif link_res.get("error"):
                     last_error_detail = link_res["error"]
 
-            # Fallback Flow: Cashfree PG Orders (Cards + UPI + NetBanking + Wallets enabled)
-            if not payment_url and not session_id:
+            # Optional explicit PG Orders flow (only when payment_mode='ORDER'/'ONE_TIME' or non-subscription fallback)
+            if not payment_url and not session_id and not run_subscription_mandate:
                 order_payload = {
                     "order_id": subscription_id,
                     "order_amount": float(recurring_total),
@@ -1530,7 +1531,8 @@ class CashfreeService:
                         elif link_stat in ["EXPIRED", "CANCELLED"]:
                             cf_status = "FAILED"
                         else:
-                            cf_status = link_stat or "INITIALIZED"
+                            # Cashfree Payment Links return link_status="ACTIVE" while still UNPAID
+                            cf_status = "PENDING"
 
                 # 2. Prioritize checking Subscriptions API when flow is a recurring mandate
                 if not cf_status and is_sub_flow:
@@ -1542,14 +1544,17 @@ class CashfreeService:
                         auth_det = sub_details.get("authorization_details") or {}
                         auth_stat = (auth_det.get("authorization_status") or "").upper()
 
-                        if sub_stat in ["ACTIVE", "AUTHENTICATED", "PAID", "SUCCESS"] or auth_stat in ["SUCCESS", "ACTIVE"]:
+                        if (
+                            (sub_stat in ["ACTIVE", "AUTHENTICATED", "PAID", "SUCCESS"] and auth_stat not in ["PENDING", "INITIALIZED", "FAILED", "USER_DROPPED"])
+                            or auth_stat in ["SUCCESS", "ACTIVE", "AUTHORIZED"]
+                        ):
                             cf_status = "ACTIVE"
                         elif sub_stat in ["FAILED", "CANCELLED", "TERMINATED", "REJECTED", "EXPIRED"] or auth_stat in ["FAILED", "USER_DROPPED"]:
                             cf_status = "FAILED"
                         else:
                             cf_status = sub_stat or auth_stat or "INITIALIZED"
 
-                        if auth_det:
+                        if cf_status == "ACTIVE" and auth_det:
                             pay_method = auth_det.get("payment_method") or "AutoPay Mandate"
                             bank_ref = (
                                 auth_det.get("authorization_reference")
@@ -1570,10 +1575,11 @@ class CashfreeService:
                         order_status = (cf_data_ord.get("order_status") or "").upper()
                         if order_status == "PAID":
                             cf_status = "ACTIVE"
-                        elif order_status in ["EXPIRED", "TERMINATED", "FAILED"]:
+                        elif order_status in ["EXPIRED", "TERMINATED", "FAILED", "CANCELLED"]:
                             cf_status = "FAILED"
                         else:
-                            cf_status = order_status
+                            # Cashfree PG Orders return order_status="ACTIVE" while still UNPAID
+                            cf_status = "PENDING"
 
                         if cf_status == "ACTIVE":
                             try:
