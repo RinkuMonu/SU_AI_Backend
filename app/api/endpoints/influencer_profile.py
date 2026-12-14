@@ -1720,9 +1720,15 @@ async def list_collaborations(
                 business_info["logo"] = b_doc.get("logo") or b_doc.get("logo_url") or ""
 
         price = float(c.get("agreed_price") or 0.0)
+        hr_ref = str(c.get("hiring_request_id") or cid)
+        ag_doc = await db["marketplace_agreements"].find_one(
+            {"hiring_request_id": {"$in": list({hr_ref, cid})}}
+        )
+        ag_sigs = (ag_doc.get("signatures") or {}) if ag_doc else {}
         results.append({
             "id": cid,
             "collaboration_id": cid,
+            "hiring_request_id": hr_ref,
             "campaign_id": str(c.get("campaign_id") or ""),
             "business_id": str(b_id or ""),
             "business": business_info,
@@ -1737,6 +1743,11 @@ async def list_collaborations(
             "deliverables": c.get("deliverables") or ["1 Reel"],
             "status": c_status,
             "canonical_status": c_status,
+            "agreement_number": ag_doc.get("agreement_number") if ag_doc else c.get("agreement_number"),
+            "agreement_status": ag_doc.get("status") if ag_doc else c.get("agreement_status"),
+            "hirer_signed": bool((ag_sigs.get("hirer") or {}).get("signed")),
+            "influencer_signed": bool((ag_sigs.get("influencer") or {}).get("signed")),
+            "admin_approval": ag_doc.get("admin_approval") if ag_doc else None,
             "deadline": c["deadline"].isoformat() if c.get("deadline") else None,
             "created_at": c["created_at"].isoformat() if c.get("created_at") else datetime.now(timezone.utc).isoformat()
         })
@@ -1771,9 +1782,22 @@ async def list_collaborations(
                 business_info["logo"] = b_doc.get("logo") or b_doc.get("logo_url") or ""
 
         b_budget = float(a.get("proposed_budget") or a.get("proposed_price") or 0.0)
+        ag_doc = await db["marketplace_agreements"].find_one({"hiring_request_id": aid})
+        ag_sigs = (ag_doc.get("signatures") or {}) if ag_doc else {}
+        app_camp_title = a.get("campaign_title") or a.get("campaign_name") or ""
+        if not app_camp_title and camp_id and ObjectId.is_valid(camp_id):
+            ic_doc = await db["influencer_campaigns"].find_one({"_id": ObjectId(camp_id)})
+            if ic_doc:
+                raw_pitch = str(ic_doc.get("ai_pitch_message") or "")
+                if raw_pitch.startswith("[Campaign:") and "]" in raw_pitch:
+                    app_camp_title = raw_pitch.split("]", 1)[0].replace("[Campaign:", "").strip()
+                app_camp_title = app_camp_title or ic_doc.get("campaign_title") or ic_doc.get("name") or ""
+                if b_budget <= 0:
+                    b_budget = float(ic_doc.get("budget") or 0.0)
         results.append({
             "id": aid,
             "collaboration_id": aid,
+            "hiring_request_id": aid,
             "campaign_id": camp_id,
             "business_id": str(b_id or ""),
             "business": business_info,
@@ -1781,13 +1805,17 @@ async def list_collaborations(
             "business_category": business_info["category"],
             "business_location": business_info["location"],
             "business_logo": business_info["logo"],
-            "campaign_title": "Collaboration Proposal",
+            "campaign_title": app_camp_title or "Collaboration Proposal",
             "agreed_price": b_budget,
             "budget": b_budget,
             "budget_display": f"₹{b_budget:,.0f}" if b_budget > 0 else "Negotiable",
             "deliverables": a.get("deliverables") or ["1 Reel"],
             "status": c_status,
             "canonical_status": c_status,
+            "agreement_number": ag_doc.get("agreement_number") if ag_doc else None,
+            "agreement_status": ag_doc.get("status") if ag_doc else None,
+            "hirer_signed": bool((ag_sigs.get("hirer") or {}).get("signed")),
+            "influencer_signed": bool((ag_sigs.get("influencer") or {}).get("signed")),
             "deadline": None,
             "created_at": a["created_at"].isoformat() if a.get("created_at") else datetime.now(timezone.utc).isoformat()
         })

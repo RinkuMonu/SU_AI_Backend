@@ -115,6 +115,7 @@ async def update_my_ticket_status(
     return await SupportService.update_user_ticket_status(ticket_id, payload, current_user)
 
 
+
 @router.post(
     "/tickets/{ticket_id}/rate",
     response_model=TicketResponse,
@@ -196,7 +197,7 @@ async def update_admin_support_ticket(
 ):
     """Update ticket metadata and record resolution history."""
     return await SupportService.admin_update_ticket(ticket_id, payload, current_user)
-
+    return await SupportService.admin_update_ticket(ticket_id , payload , current_user  )
 
 @router.post(
     "/admin/tickets/{ticket_id}/reply",
