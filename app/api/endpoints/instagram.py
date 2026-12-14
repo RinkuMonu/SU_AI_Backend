@@ -102,18 +102,44 @@ async def instagram_connect(
     db=Depends(get_database),
 ):
     """
-    Initiate Instagram Business Login OAuth flow.
-    Returns the authorization URL to redirect the user to.
+    Initiate Instagram Business OAuth flow via Facebook Login (Meta Graph API).
+    For Business accounts, Instagram is connected through the linked Facebook Page so
+    one Facebook login connects both the Facebook Page and the linked Instagram Business account.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id")) if current_user else "pending_login"
-    effective_frontend = resolve_frontend_url({"frontend_url": frontend_url})
+    from app.services.facebook_service import FacebookService, FACEBOOK_LOGIN_PERMISSIONS
+    from app.api.endpoints.facebook import resolve_frontend_url as fb_resolve_frontend_url
 
-    # Generate a state token for CSRF protection, store in DB
+    user_id = str(current_user.get("id") or current_user.get("_id")) if current_user else "pending_login"
+    effective_frontend = fb_resolve_frontend_url({"frontend_url": frontend_url}) if frontend_url else resolve_frontend_url(None)
+
+    if FacebookService.is_configured():
+        state = secrets.token_urlsafe(32)
+        await db["facebook_oauth_states"].insert_one({
+            "state": state,
+            "user_id": user_id,
+            "frontend_url": effective_frontend,
+            "created_at": datetime.now(timezone.utc),
+        })
+
+        custom_scopes = [s.strip() for s in scopes.split(",") if s.strip()] if isinstance(scopes, str) and scopes else None
+        fb_scopes = custom_scopes or (
+            [s.strip() for s in settings.FACEBOOK_SCOPES.split(",") if s.strip()]
+            if getattr(settings, "FACEBOOK_SCOPES", None)
+            else FACEBOOK_LOGIN_PERMISSIONS
+        )
+        auth_url = FacebookService.get_authorization_url(state=state, custom_scopes=fb_scopes)
+        return InstagramConnectResponse(
+            authorization_url=auth_url,
+            scopes=fb_scopes,
+            configured=True,
+        )
+
+    # Fallback: direct Instagram OAuth if Facebook credentials are not configured
     state = secrets.token_urlsafe(32)
     await db["instagram_oauth_states"].insert_one({
         "state": state,
         "user_id": user_id,
-        "frontend_url": effective_frontend,
+        "frontend_url": resolve_frontend_url({"frontend_url": frontend_url}),
         "created_at": datetime.now(timezone.utc),
     })
 
@@ -126,7 +152,7 @@ async def instagram_connect(
             authorization_url=None,
             scopes=effective_scopes,
             configured=False,
-            message="Instagram integration is not configured. Missing INSTAGRAM_APP_ID or INSTAGRAM_APP_SECRET.",
+            message="Instagram integration is not configured. Missing FACEBOOK_APP_ID / INSTAGRAM_APP_ID.",
         )
 
     auth_url = InstagramService.get_authorization_url(state=state, custom_scopes=effective_scopes)

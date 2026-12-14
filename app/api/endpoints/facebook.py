@@ -242,31 +242,8 @@ async def facebook_callback(
             logger.warning(f"Could not fetch Facebook pages/instagram: {e}")
             pages_data = {"pages": [], "instagram_account": None}
 
-        # 3. Save connection into database
+        # 3. Save connection into database (updates businesses, users, facebook_connections, instagram_connections, and social status)
         await FacebookService.save_connection(db, user_id, token_data, pages_data)
-        now_cb = datetime.now(timezone.utc)
-        first_p = (pages_data.get("pages") or [{}])[0]
-        p_id = first_p.get("page_id", "100000000000001")
-        p_name = first_p.get("page_name", "Demo Business Page")
-        conn_doc = {
-            "user_id": user_id,
-            "platform": "facebook",
-            "fb_page_id": p_id,
-            "account_id": p_id,
-            "fb_page_name": p_name,
-            "account_name": p_name,
-            "account_type": "PAGE",
-            "encrypted_access_token": encrypt_token(access_token),
-            "connected": True,
-            "created_at": now_cb,
-            "updated_at": now_cb,
-        }
-        await db["facebook_connections"].update_one(
-            {"user_id": user_id, "platform": "facebook"},
-            {"$set": conn_doc},
-            upsert=True
-        )
-        await sync_business_social_status(db, user_id)
 
         pages = pages_data.get("pages") or []
         first_page = pages[0] if pages else {}

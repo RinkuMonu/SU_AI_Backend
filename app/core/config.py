@@ -227,6 +227,8 @@ class Settings(BaseSettings):
     COMPANY_NAME: str = "Dhanda Grow"
     SUPPORT_EMAIL: str = "support@dhandagrow.com"
     SECURITY_URL: str = "https://dhandagrow.com/security"
+    ADMIN_EMAIL: str = "admin@dhandagrow.com"
+    ADMIN_INITIAL_PASSWORD: str = "Dhandagrow@0041"
 
     # Legacy aliases
     MSG91_EMAIL_TEMPLATE_ID: str = "autopay_debit_initiated"

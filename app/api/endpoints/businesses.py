@@ -240,64 +240,72 @@ async def update_my_business(req: dict, current_user: CurrentUser = Depends(get_
                 }}
             )
     
-    # Sync Facebook credentials if present
-    fb_pid = clean_req.get("fb_page_id")
-    fb_tok = clean_req.get("fb_access_token") or clean_req.get("fb_page_access_token")
-    if fb_pid is not None or fb_tok is not None:
+    # Sync Facebook credentials if non-empty values are provided (never wipe or store plaintext in encrypted fields)
+    fb_pid = (clean_req.get("fb_page_id") or "").strip() if isinstance(clean_req.get("fb_page_id"), str) else clean_req.get("fb_page_id")
+    fb_tok = (clean_req.get("fb_access_token") or clean_req.get("fb_page_access_token") or "").strip()
+    if fb_pid or fb_tok:
+        from app.services.instagram_service import encrypt_token
         fb_user_update = {"updated_at": now}
-        if fb_pid is not None:
+        if fb_pid:
             fb_user_update["fb_page_id"] = fb_pid
-        if fb_tok is not None:
-            fb_user_update["fb_access_token"] = fb_tok
-            fb_user_update["fb_page_access_token"] = fb_tok
-            fb_user_update["facebook_access_token"] = fb_tok
-            fb_user_update["facebook_connected"] = bool(fb_tok)
+        if fb_tok:
+            enc_fb_tok = encrypt_token(fb_tok)
+            fb_user_update["fb_access_token"] = enc_fb_tok
+            fb_user_update["fb_page_access_token"] = enc_fb_tok
+            fb_user_update["facebook_access_token"] = enc_fb_tok
+            fb_user_update["facebook_connected"] = True
         if ObjectId.is_valid(owner_str):
             await db["users"].update_one({"_id": owner_oid}, {"$set": fb_user_update})
         if fb_tok:
+            enc_fb_tok = encrypt_token(fb_tok)
+            fb_conn_set = {
+                "user_id": owner_str,
+                "platform": "facebook",
+                "encrypted_access_token": enc_fb_tok,
+                "connected": True,
+                "updated_at": now,
+            }
+            if fb_pid:
+                fb_conn_set["fb_page_id"] = fb_pid
+                fb_conn_set["account_id"] = fb_pid
             await db["facebook_connections"].update_one(
                 {"user_id": owner_str, "platform": "facebook"},
-                {"$set": {
-                    "user_id": owner_str,
-                    "platform": "facebook",
-                    "fb_page_id": fb_pid or "",
-                    "account_id": fb_pid or "",
-                    "access_token": fb_tok,
-                    "encrypted_access_token": fb_tok,
-                    "connected": True,
-                    "updated_at": now,
-                }},
+                {"$set": fb_conn_set, "$setOnInsert": {"created_at": now}},
                 upsert=True
             )
 
-    # Sync Instagram credentials if present
-    ig_acc = clean_req.get("ig_account_id") or clean_req.get("instagram_user_id")
-    ig_tok = clean_req.get("ig_access_token") or clean_req.get("instagram_access_token")
-    if ig_acc is not None or ig_tok is not None:
+    # Sync Instagram credentials if non-empty values are provided
+    ig_acc = (clean_req.get("ig_account_id") or clean_req.get("instagram_user_id") or "").strip()
+    ig_tok = (clean_req.get("ig_access_token") or clean_req.get("instagram_access_token") or "").strip()
+    if ig_acc or ig_tok:
+        from app.services.instagram_service import encrypt_token
         ig_user_update = {"updated_at": now}
-        if ig_acc is not None:
+        if ig_acc:
             ig_user_update["ig_account_id"] = ig_acc
             ig_user_update["instagram_business_id"] = ig_acc
             ig_user_update["instagram_user_id"] = ig_acc
-        if ig_tok is not None:
+        if ig_tok:
+            enc_ig_tok = encrypt_token(ig_tok)
             ig_user_update["ig_access_token"] = ig_tok
-            ig_user_update["instagram_access_token"] = ig_tok
-            ig_user_update["instagram_connected"] = bool(ig_tok)
+            ig_user_update["instagram_access_token"] = enc_ig_tok
+            ig_user_update["instagram_connected"] = True
         if ObjectId.is_valid(owner_str):
             await db["users"].update_one({"_id": owner_oid}, {"$set": ig_user_update})
         if ig_tok:
+            enc_ig_tok = encrypt_token(ig_tok)
+            ig_conn_set = {
+                "user_id": owner_str,
+                "platform": "instagram",
+                "encrypted_access_token": enc_ig_tok,
+                "connected": True,
+                "updated_at": now,
+            }
+            if ig_acc:
+                ig_conn_set["instagram_user_id"] = ig_acc
+                ig_conn_set["account_id"] = ig_acc
             await db["instagram_connections"].update_one(
                 {"user_id": owner_str, "platform": "instagram"},
-                {"$set": {
-                    "user_id": owner_str,
-                    "platform": "instagram",
-                    "instagram_user_id": ig_acc or "",
-                    "account_id": ig_acc or "",
-                    "ig_access_token": ig_tok,
-                    "encrypted_access_token": ig_tok,
-                    "connected": True,
-                    "updated_at": now,
-                }},
+                {"$set": ig_conn_set, "$setOnInsert": {"created_at": now}},
                 upsert=True
             )
 
