@@ -163,7 +163,7 @@ class VideoComposer:
 
     async def _download_file(self, url: str, path: str) -> bool:
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
+            async with httpx.AsyncClient(timeout=60.0) as client:
                 res = await client.get(url, follow_redirects=True)
                 if res.status_code == 200 and len(res.content) > 1000:
                     with open(path, "wb") as f:
@@ -363,6 +363,7 @@ class VideoComposer:
 
         scene_video_files = []
         total_duration = 0.0
+        video_cursor = 0.0
 
         for i, sc in enumerate(scenes):
             seg_img_raw = video_segments[i] if i < len(video_segments) else video_segments[0]
@@ -380,7 +381,8 @@ class VideoComposer:
                 sc_motion = default_motions[i % len(default_motions)]
 
             # If Scene 2 represents macro/detail and we only have 1 input image, synthesize macro detail crop
-            if (i == 2 or "macro" in sc_motion or "texture" in sc_motion) and len(set(video_segments)) <= 1:
+            is_video_seg = local_img_path.lower().endswith((".mp4", ".mov", ".webm", ".mkv"))
+            if (not is_video_seg) and (i == 2 or "macro" in sc_motion or "texture" in sc_motion) and len(set(video_segments)) <= 1:
                 macro_crop_path = os.path.join(self.temp_dir, f"{job_id}_macro_crop_{i}.jpg")
                 local_img_path = self._create_macro_detail_crop(local_img_path, macro_crop_path)
                 sc_motion = "macro_scan"
@@ -395,7 +397,9 @@ class VideoComposer:
             fade_out_st = max(0.0, duration - fade_in_d)
 
             if is_video:
-                # Video input: 9:16 vertical scale, color grade & boundary crossfade
+                # Continuous playback across scenes using -stream_loop -1 + advancing -ss offset
+                seek_offset = video_cursor if len(set(video_segments)) <= 1 else 0.0
+                video_cursor += float(duration)
                 vf = (
                     "[0:v]scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1,"
                     "eq=contrast=1.06:brightness=0.01:saturation=1.08,unsharp=5:5:0.6:5:5:0.0,vignette=PI/4,"
@@ -403,6 +407,8 @@ class VideoComposer:
                 )
                 cmd_scene = [
                     ffmpeg_exe, "-y",
+                    "-stream_loop", "-1",
+                    "-ss", f"{seek_offset:.2f}",
                     "-i", local_img_path,
                     "-filter_complex", vf,
                     "-map", "[v]",

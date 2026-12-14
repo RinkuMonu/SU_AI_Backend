@@ -407,15 +407,20 @@ async def generate_post(
             )
 
             reel_svc = ReelService(db)
-            job_doc = await reel_svc.create_reel_job(
+            job_id = await reel_svc.create_reel_job(
                 user_id=user_id,
                 business_id=str(business.id),
                 request=reel_request,
-                brand=brand,
+                product=product,
+                brand=brand or {},
             )
+            await CreditService.deduct_credits(db, user_id, credit_feature)
+            await SubscriptionService.increment_usage(db, user_id, usage_type)
             return {
                 "success": True,
-                "data": job_doc
+                "job_id": job_id,
+                "status": "queued",
+                "data": {"job_id": job_id, "status": "queued"},
             }
 
         # Generate Post / Caption / Advertisement via PostGenerationService

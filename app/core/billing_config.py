@@ -119,7 +119,7 @@ PLANS = {
             "1 AI reel/month",
             "50 AI credits (one time)"
         ],
-        "features": ["ai_assistant", "website_builder"],
+        "features": ["ai_assistant", "website_builder", "ai_reel", "indian_festival_engine"],
         "gst_applicable": False,
         "gst_rate": 0.0,
         "gst_amount": 0.0,

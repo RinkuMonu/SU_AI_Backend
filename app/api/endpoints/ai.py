@@ -98,12 +98,18 @@ async def generate_marketing_content_endpoint(
 async def generate_promotional_video_endpoint(
     prompt: str,
     model: Optional[str] = None,
+    image_url: Optional[str] = None,
+    duration: int = 5,
+    aspect_ratio: str = "9:16",
     current_user: User = Depends(get_current_user),
     db=Depends(get_database),
 ):
-    """Generates vertical 9:16 promotional video using Gemini Function B."""
+    """Generates vertical 9:16 promotional video using configured AI video provider (Runway)."""
     user_id = await _check_generation_access(db, current_user, "ai_reel")
-    result = await generate_with_openai(task="video_generation", prompt=prompt, model=model)
+    opts = {"duration": duration, "aspect_ratio": aspect_ratio}
+    if image_url:
+        opts["image_url"] = image_url
+    result = await generate_with_openai(task="video_generation", prompt=prompt, model=model, options=opts)
     if result.get("success") is True:
         await CreditService.deduct_credits(db, user_id, "ai_reel")
     return result
