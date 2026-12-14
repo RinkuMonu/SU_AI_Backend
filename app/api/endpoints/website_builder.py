@@ -52,8 +52,12 @@ def format_site_payload(site):
         or []
     )
 
+    if not isinstance(pages, list) or len(pages) == 0:
+        return None
+
     return {
         "business_name": getattr(site, "business_name", None),
+        "business_category": website_data.get("business_category"),
         "logo": logo,
         "theme": theme,
         "pages": pages,
@@ -368,8 +372,6 @@ async def session_message(
                     status_code=502,
                     detail="Website generation did not return a usable result."
                 )
-            if action != "generate":
-                await CreditService.check_credits(db, user_id, "website_builder")
             await CreditService.deduct_credits(db, user_id, "website_builder")
 
         last_message = (

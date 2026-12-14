@@ -113,23 +113,39 @@ app.add_middleware(
     expose_headers=["*"],
 )
 
-@app.middleware("http")
-async def add_vary_origin_header(request: Request, call_next):
-    response = await call_next(request)
-    if "Vary" in response.headers:
-        if "Origin" not in response.headers["Vary"]:
-            response.headers["Vary"] = response.headers["Vary"] + ", Origin"
-    else:
-        response.headers["Vary"] = "Origin"
-    return response
+class _ResponseHeadersMiddleware:
+    """Pure ASGI middleware to attach Vary: Origin and Private Network Access headers without BaseHTTPMiddleware overhead."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        req_headers = dict(scope.get("headers") or [])
+        wants_pna = req_headers.get(b"access-control-request-private-network") == b"true"
+
+        async def send_wrapper(message):
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers") or [])
+                vary_idx = next((i for i, (k, _) in enumerate(headers) if k.lower() == b"vary"), None)
+                if vary_idx is not None:
+                    existing_vary = headers[vary_idx][1].decode("latin-1")
+                    if "Origin" not in existing_vary:
+                        headers[vary_idx] = (headers[vary_idx][0], f"{existing_vary}, Origin".encode("latin-1"))
+                else:
+                    headers.append((b"vary", b"Origin"))
+                if wants_pna:
+                    headers.append((b"access-control-allow-private-network", b"true"))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 
-@app.middleware("http")
-async def add_private_network_access_header(request: Request, call_next):
-    response = await call_next(request)
-    if request.headers.get("access-control-request-private-network") == "true":
-        response.headers["Access-Control-Allow-Private-Network"] = "true"
-    return response
+app.add_middleware(_ResponseHeadersMiddleware)
 
 
 @app.exception_handler(PyMongoError)
