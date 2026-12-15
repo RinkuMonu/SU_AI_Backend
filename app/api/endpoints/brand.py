@@ -87,6 +87,15 @@ async def complete_brand_kit(
     owner_id = str(current_user["id"])
     submission_dict = data.model_dump(exclude_unset=True)
     brand = await save_brand_kit_submission(db, owner_id, submission_dict, is_draft=False, is_complete_action=True)
+    from app.services.notification_helper import notify_user
+    await notify_user(
+        user_id=owner_id,
+        notif_type="brand_kit",
+        title="Brand Kit Completed",
+        message="Your Brand Kit is saved and ready to use across AI Posts and Reels.",
+        action_url="/brand",
+        db=db,
+    )
     return BrandKitActionResponse(
         success=True,
         message="Brand Kit completed successfully",
@@ -114,6 +123,16 @@ async def create_or_save_brand(
     submission_dict = data.model_dump(exclude_unset=True)
     is_draft = getattr(data, "is_draft", False)
     brand = await save_brand_kit_submission(db, owner_id, submission_dict, is_draft=is_draft, is_complete_action=False)
+    if not is_draft:
+        from app.services.notification_helper import notify_user
+        await notify_user(
+            user_id=owner_id,
+            notif_type="brand_kit",
+            title="Brand Kit Saved",
+            message="Your Brand Kit has been saved successfully.",
+            action_url="/brand",
+            db=db,
+        )
     return {
         "success": True,
         "message": "Brand Kit draft saved successfully" if is_draft else "Brand Kit saved successfully",
@@ -156,6 +175,15 @@ async def update_my_brand(
     owner_id = str(current_user["id"])
     update_dict = data.model_dump(exclude_unset=True)
     brand = await save_brand_kit_submission(db, owner_id, update_dict, is_draft=False, is_complete_action=False)
+    from app.services.notification_helper import notify_user
+    await notify_user(
+        user_id=owner_id,
+        notif_type="brand_kit",
+        title="Brand Kit Updated",
+        message="Your Brand Kit changes have been saved.",
+        action_url="/brand",
+        db=db,
+    )
     return {
         "success": True,
         "message": "Brand Kit updated successfully",

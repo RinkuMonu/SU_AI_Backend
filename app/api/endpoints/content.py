@@ -462,6 +462,17 @@ async def generate_post(
         await CreditService.deduct_credits(db, user_id, credit_feature)
         await SubscriptionService.increment_usage(db, user_id, usage_type)
 
+        from app.services.notification_helper import notify_user
+        await notify_user(
+            user_id=user_id,
+            notif_type="ai_post",
+            title="AI Post Ready",
+            message=f"Your {clean_type} for {request.platform} has been generated.",
+            action_url="/ai-post",
+            dedupe_key=f"post_{generated['id']}",
+            db=db,
+        )
+
         return {
             "success": True,
             "data": _sanitize_doc(generated)

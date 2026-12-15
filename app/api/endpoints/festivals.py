@@ -250,6 +250,16 @@ async def _handle_generation(festival_name: str, content_type: str, current_user
     campaign_doc.pop("_id", None)
     campaign_doc["created_at"] = campaign_doc["created_at"].isoformat()
 
+    from app.services.notification_helper import notify_user
+    await notify_user(
+        user_id=str(current_user["id"]),
+        notif_type="festival_engine",
+        title=f"{festival_name} Content Ready!",
+        message=f"Your {festival_name} {content_type} campaign content has been generated.",
+        action_url="/festivals",
+        db=db,
+    )
+
     return {"success": True, "data": campaign_doc}
 
 @router.post("/{festival_name}/generate-reel")

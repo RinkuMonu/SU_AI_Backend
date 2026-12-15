@@ -134,6 +134,17 @@ async def verify_payment(
 
     # Perform official server-side check with Finunique provider
     result = await PayinService.verify_payment_with_provider(db, order_id)
+    if result.get("verified"):
+        from app.services.notification_helper import notify_user
+        await notify_user(
+            user_id=user_id,
+            notif_type="billing",
+            title="Payment Successful!",
+            message=f"Your payment for {transaction.get('plan_id') or 'your plan'} is verified and active.",
+            action_url="/subscription",
+            dedupe_key=f"pay_ok_{order_id}",
+            db=db,
+        )
     return PaymentVerifyResponse(
         success=result.get("success", False),
         status=result.get("status", transaction.get("status", "pending")),
@@ -484,11 +495,23 @@ async def verify_subscription(
     if not sub_id:
         raise HTTPException(status_code=400, detail="subscription_id or order_id is required")
     user_id = str(current_user.get("id") or current_user.get("_id") or "")
-    return await CashfreeService.get_subscription_status(
+    sub_res = await CashfreeService.get_subscription_status(
         db=db,
         subscription_id=sub_id,
         current_user_id=user_id
     )
+    if getattr(sub_res, "status", "").lower() in {"active", "authenticated", "authorized"}:
+        from app.services.notification_helper import notify_user
+        await notify_user(
+            user_id=user_id,
+            notif_type="billing",
+            title="Subscription Activated!",
+            message="Your recurring subscription plan is now active.",
+            action_url="/subscription",
+            dedupe_key=f"sub_ok_{sub_id}",
+            db=db,
+        )
+    return sub_res
 
 
 @router.get("/transactions/{transaction_id}/receipt")

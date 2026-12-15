@@ -579,6 +579,15 @@ async def analyze_social_trends_endpoint(
     user_id = str(current_user.id if hasattr(current_user, "id") else current_user["id"])
     result = await MarketingIntelligenceService.analyze_social_trends(db, user_id, request)
     await CreditService.deduct_credits(db, user_id, "social_media_calendar")
+    from app.services.notification_helper import notify_user
+    await notify_user(
+        user_id=user_id,
+        notif_type="ai_calendar",
+        title="AI Calendar Plan Ready",
+        message="Your social media content calendar and trend plan is ready.",
+        action_url="/ai-calendar",
+        db=db,
+    )
     return {
         "success": True,
         "message": "Social media trend analysis completed successfully",

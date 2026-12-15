@@ -8,6 +8,8 @@ from typing import List, Literal, Optional
 from fastapi import APIRouter, Depends, Form, HTTPException, Query
 from fastapi.responses import FileResponse
 
+from app.core.security import get_current_user_optional
+
 from tools.ppt_maker.core.themes import get_options_payload
 from tools.ppt_maker.schemas.ppt_schemas import (
     PPTGenerationRequest,
@@ -93,9 +95,23 @@ async def _run_generate(
 async def generate_presentation(
     payload: PPTGenerationRequest,
     pipeline: PPTPipelineService = Depends(get_pipeline_service),
+    current_user=Depends(get_current_user_optional),
 ) -> PPTGenerationResponse:
     """Run full pipeline via JSON body: input -> LLM context -> validation -> PPTX -> previews."""
-    return await _run_generate(payload, pipeline)
+    result = await _run_generate(payload, pipeline)
+    if current_user:
+        uid = str(current_user.get("id") or current_user.get("_id") or "") if isinstance(current_user, dict) else str(getattr(current_user, "id", ""))
+        if uid:
+            from app.services.notification_helper import notify_user
+            await notify_user(
+                user_id=uid,
+                notif_type="ppt_maker",
+                title="Presentation Ready!",
+                message=f"Your PPT '{result.filename}' ({len(result.previews)} slides) is ready to download.",
+                action_url="/ppt-maker",
+                dedupe_key=f"ppt_{result.presentation_id}",
+            )
+    return result
 
 
 @router.post("/generate-form", response_model=PPTGenerationResponse)

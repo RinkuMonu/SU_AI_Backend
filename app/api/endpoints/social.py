@@ -130,6 +130,15 @@ async def publish_instagram(
         business_id=business_id,
         content_id=content_id
     )
+    from app.services.notification_helper import notify_user
+    await notify_user(
+        user_id=str(current_user.get("id") or current_user.get("_id") or business_id),
+        notif_type="social_publish",
+        title="Published to Instagram",
+        message="Your content was published to Instagram successfully.",
+        action_url="/social-platforms/instagram",
+        db=db,
+    )
     return {"success": True, "message": "Successfully published to Instagram", "data": result}
 
 
@@ -149,6 +158,15 @@ async def publish_facebook(
         business_id=business_id,
         content_id=content_id
     )
+    from app.services.notification_helper import notify_user
+    await notify_user(
+        user_id=str(current_user.get("id") or current_user.get("_id") or business_id),
+        notif_type="social_publish",
+        title="Published to Facebook",
+        message="Your content was published to Facebook successfully.",
+        action_url="/social-platforms/facebook",
+        db=db,
+    )
     return {"success": True, "message": "Successfully published to Facebook", "data": result}
 
 
@@ -167,6 +185,15 @@ async def publish_linkedin(
         db=db,
         business_id=business_id,
         content_id=content_id
+    )
+    from app.services.notification_helper import notify_user
+    await notify_user(
+        user_id=str(current_user.get("id") or current_user.get("_id") or business_id),
+        notif_type="social_publish",
+        title="Published to LinkedIn",
+        message="Your content was published to LinkedIn successfully.",
+        action_url="/social-platforms/linkedin",
+        db=db,
     )
     return {"success": True, "message": "Successfully published to LinkedIn", "data": result}
 
