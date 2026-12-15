@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from bson import ObjectId
 from fastapi import HTTPException, status
@@ -217,24 +217,27 @@ class SubscriptionService:
 
     @staticmethod
     async def check_usage_limit(db, user_id: str, feature_type: str):
-        """feature_type can be 'post' or 'reel'"""
+        """Reels and posts are credit-gated (40 credits/reel, 20 credits/post) with no count cap."""
+        if feature_type in ("reel", "post"):
+            return True
+
         sub = await SubscriptionService.get_or_create_subscription(db, user_id)
-        plan_id = sub.get("plan_id", "FREE")
+        plan_id = (sub.get("plan_id") or "FREE").upper().strip()
         plan_config = PLANS.get(plan_id, PLANS["FREE"])
-        
+
         limit = plan_config.get(f"{feature_type}_limit", -1)
         if limit == -1:
-            return True # Unlimited
-            
-        # Get current month usage
-        current_month = datetime.now(timezone.utc).strftime("%Y-%m")
+            return True  # Unlimited
+
+        now_utc = datetime.now(timezone.utc)
+        current_month = now_utc.strftime("%Y-%m")
         usage_col = db["usage"]
         usage = await usage_col.find_one({"user_id": user_id, "month": current_month})
-        
+
         current_usage = 0
         if usage:
             current_usage = usage.get(f"{feature_type}s_created", 0)
-            
+
         if current_usage >= limit:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -244,12 +247,19 @@ class SubscriptionService:
 
     @staticmethod
     async def increment_usage(db, user_id: str, feature_type: str):
-        current_month = datetime.now(timezone.utc).strftime("%Y-%m")
+        now_utc = datetime.now(timezone.utc)
+        current_month = now_utc.strftime("%Y-%m")
         usage_col = db["usage"]
-        
+
+        inc_fields = {f"{feature_type}s_created": 1}
+        if feature_type == "reel":
+            ist_now = now_utc + timedelta(hours=5, minutes=30)
+            today_key = ist_now.strftime("%Y-%m-%d")
+            inc_fields[f"daily_reels.{today_key}"] = 1
+
         await usage_col.update_one(
             {"user_id": user_id, "month": current_month},
-            {"$inc": {f"{feature_type}s_created": 1}, "$setOnInsert": {"created_at": datetime.now(timezone.utc)}},
+            {"$inc": inc_fields, "$setOnInsert": {"created_at": now_utc}},
             upsert=True
         )
 
