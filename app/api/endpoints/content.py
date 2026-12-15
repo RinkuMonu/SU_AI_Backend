@@ -437,6 +437,7 @@ async def generate_post(
             use_brand_kit=request.use_brand_kit,
             manual_brand=manual_brand,
             content_type=clean_type,
+            aspect_ratio=request.aspect_ratio or "1:1",
         )
 
         # ---------------------------------
@@ -465,6 +466,17 @@ async def generate_post(
         # Deduct credits after successful generation
         await CreditService.deduct_credits(db, user_id, credit_feature)
         await SubscriptionService.increment_usage(db, user_id, usage_type)
+
+        from app.services.notification_helper import notify_user
+        await notify_user(
+            user_id=user_id,
+            notif_type="ai_post",
+            title="AI Post Ready",
+            message=f"Your {clean_type} for {request.platform} has been generated.",
+            action_url="/ai-post",
+            dedupe_key=f"post_{generated['id']}",
+            db=db,
+        )
 
         return {
             "success": True,

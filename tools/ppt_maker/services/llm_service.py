@@ -119,6 +119,16 @@ def parse_llm_json(raw_text: str) -> Dict[str, Any]:
 
     if not isinstance(parsed, dict):
         raise LLMGenerationError("LLM response did not decode into a JSON object.")
+    # Unwrap if wrapped in a single top-level container like {"presentation": {...}}
+    if "slides" not in parsed:
+        for key in ("presentation", "deck", "data"):
+            nested = parsed.get(key)
+            if isinstance(nested, dict) and isinstance(nested.get("slides"), list):
+                parsed = nested
+                break
+    slides = parsed.get("slides")
+    if not isinstance(slides, list) or len(slides) == 0:
+        raise LLMGenerationError("LLM response did not contain a non-empty 'slides' list.")
     return parsed
 
 

@@ -374,6 +374,16 @@ async def session_message(
                 )
             await CreditService.deduct_credits(db, user_id, "website_builder")
 
+            from app.services.notification_helper import notify_user
+            await notify_user(
+                user_id=user_id,
+                notif_type="website_builder",
+                title="Website Ready!",
+                message="Your AI website has been generated and is ready to preview.",
+                action_url="/website-builder",
+                db=db,
+            )
+
         last_message = (
             session.messages[-1]
             if session.messages

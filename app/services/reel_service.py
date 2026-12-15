@@ -525,7 +525,8 @@ class ReelService:
                 product_name=product_name,
                 music_style=getattr(request, "music_style", "cinematic"),
                 captions_enabled=getattr(request, "captions_enabled", True),
-                voiceover_mode=voiceover_mode
+                voiceover_mode=voiceover_mode,
+                aspect_ratio=getattr(request, "aspect_ratio", "9:16") or "9:16"
             )
 
             if not final_video_url:
@@ -591,6 +592,17 @@ class ReelService:
                 "brand": brand if use_bk else None,
             })
             logger.info(f"Reel job {job_id} successfully completed for product: {product_name} (motion: {validation_report.get('classification')}, use_brand_kit={use_bk})")
+
+            from app.services.notification_helper import notify_user
+            await notify_user(
+                user_id=user_id,
+                notif_type="ai_reel",
+                title="Your Reel is Ready!",
+                message=f"Reel '{product_name}' has finished generating and is ready to download or publish.",
+                action_url="/create/reel",
+                dedupe_key=f"reel_done_{job_id}",
+                db=self.db,
+            )
             
         except Exception as e:
             err_msg = str(e).strip() or repr(e)
@@ -603,6 +615,17 @@ class ReelService:
                 "progress": 0,
                 "stage": f"Failed: {err_msg}"
             })
+
+            from app.services.notification_helper import notify_user
+            await notify_user(
+                user_id=user_id,
+                notif_type="ai_reel_failed",
+                title="Reel Generation Failed",
+                message=f"Your reel generation could not be completed ({err_msg}). Credits have been refunded.",
+                action_url="/create/reel",
+                dedupe_key=f"reel_fail_{job_id}",
+                db=self.db,
+            )
             
             # Safe credit refund on failed jobs
             try:

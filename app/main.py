@@ -176,13 +176,13 @@ async def openai_service_exception_handler(request: Request, exc: OpenAIServiceE
 
 # Register all application routers
 app.include_router(api_router, prefix="/api/v1")
+app.include_router(reel_router)
 app.include_router(content.router)
 app.include_router(social.router)
 app.include_router(social.api_social_router, include_in_schema=False)
 app.include_router(insights.router, prefix="/api/v1/insights", tags=["Insights"])
 app.include_router(messages.router, prefix="/api/v1/messages", tags=["Messages"])
 app.include_router(reviews.router, prefix="/api/v1/reviews", tags=["Reviews"])
-app.include_router(reel_router)
 app.include_router(credits_router)
 app.include_router(festivals_router, prefix="/api/v1")
 app.include_router(agent_router, prefix="/api/v1")
