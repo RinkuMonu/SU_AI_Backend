@@ -242,31 +242,8 @@ async def facebook_callback(
             logger.warning(f"Could not fetch Facebook pages/instagram: {e}")
             pages_data = {"pages": [], "instagram_account": None}
 
-        # 3. Save connection into database
+        # 3. Save connection into database (updates businesses, users, facebook_connections, instagram_connections, and social status)
         await FacebookService.save_connection(db, user_id, token_data, pages_data)
-        now_cb = datetime.now(timezone.utc)
-        first_p = (pages_data.get("pages") or [{}])[0]
-        p_id = first_p.get("page_id", "100000000000001")
-        p_name = first_p.get("page_name", "Demo Business Page")
-        conn_doc = {
-            "user_id": user_id,
-            "platform": "facebook",
-            "fb_page_id": p_id,
-            "account_id": p_id,
-            "fb_page_name": p_name,
-            "account_name": p_name,
-            "account_type": "PAGE",
-            "encrypted_access_token": encrypt_token(access_token),
-            "connected": True,
-            "created_at": now_cb,
-            "updated_at": now_cb,
-        }
-        await db["facebook_connections"].update_one(
-            {"user_id": user_id, "platform": "facebook"},
-            {"$set": conn_doc},
-            upsert=True
-        )
-        await sync_business_social_status(db, user_id)
 
         pages = pages_data.get("pages") or []
         first_page = pages[0] if pages else {}
@@ -603,8 +580,6 @@ async def facebook_quick_connect(
         pages=demo_pages["pages"],
     )
 
-@router.post("/publish-image", response_model=FacebookPublishResponse)
-@router.post("/publish", response_model=FacebookPublishResponse)
 @router.post("/post", response_model=FacebookPublishResponse)
 async def facebook_publish_post(
     request: FacebookPublishRequest,
@@ -702,7 +677,6 @@ async def facebook_webhook_receive(
 
 
 @router.get("/signup-url")
-@router.get("/create-account-url")
 async def facebook_signup_url():
     """Returns official Facebook account/page signup URL."""
     return {
@@ -711,3 +685,10 @@ async def facebook_signup_url():
         "official_signup_url": "https://www.facebook.com/r.php",
         "instructions": "Create your Facebook account or Page on the official website, then return and connect it."
     }
+
+
+# Legacy /api/facebook mount limited strictly to OAuth callback & Meta webhook
+legacy_router = APIRouter()
+legacy_router.add_api_route("/callback", facebook_callback, methods=["GET"])
+legacy_router.add_api_route("/webhook", facebook_webhook_verify, methods=["GET"])
+legacy_router.add_api_route("/webhook", facebook_webhook_receive, methods=["POST"])

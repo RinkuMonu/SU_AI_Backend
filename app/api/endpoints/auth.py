@@ -178,7 +178,6 @@ async def verify_csrf(request: Request) -> None:
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.post("/signup", status_code=status.HTTP_201_CREATED)
-@router.post("/register", status_code=status.HTTP_201_CREATED)
 async def signup(request: Request, response: Response):
     try:
         body = await request.json()
@@ -333,7 +332,6 @@ async def signup(request: Request, response: Response):
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.post("/verify-otp")
-@router.post("/otp/verify-phone")
 async def verify_otp(request: OTPVerifyRequest, http_request: Request = None, response: Response = None):
     identifier = request.phone_number or request.phone or request.mobile or (str(request.email) if request.email else None)
     if not identifier:
@@ -490,8 +488,6 @@ async def verify_otp(request: OTPVerifyRequest, http_request: Request = None, re
 
 
 @router.post("/send-otp")
-@router.post("/resend-otp")
-@router.post("/otp/send-phone")
 async def resend_otp(request: OTPResendRequest):
     identifier = request.phone_number or request.phone or request.mobile or (str(request.email) if request.email else None)
     if not identifier:
@@ -898,7 +894,6 @@ async def get_me(current_user: CurrentUser = Depends(get_current_user)):
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.post("/select-role", response_model=RoleSelectResponse)
-@router.post("/role", response_model=RoleSelectResponse)
 async def select_role(
     request: RoleSelectRequest,
     current_user: CurrentUser = Depends(get_current_user)
@@ -952,7 +947,6 @@ async def select_role(
 
 
 @router.get("/dashboard-route", response_model=DashboardRouteResponse)
-@router.get("/dashboard")
 async def get_dashboard_route(current_user: CurrentUser = Depends(get_current_user)):
     role = current_user.get("role")
     if not role:
@@ -1015,7 +1009,6 @@ async def get_dashboard_route(current_user: CurrentUser = Depends(get_current_us
 
 
 @router.get("/dashboard/access")
-@router.get("/dashboard/business/protected")
 async def verify_dashboard_access(current_user: CurrentUser = Depends(require_completed_onboarding)):
     """
     Protected endpoint for business dashboard access.
@@ -1390,7 +1383,6 @@ async def verify_email(req: VerifyEmailRequest):
     }
 
 
-@router.post("/resend-verification")
 @router.post("/send-verification")
 async def resend_verification(req: ResendVerificationRequest):
     """Send/Resend verification link directly to user's Gmail inbox via SMTP."""

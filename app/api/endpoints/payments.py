@@ -218,7 +218,6 @@ async def cancel_payment_endpoint(
     return PaymentCancelResponse(**result)
 
 @router.get("/transactions", response_model=PaymentTransactionListResponse)
-@router.get("/history", response_model=PaymentTransactionListResponse)
 async def get_user_transactions(
     page: int = Query(1, ge=1, description="Page number"),
     limit: int = Query(10, ge=1, le=100, description="Items per page"),
@@ -279,7 +278,6 @@ async def reset_test_plan_endpoint(
 # ---------------------------------------------------------------------------
 
 @router.post("/cashfree/order/create", response_model=CashfreeOrderResponse)
-@router.post("/cashfree/create", response_model=CashfreeOrderResponse)
 async def create_cashfree_order(
     request: CashfreeOrderCreateRequest,
     current_user: dict = Depends(get_current_user),

@@ -140,7 +140,6 @@ async def upload_multiple_product_images(
 
 
 @router.post("/upload-image")
-@router.post("/upload-media")
 async def upload_single_media_asset(
     file: UploadFile = File(...),
     current_user=Depends(get_current_user),
@@ -198,7 +197,6 @@ async def upload_single_media_asset(
 # 2. PRODUCT-BASED AI CONTENT GENERATION PIPELINE
 # ============================================================================
 
-@router.post("/generate")
 @router.post("/generate-post")
 async def generate_post(
     request: GenerateContentRequest,

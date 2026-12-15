@@ -26,7 +26,6 @@ router = APIRouter(
 # ─────────────────────────────────────────────────────────────
 
 @router.get("/onboarding-status", response_model=SocialOnboardingStatusResponse, operation_id="social_get_onboarding_status")
-@router.get("/status", response_model=SocialOnboardingStatusResponse, operation_id="social_get_status_alias")
 async def get_social_media_onboarding_status(
     current_user=Depends(get_current_user),
     db=Depends(get_database),
@@ -61,9 +60,6 @@ async def get_platforms_status(
 
 
 @router.get("/create-account-urls", response_model=CreateAccountUrlsResponse, operation_id="social_create_account_urls")
-@router.get("/create-account", response_model=CreateAccountUrlsResponse, operation_id="social_create_account_alias")
-@router.get("/signup-urls", response_model=CreateAccountUrlsResponse, operation_id="social_signup_urls_alias")
-@router.get("/register-urls", response_model=CreateAccountUrlsResponse, operation_id="social_register_urls_alias")
 async def get_create_account_urls():
     """
     Returns official signup URLs for supported platforms and guidance instructions.
@@ -95,7 +91,6 @@ async def disconnect_platform(
 
 
 @router.post("/skip", operation_id="social_skip_onboarding")
-@router.post("/onboarding/skip", operation_id="social_skip_onboarding_alias")
 async def skip_social_onboarding(
     current_user=Depends(get_current_user),
     db=Depends(get_database),
@@ -252,7 +247,6 @@ async def publish_linkedin_direct(
 # ─────────────────────────────────────────────────────────────
 
 @router.get("/connect/{platform}", operation_id="social_connect_platform")
-@router.get("/{platform}/connect", operation_id="social_connect_platform_alias")
 async def connect_platform(
     platform: str,
     frontend_url: str | None = None,
@@ -280,7 +274,6 @@ async def connect_platform(
 
 
 @router.get("/status/{platform}", operation_id="social_platform_status")
-@router.get("/{platform}/status", operation_id="social_platform_status_alias")
 async def get_single_platform_status(
     platform: str,
     current_user=Depends(get_current_user),

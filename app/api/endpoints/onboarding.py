@@ -551,7 +551,6 @@ async def create_website_analysis_job(
 
 
 @router.get("/website-analysis/latest", response_model=WebsiteAnalysisStatusResponse)
-@router.get("/website-analysis", response_model=WebsiteAnalysisStatusResponse)
 async def get_latest_website_analysis(current_user=Depends(get_current_user)):
     """
     Retrieves the most recent website analysis job for the authenticated user.
@@ -600,7 +599,6 @@ async def apply_website_analysis(
 # -----------------------------------------------------------------------------
 
 @router.get("/business-profile", response_model=CompleteWebsiteOnboardingProfile)
-@router.get("/website-analysis/profile", response_model=CompleteWebsiteOnboardingProfile)
 async def get_website_business_profile(current_user=Depends(get_current_user)):
     """
     Retrieves the complete extracted profile (Business Details + Brand Preferences + Discovered Photos)
@@ -612,7 +610,6 @@ async def get_website_business_profile(current_user=Depends(get_current_user)):
 
 
 @router.put("/business-details", response_model=CompleteWebsiteOnboardingProfile)
-@router.put("/website-analysis/business-details", response_model=CompleteWebsiteOnboardingProfile)
 async def update_website_business_details(
     payload: BusinessDetails,
     current_user=Depends(get_current_user)
@@ -627,7 +624,6 @@ async def update_website_business_details(
 
 
 @router.put("/brand-preferences", response_model=CompleteWebsiteOnboardingProfile)
-@router.put("/website-analysis/brand-preferences", response_model=CompleteWebsiteOnboardingProfile)
 async def update_website_brand_preferences(
     payload: BrandPreferences,
     current_user=Depends(get_current_user)
@@ -642,7 +638,6 @@ async def update_website_brand_preferences(
 
 
 @router.get("/website-photos", response_model=WebsitePhotosResponse)
-@router.get("/website-analysis/photos", response_model=WebsitePhotosResponse)
 async def get_website_photos(current_user=Depends(get_current_user)):
     """
     Returns discovered images from the scraped website, along with current selection state.
@@ -653,7 +648,6 @@ async def get_website_photos(current_user=Depends(get_current_user)):
 
 
 @router.post("/website-photos", response_model=WebsitePhotosResponse)
-@router.post("/website-analysis/photos", response_model=WebsitePhotosResponse)
 async def save_website_photos(
     payload: SaveWebsitePhotosRequest,
     current_user=Depends(get_current_user)
@@ -667,7 +661,6 @@ async def save_website_photos(
 
 
 @router.post("/website-photos/upload", response_model=WebsitePhotoItem)
-@router.post("/website-analysis/photos/upload", response_model=WebsitePhotoItem)
 async def upload_website_photo(
     file: UploadFile = File(...),
     current_user=Depends(get_current_user)
@@ -687,7 +680,6 @@ async def upload_website_photo(
     )
 
 
-@router.post("/website-onboarding/complete", response_model=CompleteWebsiteOnboardingResponse)
 @router.post("/website-analysis/complete", response_model=CompleteWebsiteOnboardingResponse)
 async def complete_website_onboarding(current_user=Depends(get_current_user)):
     """
@@ -703,7 +695,6 @@ async def complete_website_onboarding(current_user=Depends(get_current_user)):
 # -----------------------------------------------------------------------------
 
 @router.get("/categories")
-@router.get("/google-maps/categories")
 async def get_onboarding_categories(q: Optional[str] = None):
     """
     Returns structured business categories and subcategories for the onboarding flow.
@@ -715,7 +706,6 @@ async def get_onboarding_categories(q: Optional[str] = None):
 
 
 @router.get("/subcategories")
-@router.get("/google-maps/subcategories")
 async def get_onboarding_subcategories(category_id: Optional[str] = None):
     """
     Returns subcategories, optionally filtered by category_id.
@@ -975,7 +965,6 @@ async def complete_google_maps_onboarding(current_user=Depends(get_current_user)
 # -----------------------------------------------------------------------------
 
 @router.get("/platforms/catalog", response_model=PlatformCatalogResponse)
-@router.get("/platforms/options", response_model=PlatformCatalogResponse)
 async def get_platform_catalog(
     onboarding_source: Optional[str] = Query(None, description="marketplace_seller | wholesale_b2b")
 ):
@@ -987,10 +976,6 @@ async def get_platform_catalog(
 
 @router.post("/platforms", response_model=PlatformOnboardingState)
 @router.put("/platforms", response_model=PlatformOnboardingState)
-@router.post("/marketplace-seller/platforms", response_model=PlatformOnboardingState)
-@router.put("/marketplace-seller/platforms", response_model=PlatformOnboardingState)
-@router.post("/wholesale-b2b/platforms", response_model=PlatformOnboardingState)
-@router.put("/wholesale-b2b/platforms", response_model=PlatformOnboardingState)
 async def save_platform_selections(
     payload: SavePlatformsRequest,
     current_user=Depends(get_current_user)
@@ -1006,8 +991,6 @@ async def save_platform_selections(
 
 
 @router.get("/platforms", response_model=PlatformOnboardingState)
-@router.get("/marketplace-seller/state", response_model=PlatformOnboardingState)
-@router.get("/wholesale-b2b/state", response_model=PlatformOnboardingState)
 async def get_platform_onboarding_state(current_user=Depends(get_current_user)):
     """
     Retrieves the authenticated user's current Marketplace or Wholesale/B2B onboarding state,
@@ -1020,10 +1003,6 @@ async def get_platform_onboarding_state(current_user=Depends(get_current_user)):
 
 @router.post("/platforms/website", response_model=PlatformWebsiteSubmissionResponse)
 @router.put("/platforms/website", response_model=PlatformWebsiteSubmissionResponse)
-@router.post("/marketplace-seller/website", response_model=PlatformWebsiteSubmissionResponse)
-@router.put("/marketplace-seller/website", response_model=PlatformWebsiteSubmissionResponse)
-@router.post("/wholesale-b2b/website", response_model=PlatformWebsiteSubmissionResponse)
-@router.put("/wholesale-b2b/website", response_model=PlatformWebsiteSubmissionResponse)
 async def submit_platform_website_or_skip(
     payload: PlatformWebsiteSubmissionRequest,
     current_user=Depends(get_current_user)

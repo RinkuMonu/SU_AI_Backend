@@ -302,7 +302,6 @@ async def get_discoverable_business_detail(
 # 2. SHARED COLLABORATION REQUESTS & STATUS LIFECYCLE
 # =====================================================================
 
-@router.post("/collaborations", status_code=status.HTTP_201_CREATED)
 @router.post("/hiring", status_code=status.HTTP_201_CREATED)
 async def create_collaboration_request(
     payload: CollaborationRequestCreate,
@@ -329,7 +328,6 @@ async def create_collaboration_request(
     }
 
 
-@router.post("/collaborations/to-business", status_code=status.HTTP_201_CREATED)
 @router.post("/hiring/to-business", status_code=status.HTTP_201_CREATED)
 async def create_influencer_to_business_collaboration_request(
     payload: InfluencerToBusinessRequestCreate,
@@ -346,7 +344,6 @@ async def create_influencer_to_business_collaboration_request(
     }
 
 
-@router.post("/collaborations/to-influencer", status_code=status.HTTP_201_CREATED)
 @router.post("/hiring/to-influencer", status_code=status.HTTP_201_CREATED)
 async def create_business_to_influencer_collaboration_request(
     payload: CollaborationRequestCreate,
@@ -363,7 +360,6 @@ async def create_business_to_influencer_collaboration_request(
     }
 
 
-@router.get("/collaborations/incoming")
 @router.get("/hiring/incoming")
 async def list_incoming_collaboration_requests(
     status_filter: Optional[str] = Query(None, alias="status"),
@@ -387,7 +383,6 @@ async def list_incoming_collaboration_requests(
     return {"success": True, "data": res["items"], "items": res["items"], "pagination": res["pagination"]}
 
 
-@router.get("/collaborations/sent")
 @router.get("/hiring/sent")
 async def list_sent_collaboration_requests(
     status_filter: Optional[str] = Query(None, alias="status"),
@@ -411,7 +406,6 @@ async def list_sent_collaboration_requests(
     return {"success": True, "data": res["items"], "items": res["items"], "pagination": res["pagination"]}
 
 
-@router.get("/collaborations")
 @router.get("/hiring")
 async def list_my_collaborations_and_requests(
     status_filter: Optional[str] = Query(None, alias="status"),
@@ -438,7 +432,6 @@ async def list_my_collaborations_and_requests(
     return {"success": True, "data": res["items"], "items": res["items"], "pagination": res["pagination"]}
 
 
-@router.get("/collaborations/{request_id}")
 @router.get("/hiring/{request_id}")
 async def get_collaboration_request_detail(
     request_id: str,
@@ -453,8 +446,6 @@ async def get_collaboration_request_detail(
     return {"success": True, "data": detail}
 
 
-@router.put("/collaborations/{request_id}/respond")
-@router.post("/collaborations/{request_id}/respond")
 @router.put("/hiring/{request_id}/respond")
 @router.post("/hiring/{request_id}/respond")
 async def influencer_respond_to_request(
@@ -475,8 +466,6 @@ async def influencer_respond_to_request(
     }
 
 
-@router.put("/collaborations/{request_id}/business-respond")
-@router.post("/collaborations/{request_id}/business-respond")
 @router.put("/hiring/{request_id}/business-respond")
 @router.post("/hiring/{request_id}/business-respond")
 async def business_respond_to_request(
@@ -721,7 +710,6 @@ async def verify_marketplace_escrow_payment(
 # 3. COLLABORATION CHAT ACCESS (UNLOCKED AFTER ACCEPTANCE)
 # =====================================================================
 
-@router.get("/collaborations/{request_id}/chat")
 @router.get("/hiring/{request_id}/chat")
 async def get_collaboration_chat(
     request_id: str,
@@ -736,7 +724,6 @@ async def get_collaboration_chat(
     return {"success": True, "data": conv}
 
 
-@router.get("/collaborations/{request_id}/messages")
 @router.get("/hiring/{request_id}/messages")
 async def list_collaboration_chat_messages(
     request_id: str,
@@ -755,7 +742,6 @@ async def list_collaboration_chat_messages(
     return {"success": True, "data": msgs}
 
 
-@router.post("/collaborations/{request_id}/messages")
 @router.post("/hiring/{request_id}/messages")
 async def send_collaboration_chat_message(
     request_id: str,
