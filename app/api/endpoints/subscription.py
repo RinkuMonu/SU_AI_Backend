@@ -20,6 +20,36 @@ router = APIRouter(
     tags=["Subscription"]
 )
 
+def _build_enriched_plans():
+    enriched_plans = {}
+    for k, v in PLANS.items():
+        enriched = dict(v)
+        base_p = float(enriched.get("price", 0))
+        gst_info = calculate_plan_gst(base_p)
+        enriched["base_price"] = base_p
+        enriched["currency"] = enriched.get("currency", "INR")
+        enriched["gst_applicable"] = gst_info["gst_applicable"]
+        enriched["gst_rate"] = gst_info["gst_rate"]
+        enriched["gst_percentage"] = gst_info["gst_percentage"]
+        enriched["gst_amount"] = gst_info["gst_amount"]
+        enriched["total_payable"] = gst_info["total_payable"]
+        enriched["total_price"] = gst_info["total_payable"]
+        enriched_plans[k] = enriched
+    return enriched_plans
+
+_ENRICHED_PLANS_STATIC = _build_enriched_plans()
+_PUBLIC_PLANS_RESPONSE = {
+    "success": True,
+    "data": _ENRICHED_PLANS_STATIC,
+    "plans_list": get_formatted_plans("FREE"),
+    "billing_cycles": BILLING_CYCLES,
+}
+_PUBLIC_AVAILABLE_PLANS_RESPONSE = {
+    "success": True,
+    "data": get_formatted_plans("FREE"),
+    "billing_cycles": BILLING_CYCLES,
+}
+
 class UpgradeRequest(BaseModel):
     plan_id: str
     billing_cycle: Optional[str] = "monthly"
@@ -44,31 +74,17 @@ async def get_plans(
     current_user=Depends(get_current_user_optional),
     db=Depends(get_database)
 ):
-    active_plan_id = "FREE"
-    if current_user:
-        user_id = str(current_user.get("id") or current_user.get("_id"))
-        sub = await SubscriptionService.get_or_create_subscription(db, user_id)
-        active_plan_id = sub.get("plan_id", "FREE")
+    if not current_user:
+        return _PUBLIC_PLANS_RESPONSE
 
-    enriched_plans = {}
-    for k, v in PLANS.items():
-        enriched = dict(v)
-        base_p = float(enriched.get("price", 0))
-        gst_info = calculate_plan_gst(base_p)
-        enriched["base_price"] = base_p
-        enriched["currency"] = enriched.get("currency", "INR")
-        enriched["gst_applicable"] = gst_info["gst_applicable"]
-        enriched["gst_rate"] = gst_info["gst_rate"]
-        enriched["gst_percentage"] = gst_info["gst_percentage"]
-        enriched["gst_amount"] = gst_info["gst_amount"]
-        enriched["total_payable"] = gst_info["total_payable"]
-        enriched["total_price"] = gst_info["total_payable"]
-        enriched_plans[k] = enriched
+    user_id = str(current_user.get("id") or current_user.get("_id"))
+    sub = await SubscriptionService.get_or_create_subscription(db, user_id)
+    active_plan_id = sub.get("plan_id", "FREE")
 
     formatted = get_formatted_plans(active_plan_id)
     return {
         "success": True,
-        "data": enriched_plans,
+        "data": _ENRICHED_PLANS_STATIC,
         "plans_list": formatted,
         "billing_cycles": BILLING_CYCLES
     }
@@ -78,11 +94,12 @@ async def get_available_plans_endpoint(
     current_user=Depends(get_current_user_optional),
     db=Depends(get_database)
 ):
-    active_plan_id = "FREE"
-    if current_user:
-        user_id = str(current_user.get("id") or current_user.get("_id"))
-        sub = await SubscriptionService.get_or_create_subscription(db, user_id)
-        active_plan_id = sub.get("plan_id", "FREE")
+    if not current_user:
+        return _PUBLIC_AVAILABLE_PLANS_RESPONSE
+
+    user_id = str(current_user.get("id") or current_user.get("_id"))
+    sub = await SubscriptionService.get_or_create_subscription(db, user_id)
+    active_plan_id = sub.get("plan_id", "FREE")
     return {
         "success": True,
         "data": get_formatted_plans(active_plan_id),

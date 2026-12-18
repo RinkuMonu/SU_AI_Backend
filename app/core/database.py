@@ -25,7 +25,16 @@ def connect_to_mongo():
         db_manager.loop = asyncio.get_running_loop()
     except RuntimeError:
         db_manager.loop = None
-    db_manager.client = AsyncIOMotorClient(settings.MONGO_URI)
+    db_manager.client = AsyncIOMotorClient(
+        settings.MONGO_URI,
+        maxPoolSize=200,
+        minPoolSize=10,
+        maxIdleTimeMS=45000,
+        serverSelectionTimeoutMS=5000,
+        connectTimeoutMS=5000,
+        socketTimeoutMS=20000,
+        retryWrites=True,
+    )
     db_manager.db = db_manager.client[settings.DATABASE_NAME]
     print("Connected to MongoDB.")
 
@@ -178,6 +187,8 @@ async def init_db_indexes():
     await _safe_create_index("support_conversations", [("user_id", 1), ("updated_at", -1)], background=True)
     await _safe_create_index("support_conversations", [("user_role", 1), ("status", 1), ("updated_at", -1)], background=True)
     await _safe_create_index("support_messages", [("conversation_id", 1), ("created_at", 1)], background=True)
+    await _safe_create_index("blogs", [("published", 1), ("created_at", -1)], background=True)
+    await _safe_create_index("blogs", "slug", sparse=True, background=True)
 
 async def ensure_default_admin():
     """Ensure the backend admin user exists in MongoDB with a valid bcrypt password hash."""

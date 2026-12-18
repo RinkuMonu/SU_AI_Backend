@@ -375,12 +375,31 @@ async def save_brand_kit_submission(
     now = datetime.now(timezone.utc)
     collection = db["brand_kits"]
 
-    # 1. Fetch existing Brand Kit
-    existing = await collection.find_one({"owner_id": owner_id})
-    if not existing:
-        biz = await db["businesses"].find_one({"owner_id": owner_id})
-        if biz:
-            existing = await collection.find_one({"business_id": biz["_id"]})
+    # 1. Fetch existing Brand Kit (support multi-brand creation or targeting a specific brand_id)
+    create_new = bool(submission_data.get("create_new"))
+    target_brand_id = str(submission_data.get("brand_id") or "").strip()
+    existing = None
+
+    owner_businesses = await db["businesses"].find(
+        {"$or": [{"owner_id": owner_id}, {"ownerId": owner_id}, {"user_id": owner_id}]}
+    ).to_list(length=20)
+    owner_biz_ids = [b["_id"] for b in owner_businesses if b.get("_id")]
+
+    if target_brand_id and ObjectId.is_valid(target_brand_id):
+        ownership_clauses = [{"owner_id": owner_id}, {"user_id": owner_id}]
+        if owner_biz_ids:
+            ownership_clauses.append({"business_id": {"$in": owner_biz_ids}})
+        existing = await collection.find_one({
+            "_id": ObjectId(target_brand_id),
+            "$or": ownership_clauses,
+        })
+    elif not create_new:
+        existing = await collection.find_one({"owner_id": owner_id}, sort=[("updated_at", -1)])
+        if not existing and owner_biz_ids:
+            existing = await collection.find_one(
+                {"business_id": {"$in": owner_biz_ids}},
+                sort=[("updated_at", -1)],
+            )
 
     # 2. Merge submission_data over existing data
     # Preserve existing saved values when optional fields are omitted or sent as empty
@@ -396,7 +415,7 @@ async def save_brand_kit_submission(
                 merged[cf] = None
 
     for k, v in submission_data.items():
-        if k in ["is_draft", "_id", "clear_fields", "cleared_fields"]:
+        if k in ["is_draft", "_id", "clear_fields", "cleared_fields", "brand_id", "create_new"]:
             continue
         # Skip null, empty string, or empty collections overwriting existing non-empty values
         if v is None:
@@ -421,7 +440,7 @@ async def save_brand_kit_submission(
     # 3. Essential validation: Business name
     b_name = merged.get("business_name") or merged.get("brand_name")
     if not b_name or not str(b_name).strip():
-        biz = await db["businesses"].find_one({"owner_id": owner_id})
+        biz = owner_businesses[0] if (owner_businesses and not create_new) else None
         if biz and biz.get("name") and biz.get("name") not in ["My Business", "Draft Business"]:
             merged["business_name"] = str(biz["name"]).strip()
             merged["brand_name"] = str(biz["name"]).strip()
@@ -483,8 +502,11 @@ async def save_brand_kit_submission(
         is_completed = False
         completed_at = None
 
-    # 7. Ensure business entity exists and syncs
-    business = await get_or_create_business_for_owner(db, owner_id, merged)
+    # 7. Ensure business entity exists; avoid overwriting existing primary business when creating an additional brand
+    if create_new and owner_businesses:
+        business = owner_businesses[0]
+    else:
+        business = await get_or_create_business_for_owner(db, owner_id, merged)
     business_id = str(business["_id"])
 
     # 8. Prepare final brand document
@@ -690,6 +712,46 @@ async def get_brand_kit_autofill_data(db, owner_id: str) -> dict:
     }
 
 
+async def get_brand_kits_by_owner(db, owner_id: str) -> List[dict]:
+    """
+    Retrieves all Brand Kits created by the authenticated owner, sorted newest/updated first.
+    Combines owner_id/user_id matches and business_id matches so legacy and newly created brands all appear.
+    """
+    collection = db["brand_kits"]
+    owner_str = str(owner_id)
+    or_clauses: List[dict] = [{"owner_id": owner_str}, {"user_id": owner_str}]
+    if ObjectId.is_valid(owner_str):
+        owner_oid = ObjectId(owner_str)
+        or_clauses.extend([{"owner_id": owner_oid}, {"user_id": owner_oid}])
+
+    biz_query_clauses: List[dict] = [
+        {"owner_id": owner_str},
+        {"ownerId": owner_str},
+        {"user_id": owner_str},
+    ]
+    if ObjectId.is_valid(owner_str):
+        biz_query_clauses.extend([{"owner_id": ObjectId(owner_str)}, {"user_id": ObjectId(owner_str)}])
+
+    businesses = await db["businesses"].find({"$or": biz_query_clauses}).to_list(length=50)
+    biz_ids = [b["_id"] for b in businesses if b.get("_id")]
+    if biz_ids:
+        or_clauses.append({"business_id": {"$in": biz_ids}})
+        or_clauses.append({"business_id": {"$in": [str(bid) for bid in biz_ids]}})
+
+    docs = await collection.find({"$or": or_clauses}).sort("updated_at", -1).to_list(length=50)
+    seen_ids = set()
+    unique_docs = []
+    for doc in docs:
+        doc_id = str(doc.get("_id") or "")
+        if doc_id and doc_id in seen_ids:
+            continue
+        if doc_id:
+            seen_ids.add(doc_id)
+        unique_docs.append(doc)
+
+    return [serialize_brand(doc) for doc in unique_docs]
+
+
 async def get_brand_kit_by_owner(db, owner_id: str) -> dict | None:
     """
     Retrieves Brand Kit for the authenticated owner.
@@ -699,11 +761,14 @@ async def get_brand_kit_by_owner(db, owner_id: str) -> dict | None:
       to return available auto-filled business information so the form is never blank.
     """
     collection = db["brand_kits"]
-    brand = await collection.find_one({"$or": [{"owner_id": str(owner_id)}, {"user_id": str(owner_id)}]})
+    brand = await collection.find_one(
+        {"$or": [{"owner_id": str(owner_id)}, {"user_id": str(owner_id)}]},
+        sort=[("updated_at", -1)],
+    )
     if not brand:
         business = await db["businesses"].find_one({"$or": [{"owner_id": str(owner_id)}, {"ownerId": str(owner_id)}, {"user_id": str(owner_id)}]})
         if business:
-            brand = await collection.find_one({"business_id": business["_id"]})
+            brand = await collection.find_one({"business_id": business["_id"]}, sort=[("updated_at", -1)])
 
     # Fetch available business data from Google Maps / Website / Businesses
     autofill = await get_brand_kit_autofill_data(db, owner_id)
