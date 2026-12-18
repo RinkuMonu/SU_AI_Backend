@@ -233,35 +233,29 @@ class PostGenerationService:
             image_url = all_refs[0]
             _log.info(f"Reusing existing product image for caption: {image_url}")
         else:
-            # Anchor the image_prompt on the extracted subject & product
-            img_prompt = (parsed.get("image_prompt") or parsed.get("creative_direction") or "").strip()
+            # Anchor the image_prompt faithfully on the user's exact prompt, product, and optional reference subject
+            llm_img_prompt = (parsed.get("image_prompt") or parsed.get("creative_direction") or "").strip()
+            user_prompt_text = (additional_instruction or "").strip()
 
             if extracted_subject:
-                if extracted_subject.lower() not in img_prompt.lower():
+                if extracted_subject.lower() not in llm_img_prompt.lower():
                     img_prompt = (
-                        f"Raw authentic photograph of {extracted_subject}, {extracted_traits or ''}, "
-                        f"{additional_instruction or 'cinematic lighting, elegant lifestyle'}, natural warm lighting, "
-                        f"photorealistic textures, 8k resolution, authentic likeness, "
-                        f"strictly no Chinese face, no East Asian face, no porcelain doll face, no anime, no cartoon, no 3d render"
+                        f"Commercial photograph of {extracted_subject}, {extracted_traits or ''}, "
+                        f"{user_prompt_text or 'cinematic lighting, authentic commercial aesthetic'}, "
+                        f"crisp details, high resolution, authentic likeness"
                     )
-                elif not img_prompt.lower().startswith("raw authentic"):
-                    img_prompt = f"Raw authentic photograph of {img_prompt}"
+                else:
+                    img_prompt = llm_img_prompt
             else:
-                base_prompt = img_prompt or additional_instruction or product.get("name") or "commercial high quality social media photography"
+                # If the user entered a detailed custom prompt, keep it front-and-center alongside visual refinement
+                if user_prompt_text and len(user_prompt_text) >= 15 and user_prompt_text.lower() not in llm_img_prompt.lower():
+                    base_prompt = f"{user_prompt_text}. Visual composition: {llm_img_prompt}" if llm_img_prompt else user_prompt_text
+                else:
+                    base_prompt = llm_img_prompt or user_prompt_text or product.get("name") or "commercial high quality social media photography"
+
                 human_terms = ["woman", "women", "girl", "girls", "man", "men", "boy", "person", "people", "portrait", "face", "model", "holi", "diwali", "festiv", "saree", "lehenga", "ethnic"]
-                if any(k in base_prompt.lower() for k in human_terms):
-                    if "indian" not in base_prompt.lower():
-                        img_prompt = (
-                            f"Raw authentic photograph of authentic Indian people, {base_prompt}, "
-                            f"genuine South Asian Indian facial features, warm wheatish Indian skin tone, dark brown eyes, "
-                            f"natural lighting, 8k resolution, documentary photography, "
-                            f"strictly no Chinese face, no East Asian face, no porcelain doll face, no anime, no cartoon, no 3d render"
-                        )
-                    else:
-                        img_prompt = (
-                            f"{base_prompt}, genuine South Asian Indian facial features, warm Indian skin tone, "
-                            f"strictly no Chinese face, no East Asian face, no porcelain doll face, no anime, no cartoon, no 3d render"
-                        )
+                if any(k in base_prompt.lower() for k in human_terms) and "indian" not in base_prompt.lower():
+                    img_prompt = f"{base_prompt}, natural authentic Indian skin tones and facial features, clean realistic lighting"
                 else:
                     img_prompt = base_prompt
 

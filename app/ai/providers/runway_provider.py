@@ -96,10 +96,12 @@ class RunwayVideoProvider:
         low_model = self.model.lower()
         if has_image and low_model in _KLING_AUTO_RATIOS:
             return "auto_720p"
-        if ar in ("9:16", "720:1280", "1080:1920"):
+        if ar in ("9:16", "4:5", "720:1280", "1080:1920"):
             return "720:1280"
         if ar in ("16:9", "1280:720", "1920:1080"):
             return "1280:720"
+        if ar in ("1:1", "960:960", "1080:1080"):
+            return "960:960"
         return "720:1280"
 
     def _encode_pil_to_data_uri(self, raw_bytes: bytes) -> Optional[str]:
@@ -206,14 +208,18 @@ class RunwayVideoProvider:
 
         if img_uri:
             endpoint = f"{self.BASE_URL}/image_to_video"
+            ratio_val = self._aspect_to_ratio(aspect_ratio, has_image=True)
             payload: Dict[str, Any] = {
                 "model": self.model,
                 "promptImage": img_uri,
                 "promptText": clean_prompt,
-                "ratio": self._aspect_to_ratio(aspect_ratio, has_image=True),
+                "ratio": ratio_val,
                 "duration": dur,
             }
             res = await self._post_with_retry(endpoint, payload)
+            if res.status_code == 400 and ratio_val == "960:960":
+                payload["ratio"] = "720:1280"
+                res = await self._post_with_retry(endpoint, payload)
             # If image validation fails on Runway side, cleanly fall back to text_to_video
             if res.status_code == 400:
                 logger.warning(f"Runway image_to_video rejected input ({res.text}); falling back to text_to_video")
@@ -221,13 +227,17 @@ class RunwayVideoProvider:
 
         if not img_uri:
             endpoint = f"{self.BASE_URL}/text_to_video"
+            ratio_val = self._aspect_to_ratio(aspect_ratio, has_image=False)
             payload = {
                 "model": self.model,
                 "promptText": clean_prompt,
-                "ratio": self._aspect_to_ratio(aspect_ratio, has_image=False),
+                "ratio": ratio_val,
                 "duration": dur,
             }
             res = await self._post_with_retry(endpoint, payload)
+            if res.status_code == 400 and ratio_val == "960:960":
+                payload["ratio"] = "720:1280"
+                res = await self._post_with_retry(endpoint, payload)
 
         if res.status_code == 429:
             raise VeoQuotaError(f"Runway rate/quota limit (429): {res.text}")
@@ -351,14 +361,14 @@ class RunwayVideoProvider:
         image_model: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Generates a bespoke image via Runway /v1/text_to_image and saves locally."""
-        img_model = (image_model or getattr(settings, "RUNWAY_IMAGE_MODEL", None) or "gpt_image_2_6_flare").strip()
+        img_model = (image_model or getattr(settings, "RUNWAY_IMAGE_MODEL", None) or "gen4_image_turbo").strip()
         ratio_map = {
-            "1:1": "1920:1920",
-            "9:16": "1088:1920",
-            "16:9": "1920:1088",
-            "4:5": "1536:1920",
+            "1:1": "1024:1024",
+            "9:16": "720:1280",
+            "16:9": "1280:720",
+            "4:5": "1080:1440",
         }
-        ratio = ratio_map.get((aspect_ratio or "1:1").strip(), "1920:1920")
+        ratio = ratio_map.get((aspect_ratio or "1:1").strip(), "1024:1024")
         payload = {
             "model": img_model,
             "promptText": (prompt or "Festive Indian celebration commercial photography").strip()[:4000],

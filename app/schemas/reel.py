@@ -241,6 +241,7 @@ class ReelJobStatus(BaseModel):
     creation_mode: Optional[str] = None
     campaign_objective: Optional[str] = None
     platform: Optional[str] = None
+    aspect_ratio: Optional[str] = "9:16"
     duration: Optional[int] = None
     language: Optional[str] = None
     voiceover_mode: Optional[str] = None

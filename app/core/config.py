@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     AI_PROVIDER: str = "openai"
     OPENAI_API_KEY: Optional[str] = None
     OPENAI_TEXT_MODEL: str = "gpt-4.1-mini"
-    OPENAI_IMAGE_MODEL: str = "gpt-image-1-mini"
+    OPENAI_IMAGE_MODEL: str = "gpt-image-2"
     OPENAI_REASONING_MODEL: str = "gpt-4.1-mini"
     OPENAI_STT_MODEL: str = "whisper-1"
     VIDEO_PROVIDER: str = "mock"

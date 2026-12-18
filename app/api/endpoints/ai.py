@@ -380,22 +380,22 @@ async def generate_image(request: ImageGenerationRequest, current_user: User = D
             except Exception:
                 pass
 
-        # 2. Formulate realistic photorealistic prompt anchored on subject & authentic Indian features
-        base_prompt = request.prompt or request.additional_instruction or "high quality social media photography"
+        # 2. Formulate accurate image prompt faithful to the user's prompt
+        base_prompt = request.prompt or request.additional_instruction or "high quality commercial social media photography"
         human_terms = ["woman", "women", "girl", "girls", "man", "men", "boy", "person", "people", "portrait", "face", "model", "holi", "diwali", "festiv", "saree", "lehenga", "ethnic"]
         is_human = any(k in base_prompt.lower() for k in human_terms)
-        indian_clause = "authentic Indian person, natural South Asian facial features, warm wheatish Indian skin tone, dark brown eyes, strictly no Chinese face, no East Asian face, no porcelain doll face, no anime, " if is_human else ""
+        indian_clause = "natural South Asian facial features, authentic warm Indian skin tone, " if is_human else ""
 
         if extracted_subject:
             if extracted_subject.lower() not in base_prompt.lower():
                 final_prompt = (
-                    f"Raw authentic photograph of {extracted_subject}, {extracted_traits or ''}, "
-                    f"{indian_clause}{base_prompt}, cinematic natural lighting, photorealistic skin and fabric textures, 8k resolution, authentic likeness, documentary photography"
+                    f"{extracted_subject}, {extracted_traits or ''}, "
+                    f"{indian_clause}{base_prompt}, high detail, balanced studio/natural lighting, clean composition"
                 )
             else:
-                final_prompt = f"Raw authentic photograph of {indian_clause}{base_prompt}, 8k resolution, natural lighting, documentary photography"
+                final_prompt = f"{indian_clause}{base_prompt}, high detail, clean composition"
         else:
-            final_prompt = f"Raw authentic photograph of {indian_clause}{base_prompt}, 8k resolution, natural lighting, documentary photography"
+            final_prompt = f"{indian_clause}{base_prompt}, high detail, clean composition"
 
         # 3. Generate image
         image_gen = ImageGenerator()

@@ -64,7 +64,7 @@ class OpenAIProvider(AIProvider):
     ):
         self.tier = tier
         self.text_model = model or getattr(settings, "OPENAI_TEXT_MODEL", "gpt-4.1-mini") or "gpt-4.1-mini"
-        self.image_model = image_model or getattr(settings, "OPENAI_IMAGE_MODEL", "gpt-image-1-mini") or "gpt-image-1-mini"
+        self.image_model = image_model or getattr(settings, "OPENAI_IMAGE_MODEL", "gpt-image-2") or "gpt-image-2"
 
     async def generate_text(
         self,
@@ -187,7 +187,7 @@ class OpenAIProvider(AIProvider):
         if not client:
             raise OpenAIServiceError("OPENAI_API_KEY is not configured.", status_code=500, error_code="CONFIG_MISSING")
 
-        model_name = kwargs.get("model") or self.image_model or "gpt-image-1-mini"
+        model_name = kwargs.get("model") or self.image_model or "gpt-image-2"
 
         call_params = {
             "model": model_name,
