@@ -26,7 +26,7 @@ class ReelService:
         self.db = db
         self.script_service = ReelScriptService()
         self.voice_provider = get_voice_provider()
-        self.veo_provider = VeoVideoProvider()
+        self.video_provider = get_video_provider()
         self.composer = VideoComposer()
         self.enhancement_service = ImageEnhancementService()
         self.quality_validator = VideoQualityValidator()
@@ -47,9 +47,12 @@ class ReelService:
 
         product_cat = request.product_category or product.get("category") or "Commercial Product"
         fest_theme = getattr(request, "festival_theme", "none") or "none"
-        creation_mode = getattr(request, "creation_mode", "product_image") or "product_image"
-
         orig_img = request.image_url or request.product_image_url or product.get("image_url")
+        creation_mode = getattr(request, "creation_mode", "product_image") or "product_image"
+        if user_prompt_val and not orig_img and creation_mode == "product_image":
+            creation_mode = "text_prompt"
+        req_aspect_ratio = getattr(request, "aspect_ratio", "9:16") or "9:16"
+        active_video_provider = getattr(settings, "VIDEO_PROVIDER", "mock").lower()
 
         job_doc = {
             "user_id": ObjectId(user_id) if ObjectId.is_valid(user_id) else user_id,
@@ -65,6 +68,7 @@ class ReelService:
             "generation_mode": gen_mode,
             "festival_theme": fest_theme,
             "platform": request.platform,
+            "aspect_ratio": req_aspect_ratio,
             "language": request.language,
             "duration": request.duration,
             "voiceover_mode": getattr(request, "voiceover_mode", "ai"),
@@ -79,7 +83,7 @@ class ReelService:
             "status": "queued",
             "progress": 0,
             "stage": "Waiting in generation queue",
-            "provider": "veo",
+            "provider": active_video_provider,
             "provider_status": "queued",
             "created_at": datetime.utcnow(),
             "updated_at": datetime.utcnow()
@@ -117,6 +121,7 @@ class ReelService:
             creation_mode=job.get("creation_mode"),
             campaign_objective=job.get("campaign_objective") or job.get("objective"),
             platform=job.get("platform"),
+            aspect_ratio=job.get("aspect_ratio", "9:16"),
             duration=job.get("duration"),
             language=job.get("language"),
             voiceover_mode=job.get("voiceover_mode"),
@@ -176,6 +181,7 @@ class ReelService:
             duration=job.get("duration", 15),
             language=job.get("language", "Hinglish"),
             platform=job.get("platform", "instagram_reels"),
+            aspect_ratio=job.get("aspect_ratio", "9:16"),
             voiceover_mode=job.get("voiceover_mode", "ai"),
             voice_tone=job.get("voice_tone", "energetic"),
             music_style=job.get("music_style", "cinematic"),
@@ -268,20 +274,33 @@ class ReelService:
                 api_key=getattr(settings, "IMAGE_API_KEY", "your_api_key_here")
             )
 
-            if not primary_image or creation_mode == "text_prompt":
+            video_provider_setting = getattr(settings, "VIDEO_PROVIDER", "mock").lower()
+            req_aspect_ratio = getattr(request, "aspect_ratio", "9:16") or "9:16"
+            if not raw_image and (getattr(request, "prompt", None) or getattr(request, "custom_prompt", None)):
+                creation_mode = "text_prompt"
+
+            # When Runway text_to_video handles pure prompt generation natively, skip synthesizing an unused seed image
+            if (not primary_image or creation_mode == "text_prompt") and not (video_provider_setting == "runway" and creation_mode == "text_prompt" and not raw_image):
                 await self._update_job(job_id, {
                     "status": "generating_product_visual",
                     "progress": 15,
                     "stage": "Generating authentic product visual from description"
                 })
                 img_prompt = f"{product_name} {product_category} {product_desc} {request.additional_instructions or ''}".strip()
-                img_res = await image_gen.generate(prompt=img_prompt, scene_idx=0)
-                primary_image = img_res.get("image_url")
-                if not primary_image:
-                    raise Exception("Image generation service is currently unavailable. Please provide a product image or try again later.")
-                original_image = primary_image
+                try:
+                    img_res = await image_gen.generate(prompt=img_prompt, aspect_ratio=req_aspect_ratio, scene_idx=0)
+                    generated_img = img_res.get("image_url") if isinstance(img_res, dict) else None
+                except Exception as img_err:
+                    logger.warning(f"Optional initial visual synthesis failed: {img_err}")
+                    generated_img = None
 
-            product_images = [primary_image]
+                if generated_img:
+                    primary_image = generated_img
+                    original_image = original_image or primary_image
+                elif video_provider_setting != "runway":
+                    raise Exception("Image generation service is currently unavailable. Please provide a product image or try again later.")
+
+            product_images = [primary_image] if primary_image else []
             if product.get("images") and isinstance(product["images"], list):
                 product_images.extend([img for img in product["images"] if img and isinstance(img, str) and img != primary_image])
 
@@ -307,7 +326,8 @@ class ReelService:
                 additional_instruction=request.additional_instructions or request.additional_instruction,
                 generation_mode=gen_mode,
                 festival_theme=fest_theme,
-                use_brand_kit=use_bk
+                use_brand_kit=use_bk,
+                aspect_ratio=req_aspect_ratio
             )
             
             # Ensure viral hook components are present and locked to this product
@@ -398,37 +418,46 @@ class ReelService:
             # Formulate the best video prompt from the user prompt or creative plan
             user_direct_prompt = getattr(request, "prompt", None) or getattr(request, "custom_prompt", None)
             v_style = getattr(request, "video_style", "")
+            ar_desc = {
+                "1:1": "1:1 square frame video",
+                "16:9": "16:9 horizontal widescreen cinematic video",
+                "4:5": "4:5 vertical portrait video",
+                "9:16": "9:16 vertical video",
+            }.get(req_aspect_ratio, "9:16 vertical video")
+
             if user_direct_prompt:
-                veo_prompt = f"{user_direct_prompt}, {v_style}, 9:16 vertical video, photorealistic cinematic lighting, ultra high fidelity, smooth camera motion".strip(", ")
+                veo_prompt = f"{user_direct_prompt}, {v_style}, {ar_desc}, photorealistic cinematic lighting, ultra high fidelity, smooth camera motion".strip(", ")
             else:
                 veo_prompt = getattr(script, "veo_video_prompt", None)
             if not veo_prompt and script.scenes and getattr(script.scenes[0], "veo_prompt", None):
                 veo_prompt = script.scenes[0].veo_prompt
             if not veo_prompt:
                 veo_prompt = (
-                    f"Cinematic photorealistic commercial video of {product_name}, 9:16 vertical video, "
+                    f"Cinematic photorealistic commercial video of {product_name}, {ar_desc}, "
                     f"professional studio lighting, smooth camera movement, highly detailed textures."
                 )
 
             veo_video_url = None
             veo_fallback_reason = None
             video_provider_setting = getattr(settings, "VIDEO_PROVIDER", "mock").lower()
+            # In pure text_prompt mode without an uploaded image, let Runway generate natively via text_to_video
+            runway_input_image = None if (video_provider_setting == "runway" and creation_mode == "text_prompt" and not raw_image) else primary_image
 
             if video_provider_setting != "mock":
                 try:
-                    veo_submission = await self.veo_provider.start_video_generation(
+                    veo_submission = await self.video_provider.start_video_generation(
                         prompt=veo_prompt,
-                        image_url_or_path=primary_image,
-                        duration_seconds=min(max(request.duration, 4), 8),
-                        aspect_ratio="9:16",
+                        image_url_or_path=runway_input_image,
+                        duration_seconds=int(request.duration or 15),
+                        aspect_ratio=req_aspect_ratio,
                         negative_prompt=getattr(script, "negative_constraints", None)
                     )
 
                     op_name = veo_submission.get("operation_name")
                     await self._update_job(job_id, {
                         "progress": 65,
-                        "stage": "Rendering realistic video with AI Video Engine",
-                        "provider": "veo",
+                        "stage": "Rendering realistic video with Runway AI" if video_provider_setting == "runway" else "Rendering realistic video with AI Video Engine",
+                        "provider": video_provider_setting,
                         "provider_operation_id": op_name,
                         "provider_status": "generating"
                     })
@@ -436,9 +465,9 @@ class ReelService:
                     async def _on_veo_progress(pct, stage_msg):
                         await self._update_job(job_id, {"progress": pct, "stage": stage_msg})
 
-                    veo_video_url = await self.veo_provider.poll_operation(
+                    veo_video_url = await self.video_provider.poll_operation(
                         operation_name=op_name,
-                        max_wait_seconds=120,
+                        max_wait_seconds=240,
                         poll_interval=5,
                         on_progress=_on_veo_progress
                     )
@@ -452,7 +481,7 @@ class ReelService:
                     veo_fallback_reason = str(veo_err)
                     logger.warning(f"Video generation note: {veo_fallback_reason}")
                     await self._update_job(job_id, {
-                        "provider": "veo_fallback_composer",
+                        "provider": f"{video_provider_setting}_fallback_composer",
                         "provider_status": "quota_exhausted_fallback" if "429" in veo_fallback_reason else "fallback",
                         "provider_error": veo_fallback_reason,
                         "stage": "Rendering cinematic dynamic scenes"
@@ -462,7 +491,7 @@ class ReelService:
                     veo_fallback_reason = str(unk_err)
                     logger.warning(f"Video call exception: {unk_err}")
                     await self._update_job(job_id, {
-                        "provider": "veo_fallback_composer",
+                        "provider": f"{video_provider_setting}_fallback_composer",
                         "provider_status": "fallback",
                         "provider_error": veo_fallback_reason,
                         "stage": "Rendering cinematic dynamic scenes"
@@ -472,7 +501,7 @@ class ReelService:
                 await self._update_job(job_id, {
                     "progress": 65,
                     "stage": "Rendering cinematic dynamic scenes",
-                    "provider": "veo_fallback_composer",
+                    "provider": "mock_fallback_composer",
                     "provider_status": "mock_mode"
                 })
 
@@ -480,10 +509,36 @@ class ReelService:
             if veo_video_url:
                 video_segments = [veo_video_url]
             else:
-                await self._update_job(job_id, {"progress": 70, "stage": "Preparing aesthetic scene visuals"})
+                await self._update_job(job_id, {"progress": 70, "stage": "Generating bespoke AI scene visuals"})
+                if not product_images:
+                    fallback_scenes = list(script.scenes or [])[:3]
+                    for s_idx, fsc in enumerate(fallback_scenes or [None]):
+                        try:
+                            sc_prompt = (
+                                (getattr(fsc, "veo_prompt", None) or getattr(fsc, "visual", None))
+                                if fsc else None
+                            ) or veo_prompt or f"{product_name} {product_desc}".strip()
+                            gen_sc = await image_gen.generate(
+                                prompt=sc_prompt,
+                                aspect_ratio=req_aspect_ratio,
+                                scene_idx=s_idx,
+                                seed=42 + s_idx,
+                            )
+                            gen_url = gen_sc.get("image_url") if isinstance(gen_sc, dict) else None
+                            if gen_url:
+                                product_images.append(gen_url)
+                                if not primary_image:
+                                    primary_image = gen_url
+                                    original_image = original_image or gen_url
+                        except Exception as fb_img_err:
+                            logger.warning(f"Fallback scene image generation error: {fb_img_err}")
+
+                if not product_images:
+                    raise Exception("Could not generate visual assets for reel composition. Please try again or upload an image.")
+
                 video_segments = [
                     product_images[i % len(product_images)]
-                    for i in range(len(script.scenes))
+                    for i in range(max(1, len(script.scenes or [])))
                 ]
 
             # -------------------------------------------------------------
@@ -520,6 +575,36 @@ class ReelService:
             if not final_video_url:
                 raise Exception("Failed to compose final video")
 
+            # Clean up intermediate Runway raw clip in uploads/temp once final reel is composed
+            if veo_video_url and "uploads/temp/" in veo_video_url.replace("\\", "/"):
+                try:
+                    tmp_clip = veo_video_url.lstrip("/\\")
+                    if os.path.exists(tmp_clip):
+                        os.remove(tmp_clip)
+                except Exception:
+                    pass
+
+            # Ensure thumbnail_url exists even for pure text_to_video jobs without an input image
+            if not primary_image:
+                try:
+                    import subprocess
+                    import imageio_ffmpeg
+                    local_vid = final_video_url.lstrip("/\\")
+                    if os.path.exists(local_vid):
+                        thumb_rel = f"/uploads/reels/{job_id}_thumb.jpg"
+                        thumb_disk = thumb_rel.lstrip("/")
+                        res_thumb = await asyncio.to_thread(
+                            lambda: subprocess.run(
+                                [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-ss", "0.5", "-i", local_vid, "-frames:v", "1", "-q:v", "3", thumb_disk],
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE,
+                            )
+                        )
+                        if res_thumb.returncode == 0 and os.path.exists(thumb_disk):
+                            primary_image = thumb_rel
+                except Exception as thumb_err:
+                    logger.warning(f"Thumbnail extraction skipped for job {job_id}: {thumb_err}")
+
             # -------------------------------------------------------------
             # Stage F: Quality Validation & Completion
             # -------------------------------------------------------------
@@ -550,6 +635,17 @@ class ReelService:
                 "brand": brand if use_bk else None,
             })
             logger.info(f"Reel job {job_id} successfully completed for product: {product_name} (motion: {validation_report.get('classification')}, use_brand_kit={use_bk})")
+
+            from app.services.notification_helper import notify_user
+            await notify_user(
+                user_id=user_id,
+                notif_type="ai_reel",
+                title="Your Reel is Ready!",
+                message=f"Reel '{product_name}' has finished generating and is ready to download or publish.",
+                action_url="/create/reel",
+                dedupe_key=f"reel_done_{job_id}",
+                db=self.db,
+            )
             
         except Exception as e:
             err_msg = str(e).strip() or repr(e)
@@ -562,6 +658,17 @@ class ReelService:
                 "progress": 0,
                 "stage": f"Failed: {err_msg}"
             })
+
+            from app.services.notification_helper import notify_user
+            await notify_user(
+                user_id=user_id,
+                notif_type="ai_reel_failed",
+                title="Reel Generation Failed",
+                message=f"Your reel generation could not be completed ({err_msg}). Credits have been refunded.",
+                action_url="/create/reel",
+                dedupe_key=f"reel_fail_{job_id}",
+                db=self.db,
+            )
             
             # Safe credit refund on failed jobs
             try:

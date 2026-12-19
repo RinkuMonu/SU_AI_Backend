@@ -263,7 +263,12 @@ async def test_cashfree_payment_link_creation_webhook_and_callback(setup_test_us
         async with AsyncClient(transport=transport, base_url="http://localhost:8000") as ac:
             res = await ac.post(
                 "/api/v1/payments/subscription/create",
-                json={"plan_id": "STARTER", "billing_cycle": "monthly", "customer_phone": "9876543210"},
+                json={
+                    "plan_id": "STARTER",
+                    "billing_cycle": "monthly",
+                    "customer_phone": "9876543210",
+                    "payment_mode": "PAYMENT_LINK",
+                },
                 headers=headers,
             )
             assert res.status_code == 200
@@ -345,3 +350,60 @@ async def test_cashfree_payment_link_creation_webhook_and_callback(setup_test_us
             cb_data = cb_res.json()
             assert cb_data["status"] == "ACTIVE"
             assert cb_data["verified"] is True
+
+
+@pytest.mark.asyncio
+async def test_default_subscription_create_uses_cashfree_subscriptions_not_pg(setup_test_user, monkeypatch):
+    import httpx
+    from unittest.mock import MagicMock
+    from app.core.config import settings
+
+    user_info = setup_test_user
+    db = user_info["db"]
+    token = user_info["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    monkeypatch.setattr(settings, "CASHFREE_APP_ID", "test_app_id")
+    monkeypatch.setattr(settings, "CASHFREE_SECRET_KEY", "test_secret_key_123456")
+    monkeypatch.setattr(settings, "CASHFREE_ENV", "PROD")
+    monkeypatch.setattr(settings, "CASHFREE_FLOW", "SUBSCRIPTION")
+
+    called_urls = []
+    orig_post = httpx.AsyncClient.post
+
+    async def fake_post(self, url, json=None, headers=None, **kwargs):
+        if "cashfree.com" not in str(url):
+            return await orig_post(self, url, json=json, headers=headers, **kwargs)
+        called_urls.append(str(url))
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.headers = {"content-type": "application/json"}
+        resp.json.return_value = {
+            "cf_subscription_id": "CF_SUB_PROD_123",
+            "subscription_id": json["subscription_id"],
+            "subscription_session_id": "sub_session_prod_mock_xyz",
+            "subscription_status": "INITIALIZED",
+        }
+        resp.text = ""
+        return resp
+
+    with patch("httpx.AsyncClient.post", new=fake_post):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://localhost:8000") as ac:
+            res = await ac.post(
+                "/api/v1/payments/subscription/create",
+                json={"plan_id": "PRO_PLUS", "billing_cycle": "monthly", "customer_phone": "9876543210"},
+                headers=headers,
+            )
+            assert res.status_code == 200
+            data = res.json()
+            assert data["success"] is True
+            assert data["subscription_session_id"] == "sub_session_prod_mock_xyz"
+            assert data["payment_url"] == "https://api.cashfree.com/checkout/subscriptions?pt=sub_session_prod_mock_xyz"
+            assert "/pg/view/sessions/checkout" not in (data["payment_url"] or "")
+            assert any(u.endswith("/subscriptions") for u in called_urls)
+            assert not any(u.endswith("/orders") or u.endswith("/links") for u in called_urls)
+
+            sub_doc = await db["payment_subscriptions"].find_one({"subscription_id": data["subscription_id"]})
+            assert sub_doc is not None
+            assert sub_doc["gateway_flow"] == "subscription"

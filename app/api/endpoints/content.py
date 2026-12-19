@@ -399,21 +399,29 @@ async def generate_post(
                 category=product.get("category") or request.category,
                 price=product.get("price") or request.price or 99.99,
                 image_url=primary_img,
+                creation_mode="product_image" if primary_img else "text_prompt",
+                aspect_ratio=getattr(request, "aspect_ratio", None) or "9:16",
+                duration=getattr(request, "duration", None) or 15,
                 use_brand_kit=request.use_brand_kit,
                 language=request.language,
                 prompt=request.additional_instruction,
             )
 
             reel_svc = ReelService(db)
-            job_doc = await reel_svc.create_reel_job(
+            job_id = await reel_svc.create_reel_job(
                 user_id=user_id,
                 business_id=str(business.id),
                 request=reel_request,
-                brand=brand,
+                product=product,
+                brand=brand or {},
             )
+            await CreditService.deduct_credits(db, user_id, credit_feature)
+            await SubscriptionService.increment_usage(db, user_id, usage_type)
             return {
                 "success": True,
-                "data": job_doc
+                "job_id": job_id,
+                "status": "queued",
+                "data": {"job_id": job_id, "status": "queued"},
             }
 
         # Generate Post / Caption / Advertisement via PostGenerationService
@@ -461,6 +469,17 @@ async def generate_post(
         # Deduct credits after successful generation
         await CreditService.deduct_credits(db, user_id, credit_feature)
         await SubscriptionService.increment_usage(db, user_id, usage_type)
+
+        from app.services.notification_helper import notify_user
+        await notify_user(
+            user_id=user_id,
+            notif_type="ai_post",
+            title="AI Post Ready",
+            message=f"Your {clean_type} for {request.platform} has been generated.",
+            action_url="/ai-post",
+            dedupe_key=f"post_{generated['id']}",
+            db=db,
+        )
 
         return {
             "success": True,

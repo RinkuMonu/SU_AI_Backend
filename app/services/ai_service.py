@@ -17,6 +17,7 @@ from app.ai.providers.openai_provider import (
     OpenAIQuotaExceededError,
 )
 
+
 logger = logging.getLogger(__name__)
 
 
@@ -212,27 +213,48 @@ class AIService:
         video_prompt = script_resp.get("text", prompt)
 
         # 2. Check for configured video provider
-        video_provider = getattr(settings, "VIDEO_PROVIDER", "mock")
+        video_provider = getattr(settings, "VIDEO_PROVIDER", "mock").lower()
         video_url = None
-        if video_provider == "veo":
+        actual_model = model
+        if video_provider == "runway":
+            try:
+                from app.ai.providers.runway_provider import RunwayVideoProvider
+                runway = RunwayVideoProvider(model=model)
+                res = await runway.generate_video(
+                    prompt=video_prompt,
+                    image_url=options.get("image_url"),
+                    duration=int(options.get("duration", 5)),
+                    aspect_ratio=options.get("aspect_ratio", "9:16"),
+                )
+                video_url = res.get("video_url")
+                actual_model = res.get("model") or runway.model
+            except Exception as e:
+                logger.error(f"Runway video provider generation failed: {e}")
+                raise OpenAIServiceError(f"Runway video generation failed: {sanitize_secrets(str(e))}", status_code=502)
+        elif video_provider == "veo":
             try:
                 from app.ai.providers.veo_provider import VeoVideoProvider
                 veo = VeoVideoProvider()
-                res = await veo.generate_video(prompt=video_prompt)
-                video_url = res.get("video_url")
+                op_id = await veo.generate_video(image_url="", prompt=video_prompt, duration=5)
+                video_url = await veo.get_result(op_id)
             except Exception as e:
                 logger.warning(f"Veo video provider generation failed: {e}")
 
         if not video_url:
             video_url = f"https://assets.dhandagrow.com/samples/promo_preview_{uuid.uuid4().hex[:8]}.mp4"
 
+        used_runway = video_provider == "runway" and bool(video_url)
         return {
             "status": "completed",
-            "model": getattr(settings, "OPENAI_TEXT_MODEL", "gpt-4.1-mini"),
-            "provider": "openai",
+            "model": (
+                actual_model or getattr(settings, "RUNWAY_VIDEO_MODEL", "gemini_omni_flash_1.2")
+                if used_runway
+                else getattr(settings, "OPENAI_TEXT_MODEL", "gpt-4.1-mini")
+            ),
+            "provider": "runway" if used_runway else "openai",
             "video_url": video_url,
             "script": video_prompt,
-            "aspect_ratio": "9:16"
+            "aspect_ratio": options.get("aspect_ratio", "9:16"),
         }
 
     # =========================================================================
@@ -346,9 +368,9 @@ async def generate_with_openai(
             "success": True,
             "task": task,
             "model": data.get("model", getattr(settings, "OPENAI_TEXT_MODEL", "gpt-4.1-mini")),
-            "endpoint": "https://api.openai.com/v1/chat/completions",
+            "endpoint": "https://api.dev.runwayml.com/v1" if data.get("provider") == "runway" else "https://api.openai.com/v1/chat/completions",
             "data": data,
-            "message": "Promotional video script and creative direction generated successfully."
+            "message": "Promotional video generated successfully." if data.get("provider") == "runway" else "Promotional video script and creative direction generated successfully."
         }
 
     elif task in ("image_generation", "image"):

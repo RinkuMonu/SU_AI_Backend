@@ -31,12 +31,15 @@ class Settings(BaseSettings):
     AI_PROVIDER: str = "openai"
     OPENAI_API_KEY: Optional[str] = None
     OPENAI_TEXT_MODEL: str = "gpt-4.1-mini"
-    OPENAI_IMAGE_MODEL: str = "gpt-image-1-mini"
+    OPENAI_IMAGE_MODEL: str = "gpt-image-2"
     OPENAI_REASONING_MODEL: str = "gpt-4.1-mini"
     OPENAI_STT_MODEL: str = "whisper-1"
     VIDEO_PROVIDER: str = "mock"
     VOICE_PROVIDER: str = "gtts"
     VIDEO_API_KEY: Optional[str] = None
+    RUNWAYML_API_SECRET: Optional[str] = None
+    RUNWAY_API_VERSION: str = "2024-11-06"
+    RUNWAY_VIDEO_MODEL: str = "gemini_omni_flash_1.2"
     IMAGE_API_KEY: Optional[str] = None
     IMAGE_API_URL: Optional[str] = None
     GROQ_API_KEY: str | None = None
@@ -188,6 +191,8 @@ class Settings(BaseSettings):
             self.FAST2SMS_VARIABLES_FORMAT = os.getenv("FAST2SMS_VARIABLES_FORMAT")
         if not self.OPENAI_API_KEY and os.getenv("OPENAI_API_KEY"):
             self.OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+        if not self.RUNWAYML_API_SECRET and os.getenv("RUNWAYML_API_SECRET"):
+            self.RUNWAYML_API_SECRET = os.getenv("RUNWAYML_API_SECRET")
         return self
 
 
@@ -253,4 +258,3 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
-
