@@ -289,6 +289,17 @@ async def generate_reel(
             name = "Mock Business"
         business = MockBusiness()
         
+    from app.ai.prompts.language_utils import detect_prompt_language
+    prompt_signal = (
+        request.prompt
+        or request.custom_prompt
+        or request.additional_instructions
+        or request.additional_instruction
+        or request.product_description
+        or request.product_name
+    )
+    request.language = detect_prompt_language(prompt_signal, request.language)
+
     brand = None
     if request.use_brand_kit:
         from app.services.brand_service import resolve_user_brand_config
@@ -296,7 +307,8 @@ async def generate_reel(
             db=db,
             user_id=str(current_user["id"]),
             business_id=str(business.id) if hasattr(business, "id") else None,
-            require_usable=True
+            require_usable=True,
+            brand_kit_id=getattr(request, "brand_kit_id", None),
         )
         
     product_id = request.product_id or "general"
@@ -408,6 +420,20 @@ async def generate_reel(
             "image_url": final_img,
             "images": [final_img] if final_img else []
         }
+
+    all_pinned = []
+    for cand in (
+        list(getattr(request, "product_images", None) or [])
+        + list(getattr(request, "reference_images", None) or [])
+        + ([request.image_url] if request.image_url else [])
+        + ([request.product_image_url] if request.product_image_url else [])
+    ):
+        if cand and isinstance(cand, str) and cand.strip() and cand.strip() not in all_pinned:
+            all_pinned.append(cand.strip())
+    all_pinned = all_pinned[:5]
+    if all_pinned:
+        product["image_url"] = all_pinned[0]
+        product["images"] = all_pinned
 
     try:
         reel_service = ReelService(db)

@@ -264,7 +264,8 @@ async def generate_post(
                 db=db,
                 user_id=user_id,
                 business_id=str(business.id),
-                require_usable=True
+                require_usable=True,
+                brand_kit_id=getattr(request, "brand_kit_id", None),
             )
         else:
             # User provided manual branding settings
@@ -371,7 +372,7 @@ async def generate_post(
         # Validate referenced local images exist on disk
         all_image_refs = (request.product_images or []) + (request.reference_images or [])
         for img_ref in all_image_refs:
-            if img_ref and "uploads/" in img_ref:
+            if img_ref and not img_ref.startswith("data:") and "uploads/" in img_ref:
                 is_external_url = (img_ref.startswith("http://") or img_ref.startswith("https://")) and not ("localhost" in img_ref or "127.0.0.1" in img_ref)
                 if not is_external_url:
                     rel_part = img_ref.split("uploads/")[-1].split("?")[0]
@@ -381,6 +382,12 @@ async def generate_post(
                             status_code=400,
                             detail=f"Referenced image file '{rel_part}' does not exist on server."
                         )
+
+        from app.ai.prompts.language_utils import detect_prompt_language
+        effective_language = detect_prompt_language(
+            request.additional_instruction or request.product_description or request.product_name,
+            request.language,
+        )
 
         # ---------------------------------
         # 5. Handle Content Types
@@ -403,7 +410,8 @@ async def generate_post(
                 aspect_ratio=getattr(request, "aspect_ratio", None) or "9:16",
                 duration=getattr(request, "duration", None) or 15,
                 use_brand_kit=request.use_brand_kit,
-                language=request.language,
+                brand_kit_id=getattr(request, "brand_kit_id", None),
+                language=effective_language,
                 prompt=request.additional_instruction,
             )
 
@@ -433,7 +441,7 @@ async def generate_post(
             products=products_data,
             platform=request.platform,
             objective=request.objective,
-            language=request.language,
+            language=effective_language,
             additional_instruction=request.additional_instruction,
             reference_images=request.reference_images or [],
             product_images=request.product_images or [],

@@ -116,12 +116,12 @@ class RunwayVideoProvider:
                 elif img.mode != "RGB":
                     img = img.convert("RGB")
 
-                # Cap dimensions so payload stays crisp and fast
-                max_dim = 1920
+                # Cap dimensions so payload stays crisp and fast for Runway
+                max_dim = 1280
                 if max(img.size) > max_dim:
-                    img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+                    img.thumbnail((max_dim, max_dim), Image.Resampling.BILINEAR)
 
-                quality = 90
+                quality = 85
                 while quality >= 65:
                     buf = io.BytesIO()
                     img.save(buf, format="JPEG", quality=quality, optimize=True)
@@ -198,7 +198,7 @@ class RunwayVideoProvider:
         aspect_ratio: str = "9:16",
         negative_prompt: Optional[str] = None,
     ) -> Dict[str, Any]:
-        dur = self._normalize_duration(duration_seconds)
+        dur = self._normalize_duration(min(int(duration_seconds or 5), 8))
         img_uri = await self._resolve_prompt_image(image_url_or_path)
 
         clean_prompt = (prompt or "Cinematic commercial product showcase").strip()
@@ -206,41 +206,58 @@ class RunwayVideoProvider:
             clean_prompt = f"{clean_prompt}. Avoid: {negative_prompt}".strip()
         clean_prompt = clean_prompt[:1000]
 
-        if img_uri:
-            endpoint = f"{self.BASE_URL}/image_to_video"
-            ratio_val = self._aspect_to_ratio(aspect_ratio, has_image=True)
-            payload: Dict[str, Any] = {
-                "model": self.model,
-                "promptImage": img_uri,
-                "promptText": clean_prompt,
-                "ratio": ratio_val,
-                "duration": dur,
-            }
-            res = await self._post_with_retry(endpoint, payload)
-            if res.status_code == 400 and ratio_val == "960:960":
-                payload["ratio"] = "720:1280"
-                res = await self._post_with_retry(endpoint, payload)
-            # If image validation fails on Runway side, cleanly fall back to text_to_video
-            if res.status_code == 400:
-                logger.warning(f"Runway image_to_video rejected input ({res.text}); falling back to text_to_video")
-                img_uri = None
+        async def _submit_runway(model_name: str, use_dur: int, use_img_uri: Optional[str]):
+            use_dur = max(4, min(use_dur, 10))
+            if use_img_uri:
+                ep = f"{self.BASE_URL}/image_to_video"
+                r_val = self._aspect_to_ratio(aspect_ratio, has_image=True)
+                pl: Dict[str, Any] = {
+                    "model": model_name,
+                    "promptImage": use_img_uri,
+                    "promptText": clean_prompt,
+                    "ratio": r_val,
+                    "duration": use_dur,
+                }
+                resp = await self._post_with_retry(ep, pl)
+                if resp.status_code == 400 and r_val == "960:960":
+                    pl["ratio"] = "720:1280"
+                    resp = await self._post_with_retry(ep, pl)
+                return resp, ep, model_name
+            else:
+                ep = f"{self.BASE_URL}/text_to_video"
+                r_val = self._aspect_to_ratio(aspect_ratio, has_image=False)
+                pl = {
+                    "model": model_name,
+                    "promptText": clean_prompt,
+                    "ratio": r_val,
+                    "duration": use_dur,
+                }
+                resp = await self._post_with_retry(ep, pl)
+                if resp.status_code == 400 and r_val == "960:960":
+                    pl["ratio"] = "720:1280"
+                    resp = await self._post_with_retry(ep, pl)
+                return resp, ep, model_name
 
-        if not img_uri:
-            endpoint = f"{self.BASE_URL}/text_to_video"
-            ratio_val = self._aspect_to_ratio(aspect_ratio, has_image=False)
-            payload = {
-                "model": self.model,
-                "promptText": clean_prompt,
-                "ratio": ratio_val,
-                "duration": dur,
-            }
-            res = await self._post_with_retry(endpoint, payload)
-            if res.status_code == 400 and ratio_val == "960:960":
-                payload["ratio"] = "720:1280"
-                res = await self._post_with_retry(endpoint, payload)
+        active_model = self.model
+        res, endpoint, used_model = await _submit_runway(active_model, dur, img_uri)
 
-        if res.status_code == 429:
-            raise VeoQuotaError(f"Runway rate/quota limit (429): {res.text}")
+        # If image_to_video rejected the image input (not a credit error), fall back to text_to_video
+        if res.status_code == 400 and img_uri and "credit" not in res.text.lower():
+            logger.warning(f"Runway image_to_video rejected input ({res.text}); falling back to text_to_video")
+            img_uri = None
+            res, endpoint, used_model = await _submit_runway(active_model, dur, None)
+
+        # If rejected due to credit limit at higher duration/model, try shortest 5s clip on lightweight model once
+        if res.status_code == 400 and "credit" in res.text.lower() and (dur > 5 or active_model != "gen4_turbo"):
+            for alt_model in ("kling_4_flash", "gen4_turbo"):
+                res_alt, ep_alt, m_alt = await _submit_runway(alt_model, 5, img_uri)
+                if res_alt.status_code in (200, 201):
+                    res, endpoint, used_model = res_alt, ep_alt, m_alt
+                    dur = 5
+                    break
+
+        if res.status_code == 429 or (res.status_code == 400 and "credit" in res.text.lower()):
+            raise VeoQuotaError(f"Runway credit/quota limit ({res.status_code}): {res.text}")
         if res.status_code == 404:
             raise VeoModelError(f"Runway model/endpoint error (404): {res.text}")
         if res.status_code not in (200, 201):
@@ -251,14 +268,14 @@ class RunwayVideoProvider:
         if not task_id:
             raise VeoError(f"Runway did not return a task id: {data}")
 
-        logger.info(f"Runway task started: id={task_id}, model={self.model}, endpoint={endpoint}, duration={dur}s")
-        return {"success": True, "operation_name": task_id, "model": self.model}
+        logger.info(f"Runway task started: id={task_id}, model={used_model}, endpoint={endpoint}, duration={dur}s")
+        return {"success": True, "operation_name": task_id, "model": used_model}
 
     async def poll_operation(
         self,
         operation_name: str,
         max_wait_seconds: int = 240,
-        poll_interval: int = 5,
+        poll_interval: int = 2,
         on_progress: Optional[Callable] = None,
         output_dir: str = os.path.join("uploads", "temp"),
     ) -> str:

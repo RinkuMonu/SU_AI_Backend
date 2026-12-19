@@ -494,11 +494,66 @@ class ImageGenerator:
             openai_size = size_map.get(ar, "1024x1024")
             logger.info(f"Attempting OpenAI image generation with {model_name} (size={openai_size}, ar={ar})...")
 
-            res = await provider.generate_image(
-                prompt=prompt,
-                size=openai_size,
-                model=model_name
-            )
+            if pil_refs and len(pil_refs) > 0:
+                try:
+                    import io as _io
+                    ref_payloads = []
+                    for idx, raw_ref in enumerate(pil_refs[:5]):
+                        ref_img = raw_ref.copy()
+                        ref_img.thumbnail((768, 768), Image.Resampling.BILINEAR)
+                        buf = _io.BytesIO()
+                        ref_img.save(buf, format="PNG")
+                        ref_payloads.append((f"ref_{idx}.png", buf.getvalue(), "image/png"))
+
+                    multi_note = (
+                        f"You are given {len(ref_payloads)} pinned reference product/brand images. "
+                        "Include and feature ALL of these pinned items cohesively together in a single clean, natural commercial composition, "
+                        if len(ref_payloads) > 1
+                        else ""
+                    )
+                    edit_prompt = (
+                        f"{multi_note}Strictly preserve the exact physical products, logos, objects, shapes, labels, colors, and visual identities shown in the attached reference images without replacing them. "
+                        f"Stage and compose them in the scene requested here: {prompt}"
+                    )
+                    logger.info(
+                        f"Attempting OpenAI image edit with {len(ref_payloads)} pinned reference image(s) "
+                        f"({model_name}, size={openai_size}, ar={ar})..."
+                    )
+                    try:
+                        res = await provider.edit_image(
+                            image=ref_payloads,
+                            prompt=edit_prompt,
+                            size=openai_size,
+                            model=model_name,
+                            quality="low",
+                        )
+                    except Exception as multi_err:
+                        if len(ref_payloads) > 1:
+                            logger.warning(f"Multi-image edit failed ({multi_err}), retrying with primary reference image.")
+                            res = await provider.edit_image(
+                                image=ref_payloads[0],
+                                prompt=edit_prompt,
+                                size=openai_size,
+                                model=model_name,
+                                quality="low",
+                            )
+                        else:
+                            raise multi_err
+                except Exception as edit_err:
+                    logger.warning(f"OpenAI image edit with reference failed ({edit_err}), falling back to generate_image.")
+                    res = await provider.generate_image(
+                        prompt=prompt,
+                        size=openai_size,
+                        model=model_name,
+                        quality="low",
+                    )
+            else:
+                res = await provider.generate_image(
+                    prompt=prompt,
+                    size=openai_size,
+                    model=model_name,
+                    quality="low",
+                )
 
             # Check for base64 image
             b64_data = res.get("b64_json")
