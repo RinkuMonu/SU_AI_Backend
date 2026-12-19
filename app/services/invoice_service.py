@@ -319,9 +319,9 @@ class InvoiceService:
         # Plan feature metrics
         credits_val = str(plan_cfg.get("credits_badge") or f"{plan_cfg.get('credits', 100)} Credits")
         post_limit = plan_cfg.get("post_limit", 30)
-        ai_posts_str = f"{post_limit} Posts / month" if post_limit else "Unlimited"
+        ai_posts_str = "Unlimited" if (post_limit is None or post_limit < 0) else (f"{post_limit} Posts / month" if post_limit else "Unlimited")
         reel_limit = plan_cfg.get("reel_limit", 10)
-        ai_reels_str = f"{reel_limit} Reels / month" if reel_limit else "N/A"
+        ai_reels_str = "Unlimited" if (reel_limit is None or reel_limit < 0) else (f"{reel_limit} Reels / month" if reel_limit else "N/A")
         team_members = plan_cfg.get("team_members", 1)
         team_members_str = f"{team_members} Member{'s' if team_members > 1 else ''}"
 

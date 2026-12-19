@@ -240,7 +240,6 @@ async def get_credit_summary_endpoint(
     return {"success": True, "data": summary}
 
 @router.post("/activate-free")
-@router.post("/select-free")
 async def activate_free_plan_endpoint(
     current_user=Depends(get_current_user),
     db=Depends(get_database)
@@ -281,7 +280,6 @@ async def skip_plan_selection_endpoint(
         "plan_selection_skipped": True
     }
 
-@router.get("/billing-report")
 @router.get("/billing/report")
 async def get_billing_report_endpoint(
     current_user=Depends(get_current_user),
@@ -299,7 +297,6 @@ async def get_billing_report_endpoint(
         "data": report
     }
 
-@router.get("/history")
 @router.get("/billing/history")
 async def get_subscription_history_endpoint(
     current_user=Depends(get_current_user),

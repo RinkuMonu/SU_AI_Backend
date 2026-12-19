@@ -26,7 +26,6 @@ router = APIRouter(
 # ─────────────────────────────────────────────────────────────
 
 @router.get("/onboarding-status", response_model=SocialOnboardingStatusResponse, operation_id="social_get_onboarding_status")
-@router.get("/status", response_model=SocialOnboardingStatusResponse, operation_id="social_get_status_alias")
 async def get_social_media_onboarding_status(
     current_user=Depends(get_current_user),
     db=Depends(get_database),
@@ -61,9 +60,6 @@ async def get_platforms_status(
 
 
 @router.get("/create-account-urls", response_model=CreateAccountUrlsResponse, operation_id="social_create_account_urls")
-@router.get("/create-account", response_model=CreateAccountUrlsResponse, operation_id="social_create_account_alias")
-@router.get("/signup-urls", response_model=CreateAccountUrlsResponse, operation_id="social_signup_urls_alias")
-@router.get("/register-urls", response_model=CreateAccountUrlsResponse, operation_id="social_register_urls_alias")
 async def get_create_account_urls():
     """
     Returns official signup URLs for supported platforms and guidance instructions.
@@ -95,7 +91,6 @@ async def disconnect_platform(
 
 
 @router.post("/skip", operation_id="social_skip_onboarding")
-@router.post("/onboarding/skip", operation_id="social_skip_onboarding_alias")
 async def skip_social_onboarding(
     current_user=Depends(get_current_user),
     db=Depends(get_database),
@@ -135,6 +130,15 @@ async def publish_instagram(
         business_id=business_id,
         content_id=content_id
     )
+    from app.services.notification_helper import notify_user
+    await notify_user(
+        user_id=str(current_user.get("id") or current_user.get("_id") or business_id),
+        notif_type="social_publish",
+        title="Published to Instagram",
+        message="Your content was published to Instagram successfully.",
+        action_url="/social-platforms/instagram",
+        db=db,
+    )
     return {"success": True, "message": "Successfully published to Instagram", "data": result}
 
 
@@ -154,6 +158,15 @@ async def publish_facebook(
         business_id=business_id,
         content_id=content_id
     )
+    from app.services.notification_helper import notify_user
+    await notify_user(
+        user_id=str(current_user.get("id") or current_user.get("_id") or business_id),
+        notif_type="social_publish",
+        title="Published to Facebook",
+        message="Your content was published to Facebook successfully.",
+        action_url="/social-platforms/facebook",
+        db=db,
+    )
     return {"success": True, "message": "Successfully published to Facebook", "data": result}
 
 
@@ -172,6 +185,15 @@ async def publish_linkedin(
         db=db,
         business_id=business_id,
         content_id=content_id
+    )
+    from app.services.notification_helper import notify_user
+    await notify_user(
+        user_id=str(current_user.get("id") or current_user.get("_id") or business_id),
+        notif_type="social_publish",
+        title="Published to LinkedIn",
+        message="Your content was published to LinkedIn successfully.",
+        action_url="/social-platforms/linkedin",
+        db=db,
     )
     return {"success": True, "message": "Successfully published to LinkedIn", "data": result}
 
@@ -252,7 +274,6 @@ async def publish_linkedin_direct(
 # ─────────────────────────────────────────────────────────────
 
 @router.get("/connect/{platform}", operation_id="social_connect_platform")
-@router.get("/{platform}/connect", operation_id="social_connect_platform_alias")
 async def connect_platform(
     platform: str,
     frontend_url: str | None = None,
@@ -280,7 +301,6 @@ async def connect_platform(
 
 
 @router.get("/status/{platform}", operation_id="social_platform_status")
-@router.get("/{platform}/status", operation_id="social_platform_status_alias")
 async def get_single_platform_status(
     platform: str,
     current_user=Depends(get_current_user),

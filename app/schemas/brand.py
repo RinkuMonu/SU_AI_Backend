@@ -103,6 +103,7 @@ class BrandBase(BaseModel):
     differentiators: Optional[List[str]] = Field(default=None, description="Key business differentiators")
     products_services: Optional[List[str]] = Field(default=None, description="Key products and services")
     selected_photos: Optional[List[str]] = Field(default=None, description="Selected brand/business photos")
+    product_images: Optional[List[str]] = Field(default=None, description="Uploaded product images for Brand Kit")
     target_audience_summary: Optional[str] = None
     services_products_summary: Optional[List[str]] = None
     online_presence: Optional[str] = Field(default=None, description="Onboarding online presence source")
@@ -124,6 +125,11 @@ class BrandBase(BaseModel):
         if name:
             self.business_name = name
             self.brand_name = name
+        # Sync selected_photos / product_images
+        photos = self.product_images if self.product_images is not None else self.selected_photos
+        if photos is not None:
+            self.selected_photos = photos
+            self.product_images = photos
         # Sync clear_fields / cleared_fields
         if self.cleared_fields and not self.clear_fields:
             self.clear_fields = self.cleared_fields
@@ -305,4 +311,26 @@ class AILogoGenerateRequest(BaseModel):
             self.business_name = name
             self.brand_name = name
         return self
+
+
+class AIDescriptionRequest(BaseModel):
+    business_name: str
+    business_category: Optional[str] = None
+    sub_category: Optional[str] = None
+    business_type: Optional[str] = None
+    tagline: Optional[str] = None
+    website: Optional[str] = None
+
+
+class AILogoPromptRequest(BaseModel):
+    business_name: str
+    business_category: Optional[str] = None
+    sub_category: Optional[str] = None
+    business_type: Optional[str] = None
+    tagline: Optional[str] = None
+    business_description: Optional[str] = None
+    style: Optional[str] = "minimalist_modern"
+    tone: Optional[str] = None
+    preferred_colors: Optional[List[str]] = None
+
 

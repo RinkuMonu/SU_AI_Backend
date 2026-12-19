@@ -23,13 +23,11 @@ router = APIRouter(tags=["Collaboration Management & Campaign Tracking"])
 # 1. DEADLINES & DELIVERABLE TYPES (STATIC PATHS FIRST)
 # =====================================================================
 
-@router.get("/marketplace/collaborations/deliverable-types")
 @router.get("/collaborations/deliverable-types")
 async def get_deliverable_types():
     return {"success": True, "data": STANDARD_DELIVERABLE_TYPES}
 
 
-@router.get("/marketplace/collaborations/deadlines/upcoming")
 @router.get("/collaborations/deadlines/upcoming")
 async def get_upcoming_deadlines(current_user: CurrentUser = Depends(get_current_user)):
     role = str(getattr(current_user, "role", "") or "").lower()
@@ -44,8 +42,6 @@ async def get_upcoming_deadlines(current_user: CurrentUser = Depends(get_current
 # 2. COLLABORATION WORKSPACE & CAMPAIGN DETAILS / DEADLINES
 # =====================================================================
 
-@router.get("/marketplace/collaborations/{collab_id}/workspace")
-@router.get("/collaborations/{collab_id}/workspace")
 @router.get("/collaborations/{collab_id}")
 async def get_collaboration_workspace(
     collab_id: str,
@@ -60,10 +56,6 @@ async def get_collaboration_workspace(
     return {"success": True, "data": ws}
 
 
-@router.patch("/marketplace/collaborations/{collab_id}/workspace")
-@router.patch("/marketplace/collaborations/{collab_id}/details")
-@router.patch("/marketplace/collaborations/{collab_id}/deadline")
-@router.patch("/collaborations/{collab_id}/workspace")
 @router.patch("/collaborations/{collab_id}/deadline")
 async def update_collaboration_workspace_details(
     collab_id: str,
@@ -81,7 +73,6 @@ async def update_collaboration_workspace_details(
 
 
 @router.put("/collaborations/{collab_id}/deadline")
-@router.put("/marketplace/collaborations/{collab_id}/deadline")
 async def set_collaboration_deadline(
     collab_id: str,
     payload: DeadlineUpdatePayload,
@@ -101,7 +92,6 @@ async def set_collaboration_deadline(
 # 3. DELIVERABLES MANAGEMENT
 # =====================================================================
 
-@router.get("/marketplace/collaborations/{collab_id}/deliverables")
 @router.get("/collaborations/{collab_id}/deliverables")
 async def list_collaboration_deliverables(
     collab_id: str,
@@ -116,7 +106,6 @@ async def list_collaboration_deliverables(
     return {"success": True, **res, "data": res}
 
 
-@router.post("/marketplace/collaborations/{collab_id}/deliverables", status_code=201)
 @router.post("/collaborations/{collab_id}/deliverables", status_code=201)
 async def add_collaboration_deliverable(
     collab_id: str,
@@ -133,7 +122,6 @@ async def add_collaboration_deliverable(
     return {"success": True, "message": "Deliverable added", "data": item}
 
 
-@router.patch("/marketplace/collaborations/{collab_id}/deliverables/{deliverable_id}")
 @router.put("/marketplace/collaborations/{collab_id}/deliverables/{deliverable_id}")
 @router.patch("/collaborations/{collab_id}/deliverables/{deliverable_id}")
 async def update_collaboration_deliverable(
@@ -153,7 +141,6 @@ async def update_collaboration_deliverable(
     return {"success": True, "message": "Deliverable updated", "data": item}
 
 
-@router.delete("/marketplace/collaborations/{collab_id}/deliverables/{deliverable_id}")
 @router.delete("/collaborations/{collab_id}/deliverables/{deliverable_id}")
 async def delete_collaboration_deliverable(
     collab_id: str,
@@ -174,7 +161,6 @@ async def delete_collaboration_deliverable(
 # 4. CONTENT SUBMISSIONS, FILE UPLOADS & REVIEWS
 # =====================================================================
 
-@router.post("/marketplace/collaborations/{collab_id}/submissions/upload")
 @router.post("/collaborations/{collab_id}/submissions/upload")
 async def upload_submission_supporting_file(
     collab_id: str,
@@ -191,7 +177,6 @@ async def upload_submission_supporting_file(
     return {"success": True, "data": meta}
 
 
-@router.get("/marketplace/collaborations/{collab_id}/submissions")
 @router.get("/collaborations/{collab_id}/submissions")
 async def list_collaboration_submissions(
     collab_id: str,
@@ -206,9 +191,7 @@ async def list_collaboration_submissions(
     return {"success": True, "data": subs, "total": len(subs)}
 
 
-@router.post("/marketplace/collaborations/{collab_id}/submissions", status_code=201)
 @router.post("/marketplace/hiring/{collab_id}/submit-deliverables", status_code=201)
-@router.post("/collaborations/{collab_id}/submissions", status_code=201)
 async def submit_collaboration_content(
     collab_id: str,
     payload: ContentSubmissionCreate,
@@ -224,8 +207,6 @@ async def submit_collaboration_content(
     return {"success": True, "message": "Content submitted for review", "data": sub}
 
 
-@router.post("/marketplace/collaborations/{collab_id}/submissions/{submission_id}/review")
-@router.put("/marketplace/collaborations/{collab_id}/submissions/{submission_id}/review")
 @router.post("/collaborations/{collab_id}/submissions/{submission_id}/review")
 @router.put("/collaborations/{collab_id}/submissions/{submission_id}/review")
 async def review_collaboration_submission(
@@ -251,7 +232,6 @@ async def review_collaboration_submission(
 
 
 @router.post("/marketplace/hiring/{collab_id}/review-deliverables")
-@router.post("/marketplace/collaborations/{collab_id}/review")
 async def review_latest_deliverables(
     collab_id: str,
     payload: ContentReviewPayload,
@@ -277,7 +257,6 @@ async def review_latest_deliverables(
 # 5. CAMPAIGN PROGRESS & ACTIVITY TIMELINE
 # =====================================================================
 
-@router.patch("/marketplace/collaborations/{collab_id}/progress")
 @router.put("/marketplace/collaborations/{collab_id}/progress")
 @router.patch("/collaborations/{collab_id}/progress")
 async def update_campaign_progress(
@@ -296,7 +275,6 @@ async def update_campaign_progress(
     return {"success": True, "message": f"Campaign progress updated to {ws['status']}", "data": ws}
 
 
-@router.get("/marketplace/collaborations/{collab_id}/activity")
 @router.get("/collaborations/{collab_id}/activity")
 async def get_collaboration_activity_history(
     collab_id: str,

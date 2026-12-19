@@ -3,12 +3,19 @@ from typing import List, Optional, Any
 from bson import ObjectId
 from datetime import datetime
 import re
+import time
 
 from app.core.security import require_admin, CurrentUser
 from app.core.database import get_database
 from app.schemas.blog import BlogCreate, BlogUpdate, BlogPostResponse
 
 router = APIRouter()
+
+_PUBLIC_BLOGS_CACHE: dict[tuple, tuple[float, list]] = {}
+_PUBLIC_BLOGS_TTL_SECONDS = 30.0
+
+def _invalidate_blogs_cache():
+    _PUBLIC_BLOGS_CACHE.clear()
 
 def clean_doc(doc: dict) -> dict:
     if not doc:
@@ -30,6 +37,12 @@ async def list_published_blogs(
     limit: int = Query(20, ge=1, le=100),
     skip: int = Query(0, ge=0)
 ):
+    cache_key = (category or "", search or "", limit, skip)
+    now_ts = time.monotonic()
+    cached = _PUBLIC_BLOGS_CACHE.get(cache_key)
+    if cached and (now_ts - cached[0]) < _PUBLIC_BLOGS_TTL_SECONDS:
+        return cached[1]
+
     db = get_database()
     query: dict = {"published": True}
     if category and category.lower() != "all":
@@ -42,7 +55,11 @@ async def list_published_blogs(
         ]
     cursor = db["blogs"].find(query).sort("created_at", -1).skip(skip).limit(limit)
     blogs = await cursor.to_list(length=limit)
-    return [clean_doc(b) for b in blogs]
+    cleaned = [clean_doc(b) for b in blogs]
+    if len(_PUBLIC_BLOGS_CACHE) > 200:
+        _PUBLIC_BLOGS_CACHE.clear()
+    _PUBLIC_BLOGS_CACHE[cache_key] = (now_ts, cleaned)
+    return cleaned
 
 @router.get("/{slug_or_id}", response_model=BlogPostResponse)
 async def get_blog_by_slug_or_id(slug_or_id: str):
@@ -150,6 +167,7 @@ async def admin_create_blog(
     doc["updated_at"] = now
 
     res = await db["blogs"].insert_one(doc)
+    _invalidate_blogs_cache()
     doc["id"] = str(res.inserted_id)
     if "_id" in doc:
         del doc["_id"]
@@ -181,6 +199,7 @@ async def admin_update_blog(
     )
     if not updated:
         raise HTTPException(status_code=404, detail="Blog post not found")
+    _invalidate_blogs_cache()
     return clean_doc(updated)
 
 @router.patch("/admin/{id}/toggle-status")
@@ -200,6 +219,7 @@ async def admin_toggle_blog_status(
 
     new_published = not bool(existing.get("published", False))
     await db["blogs"].update_one(query, {"$set": {"published": new_published, "updated_at": datetime.utcnow()}})
+    _invalidate_blogs_cache()
     return {"id": str(existing["_id"]), "published": new_published, "message": f"Status updated to {'Published' if new_published else 'Draft'}"}
 
 @router.delete("/admin/{id}")
@@ -216,5 +236,6 @@ async def admin_delete_blog(
     res = await db["blogs"].delete_one(query)
     if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Blog post not found")
+    _invalidate_blogs_cache()
     return {"success": True, "message": "Blog post deleted successfully", "id": id}
 

@@ -91,7 +91,20 @@ class CreditService:
             "created_at": datetime.now(timezone.utc)
         }
         await tx_collection.insert_one(tx)
-        
+
+        if updated_sub["credits_remaining"] <= 5:
+            from app.services.notification_helper import notify_user
+            day_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            await notify_user(
+                user_id=user_id,
+                notif_type="low_credits",
+                title="Low Credits Alert",
+                message=f"You have {updated_sub['credits_remaining']} AI credits remaining. Top up or upgrade your plan to continue creating.",
+                action_url="/subscription",
+                dedupe_key=f"low_credits_{day_key}",
+                db=db,
+            )
+
         if updated_sub is not None:
             updated_sub["success"] = True
         return updated_sub

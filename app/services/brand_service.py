@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import uuid
@@ -215,7 +216,8 @@ def serialize_brand(brand: dict) -> dict:
         "city": brand.get("city"),
         "differentiators": brand.get("differentiators") or [],
         "products_services": brand.get("products_services") or [],
-        "selected_photos": brand.get("selected_photos") or [],
+        "selected_photos": brand.get("selected_photos") or brand.get("product_images") or [],
+        "product_images": brand.get("product_images") or brand.get("selected_photos") or [],
         "target_audience_summary": brand.get("target_audience_summary"),
         "services_products_summary": brand.get("services_products_summary") or [],
         "online_presence": brand.get("online_presence"),
@@ -865,16 +867,37 @@ async def resolve_user_brand_config(
     db,
     user_id: str,
     business_id: Optional[str] = None,
-    require_usable: bool = True
+    require_usable: bool = True,
+    brand_kit_id: Optional[str] = None,
 ) -> dict:
     """
-    Securely resolves the authenticated user's saved Brand Kit.
+    Securely resolves the authenticated user's saved Brand Kit (or a specific brand_kit_id).
     Validates usability, normalizes fields, verifies logo accessibility,
     and returns a structured brand configuration.
     Raises structured HTTPException 400 if Brand Kit is missing or incomplete.
     """
     brand = None
-    if user_id:
+    if brand_kit_id and str(brand_kit_id).strip():
+        bid = str(brand_kit_id).strip()
+        if ObjectId.is_valid(bid):
+            raw_cand = await db["brand_kits"].find_one({
+                "$or": [{"_id": ObjectId(bid)}, {"business_id": ObjectId(bid)}]
+            })
+            candidate = serialize_brand(raw_cand) if raw_cand else None
+        else:
+            candidate = await get_brand_kit(db, bid)
+        if candidate:
+            cand_owners = {
+                str(candidate.get("owner_id") or ""),
+                str(candidate.get("user_id") or ""),
+                str(candidate.get("business_id") or ""),
+            }
+            if (not user_id or str(user_id) in cand_owners) or (business_id and str(business_id) in cand_owners):
+                brand = candidate
+            elif not candidate.get("owner_id") and not candidate.get("user_id"):
+                brand = candidate
+
+    if not brand and user_id:
         brand = await get_brand_kit_by_owner(db, str(user_id))
 
     if not brand and business_id and ObjectId.is_valid(str(business_id)):
@@ -942,6 +965,10 @@ async def resolve_user_brand_config(
         "social_style": brand.get("social_style"),
         "target_audience": brand.get("target_audience") or brand.get("customer_type") or "",
         "customer_type": brand.get("customer_type") or "",
+        "products_services": brand.get("products_services") or brand.get("services_products_summary") or [],
+        "differentiators": brand.get("differentiators") or [],
+        "product_images": brand.get("product_images") or brand.get("selected_photos") or [],
+        "city": brand.get("city") or (brand.get("location") or {}).get("city") or "",
         "logo_url": verified_logo,
         "logo_metadata": brand.get("logo_metadata"),
         "logo_available": verified_logo is not None,
@@ -1133,37 +1160,63 @@ async def generate_and_save_ai_logo(
             detail="Please provide a business name to generate your brand logo."
         )
 
-    # 2. Build detailed, style-specific logo prompt
+    # 2. Build studio-grade, style- and industry-specific logo art direction
     style_key = req.style or "minimalist_modern"
     style_desc = LOGO_STYLE_MAP.get(style_key, style_key)
+    cat_key = (req.business_category or "").lower().strip()
 
-    color_desc = ""
-    if req.preferred_colors and len(req.preferred_colors) > 0:
-        color_desc = f", incorporating brand colors ({', '.join(req.preferred_colors)})"
-
-    guidance_desc = ""
-    if req.prompt and req.prompt.strip():
-        guidance_desc = f", visual theme: {req.prompt.strip()}"
-
-    tagline_desc = ""
-    if req.tagline and req.tagline.strip():
-        tagline_desc = f", reflecting brand essence '{req.tagline.strip()}'"
-
-    voice_desc = ""
-    if req.brand_voice or req.personality:
-        voice_desc = f", brand tone: {req.brand_voice or req.personality}"
-
-    if req.transparent_background:
-        bg_clause = "isolated vector asset, pure solid flat white background, easy to extract with transparent backdrop, no scene clutter"
-    else:
-        bg_clause = "isolated vector symbol, centered on clean solid background, uncluttered studio backdrop"
-
-    prompt = (
-        f"Professional brand logo for '{b_name}', category: {req.business_category or 'business'}, {style_desc}{color_desc}{guidance_desc}{tagline_desc}{voice_desc}. "
-        f"{bg_clause}, 8k resolution, flat vector logo symbol, sharp crisp lines, master designer emblem, "
-        f"strictly no human photo, no face, no skin pores, no t-shirt mockup, no 3D wall mockup, no blurry elements, no watermark"
+    category_symbol_hints = {
+        "salon": "elegant botanical leaf, luminous water droplet, serene lotus symmetry, high-end spa & skincare luxury",
+        "clothing": "haute-couture monogram ribbon, tailored crest, timeless fashion house silhouette",
+        "jewellery": "faceted diamond geometric jewel, subtle crown/ray symmetry, luxury boutique craftsmanship",
+        "electronics": "precision futuristic geometric aperture, sleek metallic circuit prism, flagship tech hardware mark",
+        "restaurant": "refined culinary flame, artisanal cloche or botanical herb crest, boutique dining identity",
+        "fitness": "dynamic aerodynamic wing, bold strength geometric peak, energetic kinetic emblem",
+        "real_estate": "architectural skyline monogram, clean structural key/roofline geometry, luxury property mark",
+        "doctor": "modern clinical cross merged with caring leaf/shield motif, trustworthy healthcare emblem",
+        "education": "stylized rising flame, open book prism, inspiring modern academy crest",
+        "grocery": "fresh organic leaf & basket crest, vibrant modern market seal",
+    }
+    auto_symbol_concept = next(
+        (v for k, v in category_symbol_hints.items() if k in cat_key),
+        "memorable bespoke geometric icon, clean golden-ratio negative space, iconic agency brand mark",
     )
 
+    color_list = [c.strip() for c in (req.preferred_colors or []) if c and c.strip()]
+    color_desc = f", exact palette harmony ({', '.join(color_list)})" if color_list else ", rich balanced luxury palette"
+
+    if req.prompt and req.prompt.strip():
+        concept_clause = f"custom visual concept strictly incorporating: {req.prompt.strip()}"
+    else:
+        concept_clause = f"bespoke industry visual concept: {auto_symbol_concept}"
+
+    tagline_desc = f", evoking brand essence '{req.tagline.strip()}'" if (req.tagline and req.tagline.strip()) else ""
+    voice_desc = f", personality: {req.brand_voice or req.personality}" if (req.brand_voice or req.personality) else ""
+
+    if req.transparent_background:
+        bg_clause = "isolated centerpiece mark on a pure clean flat solid white background (#FFFFFF), zero mockups, zero background clutter"
+    else:
+        bg_clause = "isolated centerpiece mark on a clean flat harmonious solid backdrop, zero mockups, zero photographic scenes"
+
+    words = [w for w in b_name.split() if w]
+    initials = (words[0][0] + (words[1][0] if len(words) > 1 else "")).upper() if words else "B"
+
+    variation_directives = [
+        f"Master agency logo composition featuring an iconic custom symbol paired cleanly with sleek balanced typography '{b_name}'",
+        f"Bespoke geometric monogram crest built around the stylized letterform '{initials}' fused with a refined symbolic motif for '{b_name}'",
+        f"Contemporary negative-space abstract brand mark + modern sculptural emblem representing '{b_name}', Behance/Dribbble top design studio portfolio quality",
+    ]
+
+    def _build_variation_prompt(v_idx: int) -> str:
+        dir_clause = variation_directives[v_idx % len(variation_directives)]
+        return (
+            f"Award-winning vector brand logo for '{b_name}' ({req.business_category or 'modern brand'}). "
+            f"{dir_clause}. {concept_clause}. Style: {style_desc}{color_desc}{tagline_desc}{voice_desc}. "
+            f"{bg_clause}. Ultra-sharp vector edges, golden-ratio geometry, memorable unmistakable silhouette, "
+            f"strictly clean centered graphic logo artwork only, no human faces, no clothing or room scenes, no watermarks."
+        )
+
+    prompt = _build_variation_prompt(0)
     primary_seed = req.variation_seed if req.variation_seed is not None else random.randint(10000, 999999)
 
     image_gen = ImageGenerator(
@@ -1173,124 +1226,83 @@ async def generate_and_save_ai_logo(
 
     upload_dir = Path("uploads") / "brand"
     upload_dir.mkdir(parents=True, exist_ok=True)
-    primary_filename = f"{uuid.uuid4().hex}.png"
-    primary_file_path = upload_dir / primary_filename
+    requested_variations = max(1, min(4, req.num_variations or 1))
 
-    try:
-        gen_res = await image_gen.generate(prompt=prompt, seed=primary_seed)
+    async def _generate_single_variation(v_idx: int) -> Optional[dict]:
+        v_seed = primary_seed + (v_idx * 7919)
+        v_filename = f"{uuid.uuid4().hex}.png"
+        v_file_path = upload_dir / v_filename
+        v_prompt = _build_variation_prompt(v_idx)
+
+        gen_res = await image_gen.generate_logo(
+            prompt=v_prompt,
+            seed=v_seed,
+            width=1024,
+            height=1024,
+            target_path=str(v_file_path),
+        )
         temp_url = gen_res.get("image_url") if isinstance(gen_res, dict) else None
         gen_local_path = gen_res.get("local_path") if isinstance(gen_res, dict) else None
 
-        # Case A: Generated image already saved locally by generator
         if gen_local_path and os.path.exists(gen_local_path):
-            shutil.copy2(gen_local_path, primary_file_path)
-        # Case B: Local candidate in uploads
+            if os.path.abspath(str(gen_local_path)) != os.path.abspath(str(v_file_path)):
+                shutil.copy2(gen_local_path, v_file_path)
         elif temp_url and "/uploads/" in str(temp_url):
             rel_temp = str(temp_url).split("/uploads/")[-1]
             candidate_p = Path("uploads") / rel_temp
             if candidate_p.exists():
-                shutil.copy2(candidate_p, primary_file_path)
+                shutil.copy2(candidate_p, v_file_path)
             elif temp_url.startswith("http"):
                 async with httpx.AsyncClient(timeout=30.0) as client:
                     resp = await client.get(temp_url)
                     if resp.status_code == 200 and resp.content:
-                        with open(primary_file_path, "wb") as f:
-                            f.write(resp.content)
-        # Case C: Generator returned remote URL
+                        with open(v_file_path, "wb") as f_v:
+                            f_v.write(resp.content)
         elif temp_url and temp_url.startswith("http"):
             async with httpx.AsyncClient(timeout=30.0) as client:
                 resp = await client.get(temp_url)
-                if resp.status_code != 200 or not resp.content:
-                    raise HTTPException(
-                        status_code=status.HTTP_502_BAD_GATEWAY,
-                        detail="Failed to retrieve generated logo from AI provider."
-                    )
-                with open(primary_file_path, "wb") as f:
-                    f.write(resp.content)
-        # Case D: Generator returned relative path
+                if resp.status_code == 200 and resp.content:
+                    with open(v_file_path, "wb") as f_v:
+                        f_v.write(resp.content)
         elif temp_url and os.path.exists(temp_url.lstrip("/")):
-            shutil.copy2(temp_url.lstrip("/"), primary_file_path)
-        else:
-            # Fallback to local artistic designer
-            try:
+            shutil.copy2(temp_url.lstrip("/"), v_file_path)
+
+        if not os.path.exists(v_file_path) or os.path.getsize(v_file_path) == 0:
+            if v_idx == 0:
                 from app.ai.image.logo_designer import generate_artistic_brand_logo
                 generate_artistic_brand_logo(
                     business_name=b_name,
-                    target_path=str(primary_file_path),
-                    seed=primary_seed
+                    target_path=str(v_file_path),
+                    seed=v_seed
                 )
-            except Exception:
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail="Logo generation provider failed to produce a valid image asset."
-                )
+            else:
+                return None
 
-        if not os.path.exists(primary_file_path) or os.path.getsize(primary_file_path) == 0:
+        try:
+            with Image.open(v_file_path) as verified_img:
+                verified_img.verify()
+        except Exception as img_err:
+            logger.warning(f"Generated logo image format check warning: {img_err}")
+
+        return {
+            "logo_url": settings.get_public_url(f"/uploads/brand/{v_filename}"),
+            "seed": v_seed,
+            "style": style_key,
+        }
+
+    try:
+        tasks = [_generate_single_variation(i) for i in range(requested_variations)]
+        raw_results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        variations = [r for r in raw_results if isinstance(r, dict) and r.get("logo_url")]
+        if not variations:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="Logo generation provider failed to produce a valid image asset."
             )
 
-        # Verify image format and integrity using PIL
-        try:
-            with Image.open(primary_file_path) as verified_img:
-                verified_img.verify()
-        except Exception as img_err:
-            logger.warning(f"Generated logo image format check warning: {img_err}")
-
-        local_logo_url = f"/uploads/brand/{primary_filename}"
-        public_logo_url = settings.get_public_url(local_logo_url)
-
-        # Build variations list with fully qualified URLs
-        variations = [
-            {
-                "logo_url": public_logo_url,
-                "seed": primary_seed,
-                "style": style_key
-            }
-        ]
-
-        # Generate additional variations if requested
-        requested_variations = req.num_variations or 1
-        if requested_variations > 1:
-            for v_idx in range(1, requested_variations):
-                v_seed = primary_seed + (v_idx * 7919)
-                v_filename = f"{uuid.uuid4().hex}.png"
-                v_file_path = upload_dir / v_filename
-                try:
-                    v_res = await image_gen.generate(prompt=prompt, seed=v_seed)
-                    v_url = v_res.get("image_url") if isinstance(v_res, dict) else None
-                    v_local = v_res.get("local_path") if isinstance(v_res, dict) else None
-                    if v_local and os.path.exists(v_local):
-                        shutil.copy2(v_local, v_file_path)
-                        variations.append({
-                            "logo_url": settings.get_public_url(f"/uploads/brand/{v_filename}"),
-                            "seed": v_seed,
-                            "style": style_key
-                        })
-                    elif v_url and "/uploads/" in str(v_url):
-                        rel_v = str(v_url).split("/uploads/")[-1]
-                        candidate_v = Path("uploads") / rel_v
-                        if candidate_v.exists():
-                            shutil.copy2(candidate_v, v_file_path)
-                            variations.append({
-                                "logo_url": settings.get_public_url(f"/uploads/brand/{v_filename}"),
-                                "seed": v_seed,
-                                "style": style_key
-                            })
-                    elif v_url and v_url.startswith("http"):
-                        async with httpx.AsyncClient(timeout=25.0) as client:
-                            v_resp = await client.get(v_url)
-                            if v_resp.status_code == 200 and len(v_resp.content) > 0:
-                                with open(v_file_path, "wb") as f_v:
-                                    f_v.write(v_resp.content)
-                                variations.append({
-                                    "logo_url": settings.get_public_url(f"/uploads/brand/{v_filename}"),
-                                    "seed": v_seed,
-                                    "style": style_key
-                                })
-                except Exception as v_err:
-                    logger.warning(f"Variation {v_idx} generation failed non-fatally: {v_err}")
+        public_logo_url = variations[0]["logo_url"]
+        primary_seed = variations[0]["seed"]
 
         # Optional auto-save to brand kit if requested
         if req.save_to_brand_kit:

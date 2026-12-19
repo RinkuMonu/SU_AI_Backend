@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import io
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List
 
 from tools.ppt_maker import ensure_pptx_importable
+from tools.ppt_maker.services.media_helper import load_media_images
 
 ensure_pptx_importable()
 
@@ -92,11 +94,18 @@ class PPTXGeneratorService:
             "cta": self._render_cta_slide,
         }
 
+        media_images = load_media_images(getattr(request, "media_urls", None))
+        media_idx = 0
+
         for slide_data in context.slides:
             slide = prs.slides.add_slide(blank_layout)
             self._apply_background(slide, ctx)
             renderer = handlers.get(slide_data.layout, self._render_bullets_slide)
             renderer(slide, slide_data, ctx)
+            if media_images and slide_data.layout in {"title", "bullets", "cta"}:
+                pil_img = media_images[media_idx % len(media_images)]
+                self._embed_media_image(slide, pil_img, ctx)
+                media_idx += 1
             if slide_data.layout != "title":
                 self._add_footer(slide, slide_data, ctx)
             if request.include_speaker_notes and slide_data.speaker_notes:
@@ -105,6 +114,31 @@ class PPTXGeneratorService:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         prs.save(str(output_path))
         return output_path
+
+    def _embed_media_image(self, slide, pil_img, ctx: RenderContext) -> None:
+        """Place user-uploaded media cleanly in the right-side visual frame."""
+        box_w = min(ctx.width_in * 0.28, 3.4)
+        box_h = min(ctx.height_in * 0.42, 3.0)
+        left = ctx.width_in - box_w - 0.55
+        top = ctx.height_in - box_h - 0.75
+
+        img_w, img_h = pil_img.size
+        scale = min(box_w / max(img_w, 1), box_h / max(img_h, 1))
+        draw_w = img_w * scale
+        draw_h = img_h * scale
+        pos_left = left + (box_w - draw_w) / 2
+        pos_top = top + (box_h - draw_h) / 2
+
+        buf = io.BytesIO()
+        pil_img.save(buf, format="PNG")
+        buf.seek(0)
+        slide.shapes.add_picture(
+            buf,
+            Inches(pos_left),
+            Inches(pos_top),
+            width=Inches(draw_w),
+            height=Inches(draw_h),
+        )
 
     def _apply_background(self, slide, ctx: RenderContext) -> None:
         fill = slide.background.fill

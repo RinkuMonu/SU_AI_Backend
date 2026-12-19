@@ -103,7 +103,7 @@ def get_upcoming_festivals(days_ahead: int = 30) -> List[dict]:
     return sorted(upcoming, key=lambda x: x["days_left"])
 
 
-async def generate_festival_campaign(db, business_id: str, festival: dict) -> Optional[dict]:
+async def generate_festival_campaign(db, business_id: str, festival: dict, include_media: bool = True) -> Optional[dict]:
     """
     Fetches business context and prompts the AI to generate a full
     festival marketing campaign (5 Posts + 3 Reels + 2 Ads + Stories + Offer).
@@ -123,7 +123,8 @@ async def generate_festival_campaign(db, business_id: str, festival: dict) -> Op
     language = business.get("language", "Hinglish")
 
     # Fetch top products
-    products_cursor = db["products"].find({"business_id": business_id}).limit(5)
+    biz_query = {"$in": [business_id, ObjectId(business_id)]} if ObjectId.is_valid(business_id) else business_id
+    products_cursor = db["products"].find({"business_id": biz_query}).limit(5)
     products = await products_cursor.to_list(length=5)
     product_names = [p.get("name", "") for p in products]
     products_str = ", ".join(product_names) if product_names else "general products"
@@ -231,6 +232,14 @@ Output ONLY valid JSON, no markdown.
             if "content" in asset and isinstance(asset["content"], dict):
                 asset["content"]["image_url"] = fest_img_url
 
+        if include_media:
+            await _attach_runway_media(
+                data.get("assets", []),
+                fest_name=fest_name,
+                business_name=business_name,
+                business_category=category,
+            )
+
         campaign_doc = {
             "business_id": business_id,
             "festival_name": fest_name,
@@ -238,6 +247,7 @@ Output ONLY valid JSON, no markdown.
             "festival_date": festival["date"],
             "days_left": festival["days_left"],
             "status": "draft",
+            "media_status": "completed" if (include_media or not _runway_enabled()) else "generating",
             "offer_strategy": data.get("offer_strategy", f"Special {fest_name} offer!"),
             "assets": data.get("assets", []),
             "created_at": datetime.now(timezone.utc),
@@ -283,7 +293,7 @@ async def generate_all_upcoming_campaigns(db) -> int:
 
     return count
 
-async def generate_festival_content(db, business_id: str, festival: dict, content_type: str) -> dict:
+async def generate_festival_content(db, business_id: str, festival: dict, content_type: str, include_media: bool = True) -> dict:
     from app.ai.factory import AIProviderFactory
     import json
     import re
@@ -467,6 +477,7 @@ Output ONLY valid JSON matching this schema exactly (no markdown code fences, no
                 "id": "reel_1",
                 "type": "reel",
                 "platform": "instagram",
+                "scheduled_date": fest_date,
                 "content": data["reel"]
             })
         if "post" in data and isinstance(data["post"], dict):
@@ -475,8 +486,17 @@ Output ONLY valid JSON matching this schema exactly (no markdown code fences, no
                 "id": "post_1",
                 "type": "post",
                 "platform": "instagram",
+                "scheduled_date": fest_date,
                 "content": data["post"]
             })
+
+        if include_media:
+            await _attach_runway_media(
+                assets,
+                fest_name=fest_name,
+                business_name=business_name,
+                business_category=category,
+            )
 
         # Prepare document
         campaign_doc = {
@@ -487,6 +507,7 @@ Output ONLY valid JSON matching this schema exactly (no markdown code fences, no
             "content_type": content_type,
             "generated_content": data,
             "assets": assets,
+            "media_status": "completed" if (include_media or not _runway_enabled()) else "generating",
             "offer_strategy": data.get("campaign", {}).get("offer") or f"Special {fest_name} Celebration Offer",
             "status": "generated"
         }
@@ -494,3 +515,280 @@ Output ONLY valid JSON matching this schema exactly (no markdown code fences, no
     except Exception as e:
         logger.error(f"Error generating festival content for {fest_name}: {e}")
         return None
+
+
+def _runway_enabled() -> bool:
+    from app.core.config import settings
+    import os
+    provider = (getattr(settings, "VIDEO_PROVIDER", "") or "").lower().strip()
+    has_key = bool(getattr(settings, "RUNWAYML_API_SECRET", None) or os.getenv("RUNWAYML_API_SECRET"))
+    return provider == "runway" and has_key
+
+
+async def generate_festival_asset_image(
+    fest_name: str,
+    image_prompt: Optional[str] = None,
+    business_name: str = "Our Business",
+    business_category: str = "Retail",
+) -> str:
+    """Generates a real AI image for a festival post using Runway, falling back to curated local festival art."""
+    fallback = get_festival_image_url(fest_name)
+    if not _runway_enabled():
+        return fallback
+    try:
+        from app.ai.providers.runway_provider import RunwayVideoProvider
+        runway = RunwayVideoProvider()
+        prompt = (
+            image_prompt
+            or f"Photorealistic commercial festive celebration photo for Indian festival {fest_name} for {business_name} ({business_category}), warm lighting, authentic traditional Indian atmosphere, no text"
+        )
+        res = await runway.generate_image(prompt=prompt, aspect_ratio="1:1", quality="medium")
+        return res.get("image_url") or fallback
+    except Exception as err:
+        logger.warning(f"Runway festival image generation fallback for {fest_name}: {err}")
+        return fallback
+
+
+async def generate_festival_asset_video(
+    fest_name: str,
+    reel_content: dict,
+    business_name: str = "Our Business",
+    business_category: str = "Retail",
+) -> dict:
+    """
+    Generates a real 9:16 AI video for a festival reel using Runway Dev API,
+    then composes voiceover + festive music + captions via VideoComposer when possible.
+    """
+    if not _runway_enabled():
+        return {"video_url": None, "image_url": reel_content.get("image_url") or get_festival_image_url(fest_name)}
+
+    import os
+    import subprocess
+    import asyncio
+    from app.ai.providers.runway_provider import RunwayVideoProvider
+
+    scenes_raw = reel_content.get("scenes") or []
+    first_visual = ""
+    if isinstance(scenes_raw, list) and scenes_raw:
+        s0 = scenes_raw[0]
+        first_visual = s0.get("visual", "") if isinstance(s0, dict) else str(s0)
+
+    visual_prompt = (
+        f"Cinematic vertical 9:16 commercial reel celebrating Indian festival {fest_name} for {business_name} ({business_category}). "
+        f"{reel_content.get('concept') or ''} {first_visual} "
+        f"Warm authentic festive Indian lighting, vibrant celebration, photorealistic 8k camera movement."
+    ).strip()
+
+    runway = RunwayVideoProvider()
+    vid_res = await runway.generate_video(prompt=visual_prompt, duration=5, aspect_ratio="9:16")
+    raw_video_url = vid_res.get("video_url")
+    if not raw_video_url:
+        return {"video_url": None, "image_url": reel_content.get("image_url") or get_festival_image_url(fest_name)}
+
+    final_video_url = raw_video_url
+    try:
+        from app.ai.providers.voice_provider import get_voice_provider
+        from app.ai.video.composer import VideoComposer
+
+        norm_scenes = []
+        for idx, sc in enumerate(scenes_raw[:4] if isinstance(scenes_raw, list) else []):
+            if isinstance(sc, dict):
+                norm_scenes.append({
+                    "duration_seconds": 3,
+                    "on_screen_text": sc.get("on_screen_text") or sc.get("visual") or f"Happy {fest_name}",
+                    "voiceover": sc.get("voiceover") or "",
+                    "visual": sc.get("visual") or visual_prompt,
+                    "camera_movement": "push_in",
+                })
+            else:
+                norm_scenes.append({
+                    "duration_seconds": 3,
+                    "on_screen_text": str(sc)[:60],
+                    "voiceover": str(sc),
+                    "visual": str(sc),
+                    "camera_movement": "push_in",
+                })
+
+        if not norm_scenes:
+            norm_scenes = [
+                {
+                    "duration_seconds": 4,
+                    "on_screen_text": reel_content.get("hook") or f"Celebrate {fest_name}!",
+                    "voiceover": reel_content.get("hook") or f"Happy {fest_name} from {business_name}!",
+                    "visual": visual_prompt,
+                    "camera_movement": "push_in",
+                },
+                {
+                    "duration_seconds": 4,
+                    "on_screen_text": reel_content.get("cta") or "Explore Our Festive Offers!",
+                    "voiceover": reel_content.get("cta") or f"Celebrate {fest_name} with {business_name}!",
+                    "visual": visual_prompt,
+                    "camera_movement": "pull_out",
+                },
+            ]
+
+        vo_text = " ".join(s["voiceover"] for s in norm_scenes if s.get("voiceover")).strip()
+        audio_url = None
+        if vo_text:
+            try:
+                audio_url = await get_voice_provider().generate_audio(text=vo_text, language="Hinglish", speed=1.05)
+            except Exception as vo_err:
+                logger.warning(f"Festival voiceover skipped: {vo_err}")
+
+        script_payload = {
+            "scenes": norm_scenes,
+            "duration_seconds": sum(s["duration_seconds"] for s in norm_scenes),
+            "hook": reel_content.get("hook") or f"Happy {fest_name}!",
+            "cta": reel_content.get("cta") or f"Shop {business_name}",
+        }
+        composed_url = await VideoComposer().compose_reel(
+            video_segments=[raw_video_url],
+            audio_url=audio_url,
+            script=script_payload,
+            product_name=business_name,
+            music_style="festive",
+            captions_enabled=True,
+            voiceover_mode="ai" if audio_url else "none",
+        )
+        if composed_url:
+            final_video_url = composed_url
+            raw_disk = raw_video_url.lstrip("/\\")
+            if raw_video_url != composed_url and os.path.exists(raw_disk):
+                try:
+                    os.remove(raw_disk)
+                except Exception:
+                    pass
+    except Exception as comp_err:
+        logger.warning(f"Festival reel composition fallback to raw Runway video: {comp_err}")
+
+    # Extract cover frame thumbnail if available
+    thumb_url = reel_content.get("image_url") or get_festival_image_url(fest_name)
+    try:
+        import imageio_ffmpeg
+        vid_disk = final_video_url.lstrip("/\\")
+        if os.path.exists(vid_disk):
+            os.makedirs("uploads/festivals", exist_ok=True)
+            thumb_rel = f"/uploads/festivals/{os.path.splitext(os.path.basename(vid_disk))[0]}_thumb.jpg"
+            thumb_disk = thumb_rel.lstrip("/")
+            proc = await asyncio.to_thread(
+                lambda: subprocess.run(
+                    [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-ss", "0.5", "-i", vid_disk, "-frames:v", "1", "-q:v", "3", thumb_disk],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+            )
+            if proc.returncode == 0 and os.path.exists(thumb_disk):
+                thumb_url = thumb_rel
+    except Exception:
+        pass
+
+    return {"video_url": final_video_url, "image_url": thumb_url, "video_provider": "runway", "model": vid_res.get("model")}
+
+
+async def _attach_runway_media(
+    assets: list,
+    fest_name: str,
+    business_name: str,
+    business_category: str,
+) -> None:
+    """Sequentially enriches festival campaign assets with real Runway image/video URLs."""
+    if not assets or not _runway_enabled():
+        return
+
+    for asset in assets:
+        content = asset.get("content")
+        if not isinstance(content, dict):
+            continue
+        atype = (asset.get("type") or "").lower()
+        if atype == "post":
+            img_url = await generate_festival_asset_image(
+                fest_name=fest_name,
+                image_prompt=content.get("image_prompt"),
+                business_name=business_name,
+                business_category=business_category,
+            )
+            content["image_url"] = img_url
+        elif atype == "reel":
+            try:
+                vid_info = await generate_festival_asset_video(
+                    fest_name=fest_name,
+                    reel_content=content,
+                    business_name=business_name,
+                    business_category=business_category,
+                )
+                if vid_info.get("video_url"):
+                    content["video_url"] = vid_info["video_url"]
+                    content["video_provider"] = vid_info.get("video_provider", "runway")
+                if vid_info.get("image_url"):
+                    content["image_url"] = vid_info["image_url"]
+            except Exception as reel_err:
+                logger.warning(f"Runway festival reel generation fallback for {fest_name}: {reel_err}")
+
+
+_festival_bg_tasks = set()
+
+
+async def _run_festival_media_bg(
+    db,
+    campaign_id: str,
+    business_id: str,
+    fest_name: str,
+) -> None:
+    import copy
+    try:
+        campaign = await db["festival_campaigns"].find_one({"_id": ObjectId(campaign_id)})
+        if not campaign:
+            return
+        business = await db["businesses"].find_one({"_id": ObjectId(business_id)}) if ObjectId.is_valid(business_id) else None
+        biz_name = (business or {}).get("name", "Our Business")
+        biz_cat = (business or {}).get("category", "Retail")
+
+        assets = copy.deepcopy(campaign.get("assets") or [])
+        await _attach_runway_media(
+            assets,
+            fest_name=fest_name,
+            business_name=biz_name,
+            business_category=biz_cat,
+        )
+
+        gen_content = copy.deepcopy(campaign.get("generated_content") or {})
+        for a in assets:
+            t = a.get("type")
+            if t in ("reel", "post") and isinstance(a.get("content"), dict):
+                gen_content[t] = a["content"]
+
+        await db["festival_campaigns"].update_one(
+            {"_id": ObjectId(campaign_id)},
+            {
+                "$set": {
+                    "assets": assets,
+                    "generated_content": gen_content,
+                    "media_status": "completed",
+                    "updated_at": datetime.now(timezone.utc),
+                }
+            },
+        )
+    except Exception as bg_err:
+        logger.error(f"Festival background media task failed for {campaign_id}: {bg_err}")
+        try:
+            await db["festival_campaigns"].update_one(
+                {"_id": ObjectId(campaign_id)},
+                {"$set": {"media_status": "completed", "updated_at": datetime.now(timezone.utc)}},
+            )
+        except Exception:
+            pass
+
+
+def schedule_festival_media_generation(
+    db,
+    campaign_id: str,
+    business_id: str,
+    fest_name: str,
+) -> None:
+    """Starts async Runway media enrichment so festival endpoints return in ~2-4s without proxy timeouts."""
+    import asyncio
+    if not _runway_enabled():
+        return
+    task = asyncio.create_task(_run_festival_media_bg(db, campaign_id, business_id, fest_name))
+    _festival_bg_tasks.add(task)
+    task.add_done_callback(_festival_bg_tasks.discard)

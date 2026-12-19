@@ -140,7 +140,6 @@ async def upload_multiple_product_images(
 
 
 @router.post("/upload-image")
-@router.post("/upload-media")
 async def upload_single_media_asset(
     file: UploadFile = File(...),
     current_user=Depends(get_current_user),
@@ -198,7 +197,6 @@ async def upload_single_media_asset(
 # 2. PRODUCT-BASED AI CONTENT GENERATION PIPELINE
 # ============================================================================
 
-@router.post("/generate")
 @router.post("/generate-post")
 async def generate_post(
     request: GenerateContentRequest,
@@ -266,7 +264,8 @@ async def generate_post(
                 db=db,
                 user_id=user_id,
                 business_id=str(business.id),
-                require_usable=True
+                require_usable=True,
+                brand_kit_id=getattr(request, "brand_kit_id", None),
             )
         else:
             # User provided manual branding settings
@@ -373,7 +372,7 @@ async def generate_post(
         # Validate referenced local images exist on disk
         all_image_refs = (request.product_images or []) + (request.reference_images or [])
         for img_ref in all_image_refs:
-            if img_ref and "uploads/" in img_ref:
+            if img_ref and not img_ref.startswith("data:") and "uploads/" in img_ref:
                 is_external_url = (img_ref.startswith("http://") or img_ref.startswith("https://")) and not ("localhost" in img_ref or "127.0.0.1" in img_ref)
                 if not is_external_url:
                     rel_part = img_ref.split("uploads/")[-1].split("?")[0]
@@ -383,6 +382,12 @@ async def generate_post(
                             status_code=400,
                             detail=f"Referenced image file '{rel_part}' does not exist on server."
                         )
+
+        from app.ai.prompts.language_utils import detect_prompt_language
+        effective_language = detect_prompt_language(
+            request.additional_instruction or request.product_description or request.product_name,
+            request.language,
+        )
 
         # ---------------------------------
         # 5. Handle Content Types
@@ -401,21 +406,30 @@ async def generate_post(
                 category=product.get("category") or request.category,
                 price=product.get("price") or request.price or 99.99,
                 image_url=primary_img,
+                creation_mode="product_image" if primary_img else "text_prompt",
+                aspect_ratio=getattr(request, "aspect_ratio", None) or "9:16",
+                duration=getattr(request, "duration", None) or 15,
                 use_brand_kit=request.use_brand_kit,
-                language=request.language,
+                brand_kit_id=getattr(request, "brand_kit_id", None),
+                language=effective_language,
                 prompt=request.additional_instruction,
             )
 
             reel_svc = ReelService(db)
-            job_doc = await reel_svc.create_reel_job(
+            job_id = await reel_svc.create_reel_job(
                 user_id=user_id,
                 business_id=str(business.id),
                 request=reel_request,
-                brand=brand,
+                product=product,
+                brand=brand or {},
             )
+            await CreditService.deduct_credits(db, user_id, credit_feature)
+            await SubscriptionService.increment_usage(db, user_id, usage_type)
             return {
                 "success": True,
-                "data": job_doc
+                "job_id": job_id,
+                "status": "queued",
+                "data": {"job_id": job_id, "status": "queued"},
             }
 
         # Generate Post / Caption / Advertisement via PostGenerationService
@@ -427,13 +441,14 @@ async def generate_post(
             products=products_data,
             platform=request.platform,
             objective=request.objective,
-            language=request.language,
+            language=effective_language,
             additional_instruction=request.additional_instruction,
             reference_images=request.reference_images or [],
             product_images=request.product_images or [],
             use_brand_kit=request.use_brand_kit,
             manual_brand=manual_brand,
             content_type=clean_type,
+            aspect_ratio=request.aspect_ratio or "1:1",
         )
 
         # ---------------------------------
@@ -462,6 +477,17 @@ async def generate_post(
         # Deduct credits after successful generation
         await CreditService.deduct_credits(db, user_id, credit_feature)
         await SubscriptionService.increment_usage(db, user_id, usage_type)
+
+        from app.services.notification_helper import notify_user
+        await notify_user(
+            user_id=user_id,
+            notif_type="ai_post",
+            title="AI Post Ready",
+            message=f"Your {clean_type} for {request.platform} has been generated.",
+            action_url="/ai-post",
+            dedupe_key=f"post_{generated['id']}",
+            db=db,
+        )
 
         return {
             "success": True,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,6 +20,7 @@ from tools.ppt_maker.schemas.ppt_schemas import (
     ValidationReport,
 )
 from tools.ppt_maker.services.llm_service import LLMContextService
+from tools.ppt_maker.services.nlp_parser import apply_nlp_defaults
 from tools.ppt_maker.services.pptx_service import PPTXGeneratorService
 from tools.ppt_maker.services.preview_service import PreviewRendererService
 from tools.ppt_maker.services.validator_service import ContentValidatorService
@@ -47,13 +49,14 @@ class PPTPipelineService:
         self.preview_service = preview_service or PreviewRendererService()
 
     async def generate(self, request: PPTGenerationRequest) -> PPTGenerationResponse:
-        """Execute LLM generation -> validation -> PPTX creation -> PNG preview rendering."""
-        raw_context, provider, model, notice = await self.llm_service.generate_context(request)
-        validated_context, report = self.validator_service.validate(raw_context, request)
+        """Execute NLP pre-parser -> LLM generation -> validation -> PPTX creation -> PNG previews."""
+        resolved_request = apply_nlp_defaults(request)
+        raw_context, provider, model, notice = await self.llm_service.generate_context(resolved_request)
+        validated_context, report = self.validator_service.validate(raw_context, resolved_request)
         if notice:
             report.warnings.insert(0, notice)
         return self._materialize_deck(
-            request=request,
+            request=resolved_request,
             context=validated_context,
             report=report,
             provider=provider,
@@ -192,6 +195,13 @@ class PPTPipelineService:
 
         items.sort(key=lambda item: item.created_at, reverse=True)
         return items[:limit]
+
+    def delete_presentation(self, presentation_id: str) -> None:
+        """Delete a generated presentation directory from disk."""
+        deck_dir = self._resolve_deck_dir(presentation_id)
+        if not deck_dir.exists():
+            raise FileNotFoundError(f"Presentation '{presentation_id}' not found.")
+        shutil.rmtree(deck_dir)
 
     def _resolve_deck_dir(self, presentation_id: str) -> Path:
         if not re.fullmatch(r"[a-zA-Z0-9_-]{4,64}", presentation_id):

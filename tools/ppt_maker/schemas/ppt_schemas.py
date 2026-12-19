@@ -65,8 +65,8 @@ class PPTGenerationRequest(BaseModel):
     )
     description: str = Field(default="", max_length=1500)
     category: str = Field(default="Business", max_length=80)
-    number_of_slides: int = Field(
-        default=8,
+    number_of_slides: Optional[int] = Field(
+        default=None,
         ge=3,
         le=20,
         validation_alias=AliasChoices("number_of_slides", "numberOfSlides"),
@@ -92,7 +92,7 @@ class PPTGenerationRequest(BaseModel):
         validation_alias=AliasChoices("cta_text", "ctaText"),
     )
     design_theme: str = Field(
-        default="Deep Midnight",
+        default="Auto",
         validation_alias=AliasChoices("design_theme", "designTheme"),
     )
     font_style: str = Field(
@@ -100,12 +100,16 @@ class PPTGenerationRequest(BaseModel):
         validation_alias=AliasChoices("font_style", "fontStyle"),
     )
     aspect_ratio: str = Field(
-        default="16:9 Widescreen",
+        default="Auto",
         validation_alias=AliasChoices("aspect_ratio", "aspectRatio"),
     )
     layout_style: str = Field(
-        default="Modern Gradient",
+        default="Auto",
         validation_alias=AliasChoices("layout_style", "layoutStyle"),
+    )
+    media_urls: List[str] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices("media_urls", "mediaUrls"),
     )
     include_charts: bool = Field(
         default=True,

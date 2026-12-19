@@ -52,8 +52,12 @@ def format_site_payload(site):
         or []
     )
 
+    if not isinstance(pages, list) or len(pages) == 0:
+        return None
+
     return {
         "business_name": getattr(site, "business_name", None),
+        "business_category": website_data.get("business_category"),
         "logo": logo,
         "theme": theme,
         "pages": pages,
@@ -368,9 +372,17 @@ async def session_message(
                     status_code=502,
                     detail="Website generation did not return a usable result."
                 )
-            if action != "generate":
-                await CreditService.check_credits(db, user_id, "website_builder")
             await CreditService.deduct_credits(db, user_id, "website_builder")
+
+            from app.services.notification_helper import notify_user
+            await notify_user(
+                user_id=user_id,
+                notif_type="website_builder",
+                title="Website Ready!",
+                message="Your AI website has been generated and is ready to preview.",
+                action_url="/website-builder",
+                db=db,
+            )
 
         last_message = (
             session.messages[-1]

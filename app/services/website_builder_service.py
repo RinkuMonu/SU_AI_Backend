@@ -1,3 +1,4 @@
+import asyncio
 import json
 import re
 import uuid
@@ -345,7 +346,7 @@ class WebsiteBuilderService:
         scored_matches = []
         for category, keywords in WebsiteBuilderService.CATEGORY_KEYWORDS.items():
             for kw in keywords:
-                if re.search(r"\b" + re.escape(kw) + r"\b", text) or kw in text:
+                if re.search(r"(?<!\w)" + re.escape(kw) + r"(?!\w)", text):
                     scored_matches.append((len(kw), category))
 
         if scored_matches:
@@ -353,11 +354,9 @@ class WebsiteBuilderService:
             return scored_matches[0][1]
 
         patterns = [
-            r"(?:i have|i run|i ran|we have|we run|owner of|managing|dealing in|start|starting|make|making|create|creating)\s+(?:an?|the|my)?\s*(?:business of|shop of|store of|work of|service of)?\s*([a-zA-Z\u0900-\u097F\s]{2,35}?)(?:\s+shop|\s+store|\s+business|\s+center|\s+centre|\s+clinic|\s+services|\s+solutions)?$",
-            r"(?:i have|i run|i ran|we have|we run)\s+(?:an?|the)?\s*(?:business of|shop of|store of)?\s*([a-zA-Z\u0900-\u097F\s]{2,35})",
-            r"(?:mera|meri|humara|humari|मेरी|मेरा|हमारा|हमारी)\s+(?:ek\s+|एक\s+)?([a-zA-Z\u0900-\u097F\s]{2,35}?)(?:\s+hai|\s+ka business|\s+ki dukaan|\s+dukaan|\s+की\s+दुकान|\s+का\s+बिजनेस|\s+है)",
-            r"(?:website for|website chahiye|वेबसाइट चाहिए)\s+(?:an?|my|meri|मेरी)?\s*([a-zA-Z\u0900-\u097F\s]{2,35})",
-            r"^(?:an?|the)?\s*([a-zA-Z\u0900-\u097F\s]{2,30})$"
+            r"(?:i have|i run|i ran|we have|we run|owner of|managing|dealing in|start|starting|make|making|create|creating)\s+(?:an?|the|my)?\s*(?:website for\s+)?(?:business of|shop of|store of|work of|service of)?\s*([a-zA-Z\u0900-\u097F\s]{2,35}?)(?=\s+(?:called|named|for|with|selling|offering|which|that|and|in|at|shop|store|business|center|centre|clinic|services|solutions)\b|[,.\n]|$)",
+            r"(?:mera|meri|humara|humari|मेरी|मेरा|हमारा|हमारी)\s+(?:ek\s+|एक\s+)?([a-zA-Z\u0900-\u097F\s]{2,35}?)(?=\s+(?:hai|he|ka business|ki dukaan|dukaan|ke liye|की दुकान|का बिजनेस|है)\b|[,.\n]|$)",
+            r"(?:website for|website chahiye|वेबसाइट चाहिए)\s+(?:an?|my|meri|ek|एक|मेरी)?\s*([a-zA-Z\u0900-\u097F\s]{2,35}?)(?=\s+(?:called|named|ke liye|selling|offering|with|and|in|at)\b|[,.\n]|$)",
         ]
 
         stopwords = {
@@ -388,32 +387,68 @@ class WebsiteBuilderService:
                         cleaned
                     ).strip()
                     cleaned = re.sub(
-                        r"\s+(ka business|ki dukaan|dukaan|shop|store|center|centre|services|का बिजनेस|की दुकान|दुकान)$",
+                        r"\s+(ka business|ki dukaan|dukaan|shop|store|center|centre|services|ke liye|का बिजनेस|की दुकान|दुकान)$",
                         "",
                         cleaned
                     ).strip()
                     if cleaned and cleaned not in stopwords and not WebsiteBuilderService.is_greeting(cleaned):
                         for category, keywords in WebsiteBuilderService.CATEGORY_KEYWORDS.items():
                             for kw in keywords:
-                                if kw == cleaned or re.search(r"\b" + re.escape(kw) + r"\b", cleaned):
+                                if kw == cleaned or re.search(r"(?<!\w)" + re.escape(kw) + r"(?!\w)", cleaned):
                                     return category
                         return cleaned.title()
 
         return None
 
     @staticmethod
+    def _clean_extracted_name(raw: Optional[str]) -> Optional[str]:
+        if not raw:
+            return None
+        cleaned = str(raw).strip(" .'\"-:,")
+        cleaned = re.sub(r"\s+(hai|he)$", "", cleaned, flags=re.IGNORECASE).strip(" .'\"-:,")
+        stopwords_name = {
+            "i need", "i want", "website", "shop", "business", "store",
+            "no", "yes", "ok", "okay", "banao", "chahiye", "null", "none",
+        }
+        if not cleaned or len(cleaned) < 2 or len(cleaned) > 80 or len(cleaned.split()) > 8:
+            return None
+        if cleaned.lower() in stopwords_name or WebsiteBuilderService.is_greeting(cleaned):
+            return None
+        return cleaned
+
+    @staticmethod
+    def _get_design_options(lang: str) -> list:
+        if lang == "hinglish":
+            return [
+                {"label": "✨ Recommend Designs", "action": "recommend"},
+                {"label": "⚡ Direct Website Banao", "action": "build_directly"},
+            ]
+        if lang == "hi":
+            return [
+                {"label": "✨ डिज़ाइन सुझाव देखें", "action": "recommend"},
+                {"label": "⚡ सीधे वेबसाइट बनाएं", "action": "build_directly"},
+            ]
+        return [
+            {"label": "✨ Recommend Designs", "action": "recommend"},
+            {"label": "⚡ Build Directly", "action": "build_directly"},
+        ]
+
+    @staticmethod
     def extract_business_details(message: str, existing: dict) -> dict:
         result = {}
-        msg_lower = message.lower().strip()
+        msg_lower = (message or "").lower().strip()
+        if not msg_lower:
+            return result
 
-        is_correction = any(
-            w in msg_lower for w in [
-                "no", "not", "nahi", "actually", "wrong", "galat", "badal do", "instead", "nahi balki", "i meant"
-            ]
-        ) or any(
-            msg_lower.startswith(p) for p in [
-                "i run a", "i have a", "we run a", "meri dukaan", "mera business", "humara business"
-            ]
+        is_correction = bool(
+            re.search(
+                r"\b(?:no|not|nahi|nhi|actually|wrong|galat|badal do|instead|nahi balki|i meant)\b",
+                msg_lower,
+            )
+            or any(
+                msg_lower.startswith(p)
+                for p in ["i run a", "i have a", "we run a", "we have a", "meri dukaan", "mera business", "humara business"]
+            )
         )
 
         category = WebsiteBuilderService.detect_business_category(message)
@@ -425,29 +460,169 @@ class WebsiteBuilderService:
 
         text = message.strip()
 
+        # Clause-bounded Products / Services patterns (never swallow business name/location/contact)
+        prod_stop = r"(?=\s*(?:[.\n!?]|(?:my business|business name|shop name|store name|brand name|dukaan ka naam|called|named|located|phone|contact|email|website)\b|(?:located\s+in|in|from|at)\s+[A-Z]|$))"
         patterns = [
-            r"(?:i sell|we sell|selling|products are|we offer|i offer|services include|we provide|i provide|hum bechte hain|hamare paas)\s+(.+)",
-            r"(?:everything related to|everything related)\s+(.+)"
+            rf"(?:i sell|we sell|selling|products are|we offer|i offer|offering|services include|we provide|i provide|specializing in|specialize in|dealing in|hum bechte hain|hamare paas)\s+([^.\n!?]+?){prod_stop}",
+            rf"(?:everything related to|everything related)\s+([^.\n!?]+?){prod_stop}",
+            r"(?:hum|ham|we|yahan|yaha|yahaan|hamare yahan)\s+([a-zA-Z0-9\u0900-\u097F,\s&/\-]{2,70}?)\s+(?:bechte hain|bechta hoon|milta hai|milti hai|banate hain|dete hain|services dete hain)\b",
+            rf"(?:with)\s+([a-zA-Z0-9\u0900-\u097F,\s&/\-]{{3,80}}?){prod_stop}",
         ]
 
         for pattern in patterns:
             match = re.search(pattern, text, re.IGNORECASE)
             if match:
-                result["Products/Services"] = match.group(1).strip(" .")
-                break
+                prod_val = re.sub(r"^(?:aur|and|hum|we)\s+", "", match.group(1).strip(" .,"), flags=re.IGNORECASE).strip(" .,")
+                if prod_val and len(prod_val) >= 2:
+                    result["Products/Services"] = prod_val[:200]
+                    break
 
+        name_stop = r"(?=\s+(?:hai|he|and|aur|which|that|selling|offering|we|i|hum|in|at|from|with|for|located)\b|[,.\n!?]|$)"
         name_patterns = [
-            r"(?:my business name is|business name is|shop name is|store name is|dukaan ka naam hai|dukaan ka naam|business ka naam|naam hai)\s+(.+?)(?:\s+hai|\s+he|\.|$)",
-            r"(?:my shop is called|my store is called|my business is called|called)\s+(.+?)(?:\s+hai|\s+he|\.|$)"
+            rf"(?:my business name is|business name is|shop name is|store name is|brand name is|brand is|dukaan ka naam hai|dukaan ka naam|business ka naam|naam hai)\s+([a-zA-Z0-9\u0900-\u097F&'._\-\s]{{2,60}}?){name_stop}",
+            rf"(?:my shop is called|my store is called|my business is called|called|named)\s+([a-zA-Z0-9\u0900-\u097F&'._\-\s]{{2,60}}?){name_stop}",
+            r"(?:website\s+for|for)\s+(?:my\s+(?:shop|store|business|company|brand)\s+)?([A-Z][a-zA-Z0-9&'._\-]{1,35}(?:\s+[A-Z][a-zA-Z0-9&'._\-]{1,25})?)(?=\s+(?:located|in|at|from|with|selling|offering|and)\b|[,.\n!?]|$)",
+            rf"([a-zA-Z0-9\u0900-\u097F&'._\-\s]{{2,50}}?)\s+(?:ke naam se|naam se)\b",
         ]
 
         for pattern in name_patterns:
-            match = re.search(pattern, text, re.IGNORECASE)
+            match = re.search(pattern, text, re.IGNORECASE if "website\\s+for" not in pattern else 0)
             if match:
-                result["Business Name"] = match.group(1).strip(" .")
-                break
+                cleaned_name = WebsiteBuilderService._clean_extracted_name(match.group(1))
+                if cleaned_name:
+                    result["Business Name"] = cleaned_name
+                    break
+
+        # Extract Location, Phone, Email if explicitly given
+        loc_match = re.search(
+            r"(?:located in|based in|from|city is|in)\s+([A-Z][a-zA-Z\s]{1,30}?)(?=\s+(?:with|selling|offering|and|for|phone|email)\b|[,.\n!?]|$)",
+            text,
+        )
+        if loc_match:
+            loc_cand = loc_match.group(1).strip(" .,")
+            if loc_cand and loc_cand.lower() not in {"india", "english", "hindi", "hinglish"} and len(loc_cand.split()) <= 3:
+                result["Location"] = loc_cand
+
+        email_match = re.search(r"([a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,})", text)
+        if email_match:
+            result["Email"] = email_match.group(1).strip()
+
+        phone_match = re.search(r"(?:\+?91[\s\-]?)?([6-9]\d{9})\b", text)
+        if phone_match:
+            result["Phone"] = phone_match.group(0).strip()
+
+        if is_correction:
+            result["_is_correction"] = True
 
         return result
+
+    @staticmethod
+    async def extract_business_details_smart(
+        message: str,
+        existing: dict,
+        onboarding_step: str = "business_details",
+    ) -> dict:
+        """
+        Hybrid entity extractor:
+        1. Runs clean bounded regex extraction immediately.
+        2. For multi-word descriptive queries (>2 words, non-greeting), calls AI JSON extraction
+           so English/Hindi/Hinglish full-sentence queries extract only crisp structured fields
+           instead of swallowing the entire prompt.
+        3. Falls back safely to regex extraction on any AI/network failure.
+        """
+        regex_extracted = WebsiteBuilderService.extract_business_details(message, existing)
+
+        text = (message or "").strip()
+        if not text or WebsiteBuilderService.is_greeting(text) or len(text.split()) <= 2:
+            return regex_extracted
+
+        try:
+            ai = AIProviderFactory.get_provider(preferred="openai")
+            known_context = {
+                k: existing.get(k)
+                for k in ["Business Category", "Business Name", "Products/Services", "Location"]
+                if existing and existing.get(k)
+            }
+            known_categories = list(WebsiteBuilderService.CATEGORY_KEYWORDS.keys())
+            prompt = f"""
+Extract ONLY explicitly mentioned business details from the user's message.
+Strict rules:
+- NEVER copy the full user sentence into business_name or business_category.
+- Return null for any field NOT explicitly stated in the user's message.
+- Map business_category to one of these canonical categories when clearly matching, or a short 1-3 word category name otherwise: {json.dumps(known_categories)}.
+- Extract business_name strictly as the brand/shop name (e.g., "Sweet Crust", "FitZone").
+- Extract products_services strictly as concise comma-separated items/services (e.g., "cakes, pastries, custom birthday cakes").
+
+Current onboarding step: {onboarding_step}
+Already collected context: {json.dumps(known_context, ensure_ascii=False)}
+User message: {json.dumps(text, ensure_ascii=False)}
+
+Return ONLY valid JSON:
+{{
+  "business_category": string | null,
+  "business_name": string | null,
+  "products_services": string | null,
+  "location": string | null,
+  "phone": string | null,
+  "email": string | null,
+  "tagline": string | null,
+  "is_correction": boolean,
+  "wants_fast_build": boolean
+}}
+"""
+            ai_res = await ai.generate_json(
+                prompt,
+                system_prompt=(
+                    "You are a strict entity extractor for English, Hindi, and Hinglish business queries. "
+                    "Extract crisp individual fields only; never dump full sentences into fields."
+                ),
+                temperature=0.0,
+                max_tokens=320,
+            )
+            if isinstance(ai_res, dict):
+                merged = dict(regex_extracted)
+                existing_cat = (existing or {}).get("Business Category")
+                is_bad_existing = existing_cat in ["Hii", "Hi", "Hello", "Hey", "Hlo", "None", "", None]
+                ai_correction = bool(ai_res.get("is_correction")) or bool(regex_extracted.get("_is_correction"))
+
+                raw_cat = ai_res.get("business_category")
+                if isinstance(raw_cat, str) and raw_cat.strip() and len(raw_cat.strip()) <= 50:
+                    norm_cat = WebsiteBuilderService.detect_business_category(raw_cat) or raw_cat.strip()
+                    if norm_cat and (ai_correction or not existing_cat or is_bad_existing):
+                        merged["Business Category"] = norm_cat
+
+                raw_name = ai_res.get("business_name")
+                cleaned_ai_name = WebsiteBuilderService._clean_extracted_name(raw_name if isinstance(raw_name, str) else None)
+                if cleaned_ai_name:
+                    merged["Business Name"] = cleaned_ai_name
+
+                raw_prod = ai_res.get("products_services")
+                if isinstance(raw_prod, str) and raw_prod.strip() and len(raw_prod.strip()) <= 220:
+                    merged["Products/Services"] = raw_prod.strip(" .")
+                elif isinstance(raw_prod, list):
+                    joined = ", ".join(str(x).strip() for x in raw_prod if str(x).strip())
+                    if joined:
+                        merged["Products/Services"] = joined[:220]
+
+                for src_key, dst_key, max_len in [
+                    ("location", "Location", 80),
+                    ("phone", "Phone", 25),
+                    ("email", "Email", 100),
+                    ("tagline", "Tagline", 120),
+                ]:
+                    val = ai_res.get(src_key)
+                    if isinstance(val, str) and val.strip() and len(val.strip()) <= max_len:
+                        merged[dst_key] = val.strip()
+
+                if ai_res.get("wants_fast_build"):
+                    merged["wants_fast_build"] = True
+                if ai_correction:
+                    merged["_is_correction"] = True
+                return merged
+        except Exception as exc:
+            logger.warning("Smart extractor falling back to regex: %s", exc)
+
+        return regex_extracted
 
     @staticmethod
     def normalize_text(value: Any) -> str:
@@ -1214,14 +1389,25 @@ class WebsiteBuilderService:
 
         WebsiteBuilderService.add_user_message(session, message)
 
-        extracted = WebsiteBuilderService.extract_business_details(
+        extracted = await WebsiteBuilderService.extract_business_details_smart(
             message,
-            session.collected_data
+            session.collected_data,
+            session.collected_data.get("onboarding_step", "business_details"),
         )
+        extracted_is_correction = bool(extracted.pop("_is_correction", False))
 
         for key, value in extracted.items():
             if value:
                 session.collected_data[key] = value
+
+        # Sync any extracted location/contact/tagline into industry_details for site generation
+        extra_context_parts = [
+            f"{lbl}: {session.collected_data[k]}"
+            for k, lbl in [("Location", "Location"), ("Phone", "Phone"), ("Email", "Email"), ("Tagline", "Tagline")]
+            if session.collected_data.get(k)
+        ]
+        if extra_context_parts and not session.collected_data.get("industry_details"):
+            session.collected_data["industry_details"] = " | ".join(extra_context_parts)
 
         step = session.collected_data.get(
             "onboarding_step",
@@ -1247,40 +1433,61 @@ class WebsiteBuilderService:
                 is_bad_cat = existing_cat in ["Hii", "Hi", "Hello", "Hey", "", None]
                 lower_m = message.lower().strip()
 
-                is_explicit_correction = any(w in lower_m for w in [
-                    "no", "not", "nahi", "actually", "galat", "wrong", "badal do", "instead", "nahi balki", "i meant"
-                ]) or any(lower_m.startswith(p) for p in [
+                is_explicit_correction = extracted_is_correction or bool(
+                    re.search(r"\b(?:no|not|nahi|nhi|actually|galat|wrong|badal do|instead|nahi balki|i meant)\b", lower_m)
+                ) or any(lower_m.startswith(p) for p in [
                     "i have a", "i run a", "we run a", "meri dukaan", "mera business", "humara business"
                 ])
 
                 if is_explicit_correction or is_bad_cat:
-                    cat_in_prod = WebsiteBuilderService.detect_business_category(message)
+                    cat_in_prod = extracted.get("Business Category") or WebsiteBuilderService.detect_business_category(message)
                     if cat_in_prod and (cat_in_prod != existing_cat or is_bad_cat):
                         session.collected_data["Business Category"] = cat_in_prod
-                        session.collected_data["sub_step"] = "products_services"
-                        ask_prod_msg = WebsiteBuilderService.get_localized_text(
-                            "got_category_ask_products",
-                            lang,
-                            category=cat_in_prod
-                        )
-                        await WebsiteBuilderService.reply(session, ask_prod_msg)
-                        await WebsiteBuilderService.save_session(session)
-                        return type("Result", (), {
-                            "message": session.messages[-1]["content"],
-                            "quick_actions": [],
-                            "session": session
-                        })
+                        if not extracted.get("Products/Services"):
+                            session.collected_data["sub_step"] = "products_services"
+                            ask_prod_msg = WebsiteBuilderService.get_localized_text(
+                                "got_category_ask_products",
+                                lang,
+                                category=cat_in_prod
+                            )
+                            await WebsiteBuilderService.reply(session, ask_prod_msg)
+                            await WebsiteBuilderService.save_session(session)
+                            return type("Result", (), {
+                                "message": session.messages[-1]["content"],
+                                "quick_actions": [],
+                                "session": session
+                            })
 
-                candidate = message.strip()
-                clean_prod = re.sub(
-                    r"^(i sell|we sell|selling|i offer|we offer|services are|products are|we do|i do|everything related to|everything related|hamare paas|hum bechte hain)\s+",
-                    "",
-                    candidate,
-                    flags=re.I
-                ).strip(" .")
-                products = clean_prod if clean_prod else candidate
+                if extracted.get("Products/Services"):
+                    products = str(extracted["Products/Services"]).strip(" .")
+                else:
+                    candidate = message.strip()
+                    clean_prod = re.sub(
+                        r"^(i sell|we sell|selling|i offer|we offer|services are|products are|we do|i do|everything related to|everything related|hamare paas|hum bechte hain)\s+",
+                        "",
+                        candidate,
+                        flags=re.I
+                    ).strip(" .")
+                    products = clean_prod if clean_prod else candidate
 
                 session.collected_data["Products/Services"] = products
+
+                # If user already gave Business Name in the same message (or earlier), jump to Step 3 directly
+                known_name = session.collected_data.get("Business Name")
+                if known_name:
+                    session.collected_data["onboarding_step"] = "design_choice"
+                    session.current_step = 3
+                    if session.collected_data.get("wants_fast_build"):
+                        return await WebsiteBuilderService.generate_website(session, user_id)
+                    meet_msg = WebsiteBuilderService.get_localized_text("nice_to_meet", lang, name=known_name)
+                    await WebsiteBuilderService.reply(session, meet_msg, options=WebsiteBuilderService._get_design_options(lang))
+                    await WebsiteBuilderService.save_session(session)
+                    return type("Result", (), {
+                        "message": session.messages[-1]["content"],
+                        "quick_actions": session.messages[-1].get("options", []),
+                        "session": session
+                    })
+
                 session.collected_data["onboarding_step"] = "business_name"
                 session.current_step = 2
 
@@ -1305,7 +1512,8 @@ class WebsiteBuilderService:
 
             else:
                 category = (
-                    WebsiteBuilderService.detect_business_category(message)
+                    extracted.get("Business Category")
+                    or WebsiteBuilderService.detect_business_category(message)
                     or session.collected_data.get("Business Category")
                 )
 
@@ -1314,7 +1522,8 @@ class WebsiteBuilderService:
                     await WebsiteBuilderService.reply(session, ask_cat_msg)
                 else:
                     session.collected_data["Business Category"] = category
-                    products = extracted.get("Products/Services")
+                    products = extracted.get("Products/Services") or session.collected_data.get("Products/Services")
+                    known_name = extracted.get("Business Name") or session.collected_data.get("Business Name")
 
                     if not products:
                         session.collected_data["sub_step"] = "products_services"
@@ -1324,6 +1533,15 @@ class WebsiteBuilderService:
                             category=category
                         )
                         await WebsiteBuilderService.reply(session, ask_prod_msg)
+                    elif known_name:
+                        session.collected_data["Products/Services"] = products
+                        session.collected_data["Business Name"] = known_name
+                        session.collected_data["onboarding_step"] = "design_choice"
+                        session.current_step = 3
+                        if session.collected_data.get("wants_fast_build"):
+                            return await WebsiteBuilderService.generate_website(session, user_id)
+                        meet_msg = WebsiteBuilderService.get_localized_text("nice_to_meet", lang, name=known_name)
+                        await WebsiteBuilderService.reply(session, meet_msg, options=WebsiteBuilderService._get_design_options(lang))
                     else:
                         session.collected_data["Products/Services"] = products
                         session.collected_data["onboarding_step"] = "business_name"
@@ -1335,10 +1553,8 @@ class WebsiteBuilderService:
         # STEP 2
         elif step == "business_name":
             msg_lower = message.lower().strip()
-            is_cat_phrase = any(
-                msg_lower.startswith(p) for p in [
-                    "no", "not", "nahi", "actually", "i mean", "badal", "wrong", "galat"
-                ]
+            is_cat_phrase = bool(
+                re.match(r"^(?:no|not|nahi|nhi|actually|i mean|badal|wrong|galat)\b", msg_lower)
             ) or any(
                 msg_lower.startswith(p) for p in [
                     "i run a", "i have a", "we run a", "meri dukaan", "mera business", "humara business"
@@ -1419,24 +1635,7 @@ class WebsiteBuilderService:
                 session.current_step = 3
 
                 meet_msg = WebsiteBuilderService.get_localized_text("nice_to_meet", lang, name=name)
-
-                if lang == "hinglish":
-                    design_options = [
-                        {"label": "✨ Recommend Designs", "action": "recommend"},
-                        {"label": "⚡ Direct Website Banao", "action": "build_directly"}
-                    ]
-                elif lang == "hi":
-                    design_options = [
-                        {"label": "✨ डिज़ाइन सुझाव देखें", "action": "recommend"},
-                        {"label": "⚡ सीधे वेबसाइट बनाएं", "action": "build_directly"}
-                    ]
-                else:
-                    design_options = [
-                        {"label": "✨ Recommend Designs", "action": "recommend"},
-                        {"label": "⚡ Build Directly", "action": "build_directly"}
-                    ]
-
-                await WebsiteBuilderService.reply(session, meet_msg, options=design_options)
+                await WebsiteBuilderService.reply(session, meet_msg, options=WebsiteBuilderService._get_design_options(lang))
 
         # STEP 3
         elif step == "design_choice":
@@ -2165,43 +2364,82 @@ class WebsiteBuilderService:
 
         service_tab_name = "Products" if any(w in category.lower() for w in ["shop", "store", "flower", "sweet", "boutique", "bakery", "jewel"]) else "Services"
 
-        # NOTE: Full prompt preserved but shortened here for brevity — the complete
-        # multi-page JSON schema prompt from the original file is unchanged.
         prompt = f"""
 Create a complete, modern, multi-page professional website for this business.
 
 BUSINESS NAME: {business_name}
 BUSINESS CATEGORY: {category}
-PRODUCTS/SERVICES: {offerings}
+PRODUCTS/SERVICES: {offerings or category}
 ADDITIONAL DETAILS: {details}
 CUSTOM PAGE CONTENT & STORY: {collected.get('custom_page_content', '')}
-SELECTED TEMPLATE: {collected.get('selected_template_name')}
+SELECTED TEMPLATE: {collected.get('selected_template_name') or f'{category} Modern Pro'}
 
 REQUIREMENTS:
 1. Multi-Page Architecture: Generate 4 distinct pages in the "pages" array:
    - "Home": Navbar, Hero, Stats, Features, About, Testimonials, FAQ, CTA, Footer.
    - "About": Navbar, About story, Features, Footer.
-   - "{service_tab_name}": Navbar, Products, Gallery, Footer.
+   - "{service_tab_name}": Navbar, Products/Services items, Gallery, Footer.
    - "Contact": Navbar, Contact, Footer.
-
-Return ONLY valid JSON with the exact structure described previously.
+2. Output strictly valid JSON matching this exact schema:
+{{
+  "pages": [
+    {{
+      "name": "Home",
+      "sections": [
+        {{"type": "navbar", "title": "{business_name}", "navigation": ["Home", "About", "{service_tab_name}", "Contact"]}},
+        {{"type": "hero", "title": "Compelling headline", "subtitle": "Clear value proposition", "cta": "Primary CTA", "secondary_cta": "Learn More", "image_prompt": "high quality {category} scene"}},
+        {{"type": "features", "title": "Why Choose Us", "subtitle": "Key strengths", "items": [{{"title": "Feature 1", "description": "Short detail"}}, {{"title": "Feature 2", "description": "Short detail"}}, {{"title": "Feature 3", "description": "Short detail"}}]}},
+        {{"type": "about", "title": "About {business_name}", "subtitle": "Our story", "description": "Authentic 2-3 sentence story", "image_prompt": "team or workspace for {category}"}},
+        {{"type": "contact", "title": "Get In Touch", "subtitle": "Reach out to us", "hours": "Mon - Sat: 9:00 AM - 8:00 PM"}},
+        {{"type": "footer", "title": "{business_name}"}}
+      ]
+    }},
+    {{
+      "name": "About",
+      "sections": [
+        {{"type": "navbar", "title": "{business_name}"}},
+        {{"type": "about", "title": "Our Mission", "description": "Company mission and expertise"}},
+        {{"type": "features", "title": "Our Core Values", "items": [{{"title": "Quality", "description": "Detail"}}, {{"title": "Trust", "description": "Detail"}}, {{"title": "Support", "description": "Detail"}}]}},
+        {{"type": "footer", "title": "{business_name}"}}
+      ]
+    }},
+    {{
+      "name": "{service_tab_name}",
+      "sections": [
+        {{"type": "navbar", "title": "{business_name}"}},
+        {{"type": "products", "title": "Our {service_tab_name}", "items": [{{"title": "Offering 1", "description": "Detail", "image_prompt": "{category} offering 1"}}, {{"title": "Offering 2", "description": "Detail", "image_prompt": "{category} offering 2"}}, {{"title": "Offering 3", "description": "Detail", "image_prompt": "{category} offering 3"}}]}},
+        {{"type": "footer", "title": "{business_name}"}}
+      ]
+    }},
+    {{
+      "name": "Contact",
+      "sections": [
+        {{"type": "navbar", "title": "{business_name}"}},
+        {{"type": "contact", "title": "Contact {business_name}", "subtitle": "We look forward to hearing from you", "hours": "Mon - Sat: 9:00 AM - 8:00 PM"}},
+        {{"type": "footer", "title": "{business_name}"}}
+      ]
+    }}
+  ]
+}}
 """
 
         try:
-            result = await ai.generate_json(
-                prompt,
-                system_prompt=(
-                    "You are a professional website designer and developer. "
-                    "Generate a complete multi-page website in JSON with Home, About, Services/Products, and Contact pages. "
-                    "Ensure every page has a proper navbar with business name and navigation links, an engaging hero section, and category-relevant content. "
-                    "Never invent factual business information."
+            result = await asyncio.wait_for(
+                ai.generate_json(
+                    prompt,
+                    system_prompt=(
+                        "You are a professional website designer and developer. "
+                        "Generate a complete multi-page website in valid JSON with Home, About, Services/Products, and Contact pages. "
+                        "Never invent fake phone numbers, addresses, or emails unless provided in ADDITIONAL DETAILS."
+                    ),
+                    temperature=0.3,
+                    max_tokens=3600,
                 ),
-                temperature=0.3,
-                max_tokens=8192
+                timeout=22.0,
             )
 
         except Exception:
-            logger.exception("Website generation failed; falling back to deterministic template")
+            logger.exception("Website generation failed or timed out; falling back to deterministic template")
             result = WebsiteBuilderService._create_fallback_website(
                 business_name=business_name,
                 category=category,
@@ -2212,8 +2450,14 @@ Return ONLY valid JSON with the exact structure described previously.
                 details=details
             )
 
-        if not isinstance(result, dict) or not result.get("pages"):
-            logger.warning("The AI returned an invalid website structure; falling back.")
+        has_valid_pages = (
+            isinstance(result, dict)
+            and isinstance(result.get("pages"), list)
+            and len(result["pages"]) > 0
+            and any(isinstance(p, dict) and isinstance(p.get("sections"), list) and len(p["sections"]) > 0 for p in result["pages"])
+        )
+        if not has_valid_pages:
+            logger.warning("The AI returned an invalid or empty pages structure; falling back.")
             result = WebsiteBuilderService._create_fallback_website(
                 business_name=business_name,
                 category=category,
@@ -2347,6 +2591,12 @@ Return ONLY valid JSON with the exact structure described previously.
             {"label": "🎨 Change Theme Color", "action": "open_theme_modal", "tab": "colors"},
             {"label": "🔤 Change Font Theme", "action": "open_theme_modal", "tab": "fonts"},
             {"label": "🔘 Change Button Colors", "action": "open_theme_modal", "tab": "buttons"}
+        ]
+
+        # Replace temporary "Creating your website..." status bubble with final completion reply
+        session.messages = [
+            m for m in (session.messages or [])
+            if m.get("type") != "generation_status"
         ]
 
         await WebsiteBuilderService.reply(

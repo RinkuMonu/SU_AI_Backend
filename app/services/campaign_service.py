@@ -284,3 +284,4 @@ Instructions:
             "businessId": business_id
         })
         return result.deleted_count > 0
+

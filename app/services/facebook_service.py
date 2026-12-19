@@ -25,7 +25,7 @@ from fastapi import HTTPException
 from bson import ObjectId
 
 from app.core.config import settings
-from app.services.instagram_service import encrypt_token, decrypt_token
+from app.services.instagram_service import encrypt_token, decrypt_token, safe_decrypt_token
 
 logger = logging.getLogger(__name__)
 
@@ -393,7 +393,27 @@ class FacebookService:
             {"$set": user_doc_update},
         )
 
-        # 3. If Instagram business account is linked, also sync with instagram_connections
+        # 3. Sync facebook_connections collection (authoritative for social connectivity status)
+        fb_conn_doc = {
+            "user_id": user_id,
+            "platform": "facebook",
+            "fb_page_id": primary_page.get("page_id") or "",
+            "account_id": primary_page.get("page_id") or "",
+            "fb_page_name": primary_page.get("page_name") or "Facebook Page",
+            "account_name": primary_page.get("page_name") or "Facebook Page",
+            "account_type": "PAGE",
+            "encrypted_access_token": encrypted_page_token,
+            "encrypted_user_access_token": encrypted_token,
+            "connected": True,
+            "updated_at": now,
+        }
+        await db["facebook_connections"].update_one(
+            {"user_id": user_id, "platform": "facebook"},
+            {"$set": fb_conn_doc, "$setOnInsert": {"created_at": now}},
+            upsert=True,
+        )
+
+        # 4. If Instagram business account is linked, also sync with instagram_connections
         if ig:
             ig_token = ig.get("page_access_token") or access_token
             ig_conn = {
@@ -407,14 +427,19 @@ class FacebookService:
                 "encrypted_access_token": encrypt_token(ig_token),
                 "connected": True,
                 "linked_page_id": ig.get("linked_page_id"),
-                "created_at": now,
                 "updated_at": now,
             }
             await db["instagram_connections"].update_one(
                 {"user_id": user_id, "platform": "instagram"},
-                {"$set": ig_conn},
+                {"$set": ig_conn, "$setOnInsert": {"created_at": now}},
                 upsert=True,
             )
+
+        try:
+            from app.services.social_connectivity_service import sync_business_social_status
+            await sync_business_social_status(db, user_id)
+        except Exception as sync_err:
+            logger.warning(f"sync_business_social_status notice: {sync_err}")
 
         return {
             "facebook_connected": True,
@@ -445,16 +470,35 @@ class FacebookService:
             or await db["businesses"].find_one({"$or": business_query_or})
         )
         if not business or not business.get("fb_connected", False):
+            # Check facebook_connections collection
+            fb_conn = await db["facebook_connections"].find_one(
+                {"user_id": user_id, "platform": "facebook", "connected": True}
+            )
+            if fb_conn:
+                page_tok = safe_decrypt_token(fb_conn.get("encrypted_access_token") or fb_conn.get("access_token"))
+                user_tok = safe_decrypt_token(fb_conn.get("encrypted_user_access_token")) or page_tok
+                return {
+                    "connected": True,
+                    "fb_page_id": fb_conn.get("fb_page_id") or fb_conn.get("account_id"),
+                    "fb_page_name": fb_conn.get("fb_page_name") or fb_conn.get("account_name"),
+                    "page_access_token": page_tok,
+                    "user_access_token": user_tok,
+                    "pages": [],
+                    "instagram_business_account": None,
+                }
+
             # Check users collection fallback
             oid = ObjectId(user_id) if ObjectId.is_valid(user_id) else user_id
             user_doc = await db["users"].find_one({"_id": oid})
             if user_doc and user_doc.get("facebook_connected"):
+                page_tok = safe_decrypt_token(user_doc.get("fb_page_access_token") or user_doc.get("facebook_access_token"))
+                user_tok = safe_decrypt_token(user_doc.get("facebook_access_token")) or page_tok
                 return {
                     "connected": True,
                     "fb_page_id": user_doc.get("fb_page_id"),
                     "fb_page_name": user_doc.get("fb_page_name"),
-                    "page_access_token": user_doc.get("fb_page_access_token") or user_doc.get("facebook_access_token"),
-                    "user_access_token": user_doc.get("facebook_access_token"),
+                    "page_access_token": page_tok,
+                    "user_access_token": user_tok,
                     "pages": [],
                     "instagram_business_account": None,
                 }
@@ -467,12 +511,22 @@ class FacebookService:
                 "username": business.get("ig_username"),
             }
 
+        page_tok = safe_decrypt_token(
+            business.get("fb_page_access_token")
+            or business.get("fb_access_token")
+            or business.get("fb_access_token_encrypted")
+        )
+        user_tok = safe_decrypt_token(
+            business.get("fb_user_access_token")
+            or business.get("fb_user_access_token_encrypted")
+        )
+
         return {
             "connected": True,
             "fb_page_id": business.get("fb_page_id"),
             "fb_page_name": business.get("fb_page_name"),
-            "page_access_token": business.get("fb_page_access_token") or business.get("fb_access_token"),
-            "user_access_token": business.get("fb_user_access_token"),
+            "page_access_token": page_tok,
+            "user_access_token": user_tok,
             "pages": business.get("fb_pages", []),
             "instagram_business_account": ig_account,
         }
@@ -499,17 +553,30 @@ class FacebookService:
             await db["businesses"].find_one({"$or": business_query_or, "fb_connected": True})
             or await db["businesses"].find_one({"$or": business_query_or})
         )
-        if business and business.get("fb_page_access_token"):
-            return business["fb_page_access_token"]
-        if business and business.get("fb_access_token"):
-            return business["fb_access_token"]
-        if business and business.get("fb_access_token_encrypted"):
-            return decrypt_token(business["fb_access_token_encrypted"])
+        for raw in (
+            business.get("fb_page_access_token") if business else None,
+            business.get("fb_access_token") if business else None,
+            business.get("fb_access_token_encrypted") if business else None,
+        ):
+            tok = safe_decrypt_token(raw)
+            if tok:
+                return tok
+
+        fb_conn = await db["facebook_connections"].find_one(
+            {"user_id": user_id, "platform": "facebook", "connected": True}
+        )
+        if fb_conn:
+            tok = safe_decrypt_token(fb_conn.get("encrypted_access_token") or fb_conn.get("access_token"))
+            if tok:
+                return tok
 
         oid = ObjectId(user_id) if ObjectId.is_valid(user_id) else user_id
         user_doc = await db["users"].find_one({"_id": oid})
-        if user_doc and user_doc.get("facebook_access_token"):
-            return decrypt_token(user_doc["facebook_access_token"])
+        if user_doc:
+            for raw in (user_doc.get("fb_page_access_token"), user_doc.get("facebook_access_token")):
+                tok = safe_decrypt_token(raw)
+                if tok:
+                    return tok
 
         raise HTTPException(status_code=400, detail="Facebook is not connected for this account.")
 
@@ -711,19 +778,21 @@ class FacebookService:
 
         if business:
             fb_page_id = business.get("fb_page_id")
-            fb_page_token = business.get("fb_page_access_token") or business.get("fb_access_token")
-            if not fb_page_token and business.get("fb_access_token_encrypted"):
-                fb_page_token = decrypt_token(business["fb_access_token_encrypted"])
+            fb_page_token = safe_decrypt_token(
+                business.get("fb_page_access_token")
+                or business.get("fb_access_token")
+                or business.get("fb_access_token_encrypted")
+            )
 
         if not fb_page_token or not fb_page_id:
             oid = ObjectId(user_id) if ObjectId.is_valid(user_id) else user_id
             user_doc = await db["users"].find_one({"_id": oid})
             if user_doc:
                 fb_page_id = fb_page_id or user_doc.get("fb_page_id")
-                if user_doc.get("fb_page_access_token"):
-                    fb_page_token = decrypt_token(user_doc["fb_page_access_token"])
-                elif user_doc.get("facebook_access_token"):
-                    fb_page_token = decrypt_token(user_doc["facebook_access_token"])
+                if not fb_page_token:
+                    fb_page_token = safe_decrypt_token(
+                        user_doc.get("fb_page_access_token") or user_doc.get("facebook_access_token")
+                    )
 
         # Fallback to facebook_connections collection
         if not fb_page_token or not fb_page_id:
@@ -737,12 +806,11 @@ class FacebookService:
             })
             if fb_conn:
                 fb_page_id = fb_page_id or fb_conn.get("fb_page_id") or fb_conn.get("account_id")
-                if fb_conn.get("encrypted_access_token"):
-                    fb_page_token = fb_page_token or decrypt_token(fb_conn["encrypted_access_token"])
-                elif fb_conn.get("access_token"):
-                    fb_page_token = fb_page_token or fb_conn["access_token"]
-                elif fb_conn.get("fb_page_access_token"):
-                    fb_page_token = fb_page_token or decrypt_token(fb_conn["fb_page_access_token"])
+                fb_page_token = fb_page_token or safe_decrypt_token(
+                    fb_conn.get("encrypted_access_token")
+                    or fb_conn.get("access_token")
+                    or fb_conn.get("fb_page_access_token")
+                )
 
         if not fb_page_token or not fb_page_id:
             raise HTTPException(
@@ -781,7 +849,9 @@ class FacebookService:
 
         async with httpx.AsyncClient(timeout=30.0) as client:
             # 1. Automatically resolve real Page Access Token from /me/accounts if token is user token or page token missing
-            user_token_candidate = (business and business.get("fb_user_access_token")) or fb_page_token
+            user_token_candidate = safe_decrypt_token(
+                (business and (business.get("fb_user_access_token") or business.get("fb_user_access_token_encrypted")))
+            ) or fb_page_token
             if user_token_candidate and user_token_candidate not in ("DEMO_FB_ACCESS_TOKEN", "DEMO_MODE"):
                 try:
                     acc_res = await client.get(
@@ -804,19 +874,33 @@ class FacebookService:
                             if matched_acc.get("access_token"):
                                 fb_page_token = matched_acc["access_token"]
                                 logger.info(f"Resolved valid Page Access Token for Facebook Page '{matched_acc.get('name')}' ({fb_page_id})")
-                                if business:
-                                    try:
-                                        await db["businesses"].update_one(
-                                            {"$or": business_query_or},
-                                            {"$set": {
-                                                "fb_page_id": fb_page_id,
-                                                "fb_page_name": matched_acc.get("name"),
-                                                "fb_page_access_token": fb_page_token,
-                                                "fb_access_token": fb_page_token,
-                                            }}
-                                        )
-                                    except Exception:
-                                        pass
+                                enc_page_tok = encrypt_token(fb_page_token)
+                                try:
+                                    await db["businesses"].update_many(
+                                        {"$or": business_query_or},
+                                        {"$set": {
+                                            "fb_page_id": fb_page_id,
+                                            "fb_page_name": matched_acc.get("name"),
+                                            "fb_page_access_token": fb_page_token,
+                                            "fb_access_token": fb_page_token,
+                                            "fb_access_token_encrypted": enc_page_tok,
+                                            "fb_connected": True,
+                                        }}
+                                    )
+                                    await db["facebook_connections"].update_one(
+                                        {"user_id": str(user_id), "platform": "facebook"},
+                                        {"$set": {
+                                            "fb_page_id": fb_page_id,
+                                            "account_id": fb_page_id,
+                                            "fb_page_name": matched_acc.get("name"),
+                                            "account_name": matched_acc.get("name"),
+                                            "encrypted_access_token": enc_page_tok,
+                                            "connected": True,
+                                            "updated_at": datetime.now(timezone.utc),
+                                        }}
+                                    )
+                                except Exception:
+                                    pass
                 except Exception as acc_e:
                     logger.warning(f"Could not auto-fetch Page token from accounts: {acc_e}")
 

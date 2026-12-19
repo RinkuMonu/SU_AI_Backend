@@ -15,8 +15,9 @@ def build_post_prompt(
     content_type: str = "post",
 ) -> str:
     biz_context = ""
-    # Include business info if available
-    if business and business.get("name"):
+    # Include business info unless user wrote a standalone custom prompt with Brand Kit OFF and no selected product
+    has_standalone_prompt = bool((additional_instruction or "").strip()) and not use_brand_kit and not (product and (product.get("name") or product.get("description")))
+    if business and business.get("name") and not has_standalone_prompt:
         biz_context = f"""BUSINESS DETAILS:
 - Name: {business.get('name', 'Our Brand')}
 - Industry: {business.get('industry', 'Retail')}
@@ -181,7 +182,7 @@ The user uploaded actual product/reference images.{subject_info}
         "#relevantHashtag5"
     ],
     "creative_direction": "Brief description of the visual scene and mood",
-    "image_prompt": "Raw authentic 35mm photograph of {extracted_subject or product.get('name', 'authentic Indian person')}, {extracted_traits or ''}, authentic South Asian Indian facial features, natural warm wheatish Indian skin tone, dark brown eyes, realistic human skin pores and authentic textures, 8k resolution, true-to-life documentary photography, strictly no Chinese face, no East Asian face, no Caucasian face, no porcelain doll skin, no anime, no cartoon, no 3d render, no illustration, no drawing, no CGI, no watermark."
+    "image_prompt": "Commercial photograph or creative visual accurately depicting {extracted_subject or product.get('name') or (additional_instruction[:120] if additional_instruction else 'the featured product')}, {extracted_traits or ''}, natural lighting, authentic textures, 8k resolution, crisp composition, no watermark."
 }}"""
 
     return f"""You are a {type_role}.
@@ -205,12 +206,12 @@ Generate the complete content package. Return ONLY valid JSON in this exact stru
 
 Guidelines & Rules:
 1. Make the copy lively, persuasive, and tailored to the requested mood, product, and campaign objective ({objective}).
-2. Directly incorporate the product's actual name, key features, pricing/offer, and benefits into the copy.
+2. When a product is selected, incorporate its actual name, features, pricing/offer, and benefits into the copy. When NO product is selected and a USER INSTRUCTION / CREATIVE PROMPT is provided, treat the USER INSTRUCTION as the 100% primary topic and NEVER inject unrelated default business/industry words (like "Retail", "My Business", or unrelated store items) into the copy or image_prompt.
 3. Follow the brand tone and keep the copy suitable for {platform}. Make the CTA relevant and actionable.
 4. Do not invent contradictory product specifications. Use only the provided product information.
 5. If multiple products are provided, find a creative way to feature all of them or highlight their synergy.
-6. The image_prompt must describe a single real-life, photorealistic photograph of the primary subject {subject_instruction}.
-7. ETHNICITY MANDATE: When human beings, models, portraits, or festival celebrations (like Holi, Diwali, weddings, fashion) are depicted, they MUST have authentic Indian faces (natural South Asian facial features, authentic warm Indian skin tone, natural dark hair and eyes).
-8. Strictly forbid any Chinese faces, East Asian facial features, Caucasian faces, porcelain doll faces, anime, cartoon, illustration, painting, 3D CGI or fantasy styling.
+6. The image_prompt MUST accurately reflect the exact visual subject, scene, objects, lighting, and styling requested in USER INSTRUCTION / CREATIVE PROMPT (and reference subject {subject_instruction} if provided). Never invent unrelated objects or drop explicit visual details from the user's prompt.
+7. ETHNICITY GUIDELINE: ONLY when human beings, models, portraits, or festival celebrations (like Holi, Diwali, weddings, fashion) are depicted (and no other appearance is requested), depict natural South Asian / Indian features accurately. Do NOT insert people when the user only requested a product, object, landscape, or non-human scene.
+8. Keep visuals ultra-clean, crisp, cohesive, and free of any watermarks, garbled text, or unrelated props.
 9. Output STRICTLY JSON without any conversational text or markdown code fence headers.
 """

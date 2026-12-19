@@ -336,6 +336,16 @@ async def generate_photoshoot(
         custom_prompt=payload.custom_prompt,
         image_count=payload.image_count,
     )
+    from app.services.notification_helper import notify_user
+    target_url = "/ai-photoshoot/avatar" if payload.use_model else "/ai-photoshoot/product"
+    await notify_user(
+        user_id=user_id,
+        notif_type="ai_photoshoot",
+        title="AI Photoshoot Started",
+        message=f"Your {'AI Avatar' if payload.use_model else 'Product'} photoshoot ({payload.image_count} images) is generating.",
+        action_url=target_url,
+        db=db,
+    )
     return PhotoshootGenerateResponse(**_serialize_mongo(result))
 
 

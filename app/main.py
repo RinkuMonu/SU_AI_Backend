@@ -15,18 +15,17 @@ from fastapi.staticfiles import StaticFiles
 ENCODERS_BY_TYPE[ObjectId] = str
 
 from app.core.config import settings
-from app.core.database import connect_to_mongo, close_mongo_connection, init_db_indexes
+from app.core.database import connect_to_mongo, close_mongo_connection, init_db_indexes, ensure_default_admin
 from app.services.scheduler_service import scheduler_service
 from app.api.api_router import api_router
 from app.api.endpoints import content, insights, messages, reviews, social
-from app.api.endpoints.reel import router as reel_router, reels_router
+from app.api.endpoints.reel import router as reel_router
 from app.api.endpoints.credits import router as credits_router
-from app.api.endpoints.subscription import router as subscription_router
 from app.api.endpoints.festivals import router as festivals_router
 from app.api.endpoints.agent import router as agent_router
 from app.api.endpoints.fashion import router as fashion_router
-from app.api.endpoints.instagram import router as instagram_router
-from app.api.endpoints.facebook import router as facebook_router
+from app.api.endpoints.instagram import router as instagram_router, legacy_router as instagram_legacy_router
+from app.api.endpoints.facebook import router as facebook_router, legacy_router as facebook_legacy_router
 from app.api.endpoints.linkedin import router as linkedin_router
 from app.api.endpoints.brand import router as brand_router
 from app.api.endpoints.influencers import router as influencers_router
@@ -53,6 +52,7 @@ async def lifespan(app: FastAPI):
     # Startup
     connect_to_mongo()
     await init_db_indexes()
+    await ensure_default_admin()
     await scheduler_service.start()
     yield
     # Shutdown
@@ -114,23 +114,39 @@ app.add_middleware(
     expose_headers=["*"],
 )
 
-@app.middleware("http")
-async def add_vary_origin_header(request: Request, call_next):
-    response = await call_next(request)
-    if "Vary" in response.headers:
-        if "Origin" not in response.headers["Vary"]:
-            response.headers["Vary"] = response.headers["Vary"] + ", Origin"
-    else:
-        response.headers["Vary"] = "Origin"
-    return response
+class _ResponseHeadersMiddleware:
+    """Pure ASGI middleware to attach Vary: Origin and Private Network Access headers without BaseHTTPMiddleware overhead."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        req_headers = dict(scope.get("headers") or [])
+        wants_pna = req_headers.get(b"access-control-request-private-network") == b"true"
+
+        async def send_wrapper(message):
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers") or [])
+                vary_idx = next((i for i, (k, _) in enumerate(headers) if k.lower() == b"vary"), None)
+                if vary_idx is not None:
+                    existing_vary = headers[vary_idx][1].decode("latin-1")
+                    if "Origin" not in existing_vary:
+                        headers[vary_idx] = (headers[vary_idx][0], f"{existing_vary}, Origin".encode("latin-1"))
+                else:
+                    headers.append((b"vary", b"Origin"))
+                if wants_pna:
+                    headers.append((b"access-control-allow-private-network", b"true"))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 
-@app.middleware("http")
-async def add_private_network_access_header(request: Request, call_next):
-    response = await call_next(request)
-    if request.headers.get("access-control-request-private-network") == "true":
-        response.headers["Access-Control-Allow-Private-Network"] = "true"
-    return response
+app.add_middleware(_ResponseHeadersMiddleware)
 
 
 @app.exception_handler(PyMongoError)
@@ -160,22 +176,20 @@ async def openai_service_exception_handler(request: Request, exc: OpenAIServiceE
 
 # Register all application routers
 app.include_router(api_router, prefix="/api/v1")
+app.include_router(reel_router)
 app.include_router(content.router)
 app.include_router(social.router)
 app.include_router(social.api_social_router, include_in_schema=False)
 app.include_router(insights.router, prefix="/api/v1/insights", tags=["Insights"])
 app.include_router(messages.router, prefix="/api/v1/messages", tags=["Messages"])
 app.include_router(reviews.router, prefix="/api/v1/reviews", tags=["Reviews"])
-app.include_router(reel_router)
-app.include_router(reels_router)
 app.include_router(credits_router)
-app.include_router(subscription_router)
 app.include_router(festivals_router, prefix="/api/v1")
 app.include_router(agent_router, prefix="/api/v1")
 app.include_router(fashion_router)
-app.include_router(instagram_router, prefix="/api/instagram")
+app.include_router(instagram_legacy_router, prefix="/api/instagram", include_in_schema=False)
 app.include_router(instagram_router, prefix="/api/v1/instagram")
-app.include_router(facebook_router, prefix="/api/facebook")
+app.include_router(facebook_legacy_router, prefix="/api/facebook", include_in_schema=False)
 app.include_router(facebook_router, prefix="/api/v1/facebook")
 app.include_router(linkedin_router, prefix="/api/linkedin", include_in_schema=False)
 app.include_router(brand_router, prefix="/api/brands", tags=["Brand Kit"], include_in_schema=False)

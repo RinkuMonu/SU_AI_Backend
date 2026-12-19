@@ -23,18 +23,83 @@ FORBIDDEN_KEYWORDS_MAP = {
 FESTIVAL_KEYWORDS = ["diwali", "diya", "diyas", "rangoli", "firecrackers", "patakhe", "holi", "eid", "christmas", "santa"]
 
 
-def validate_and_sanitize_storyboard(script: ReelScript, product: dict, festival_theme: str = "none") -> ReelScript:
+def _normalize_scene_durations(script: ReelScript, target_duration: int) -> ReelScript:
     """
-    Validates every scene against the locked product context and requested festival theme.
-    Corrects any scene contamination before it can reach the video generator.
+    Guarantees that sum(sc.duration_seconds) equals the user's exact selected target_duration
+    (e.g., 15s, 30s, 45s) regardless of how many scenes the LLM emitted.
+    """
+    target = max(5, int(target_duration or 15))
+    scenes = list(script.scenes or [])
+    if not scenes:
+        return script
+
+    raw_durs = [max(1, int(getattr(sc, "duration_seconds", 4) or 4)) for sc in scenes]
+    total_raw = sum(raw_durs)
+
+    if total_raw <= 0:
+        base = target // len(scenes)
+        scaled = [max(2, base) for _ in scenes]
+    else:
+        scaled = [max(2, int(round((d / total_raw) * target))) for d in raw_durs]
+
+    diff = target - sum(scaled)
+    idx = 0
+    while diff != 0 and scenes:
+        pos = idx % len(scaled)
+        if diff > 0:
+            scaled[pos] += 1
+            diff -= 1
+        elif scaled[pos] > 2:
+            scaled[pos] -= 1
+            diff += 1
+        else:
+            # Safety guard if min-2 floor prevents shrinking all scenes
+            break
+        idx += 1
+
+    # If target < 2 * len(scenes), allow 1s scenes cleanly
+    if sum(scaled) != target:
+        diff = target - sum(scaled)
+        pos = 0
+        while diff != 0 and pos < len(scaled) * 4:
+            p = pos % len(scaled)
+            if diff > 0:
+                scaled[p] += 1
+                diff -= 1
+            elif scaled[p] > 1:
+                scaled[p] -= 1
+                diff += 1
+            pos += 1
+
+    for sc, dur in zip(scenes, scaled):
+        sc.duration_seconds = dur
+
+    script.duration_seconds = sum(scaled)
+    script.scenes = scenes
+    return script
+
+
+def validate_and_sanitize_storyboard(
+    script: ReelScript,
+    product: dict,
+    festival_theme: str = "none",
+    generation_mode: str = "product",
+    aspect_ratio: str = "9:16"
+) -> ReelScript:
+    """
+    Validates every scene against the locked product/prompt context and requested festival theme.
     """
     prod_name = product.get("name", "Product")
     prod_cat = product.get("category", "")
     prod_desc = product.get("description", "")
     domain = detect_product_domain(prod_name, prod_cat, prod_desc)
     forbidden_words = FORBIDDEN_KEYWORDS_MAP.get(domain, [])
+    ar_label = {"1:1": "1:1 square", "16:9": "16:9 widescreen", "4:5": "4:5 portrait", "9:16": "9:16 vertical"}.get(
+        (aspect_ratio or "9:16").strip(), "9:16 vertical"
+    )
 
     is_festival_allowed = bool(festival_theme and festival_theme.lower() not in ["none", "null", "false", ""])
+    is_custom_prompt = (generation_mode or "product").lower() in ("prompt", "veo")
 
     script.primary_product = prod_name
     script.product_category = prod_cat
@@ -45,23 +110,24 @@ def validate_and_sanitize_storyboard(script: ReelScript, product: dict, festival
         voice_text = (sc.voiceover or "").lower()
         veo_text = (sc.veo_prompt or "").lower()
 
-        # Check for cross-category contamination
-        has_forbidden_category = any(fw in visual_text or fw in voice_text or fw in veo_text for fw in forbidden_words)
-        
-        # Check for unrequested festival contamination
+        has_forbidden_category = False if is_custom_prompt else any(
+            fw in visual_text or fw in voice_text or fw in veo_text for fw in forbidden_words
+        )
+
         has_unrequested_festival = False
-        if not is_festival_allowed:
-            has_unrequested_festival = any(fk in visual_text or fk in voice_text or fk in veo_text for fk in FESTIVAL_KEYWORDS)
+        if not is_festival_allowed and not is_custom_prompt:
+            has_unrequested_festival = any(
+                fk in visual_text or fk in voice_text or fk in veo_text for fk in FESTIVAL_KEYWORDS
+            )
 
         if has_forbidden_category or has_unrequested_festival:
             logger.warning(
                 f"Scene {sc.scene_number} violated product context rules (forbidden_cat={has_forbidden_category}, "
                 f"unrequested_fest={has_unrequested_festival}). Sanitizing scene to lock on '{prod_name}'."
             )
-            # Recondition visual and prompts strictly to the target product
             sc.visual = f"Cinematic detailed showcase of {prod_name}, highlighting authentic features and premium design in a professional studio setting."
             sc.veo_prompt = (
-                f"Photorealistic 9:16 vertical commercial advertisement of {prod_name}, "
+                f"Photorealistic {ar_label} commercial advertisement of {prod_name}, "
                 f"cinematic studio lighting, smooth camera movement, highly detailed surface texture."
             )
             sc.negative_prompt = (
@@ -190,7 +256,8 @@ class ReelScriptService:
         additional_instruction: str = None,
         generation_mode: str = "product",
         festival_theme: str = "none",
-        use_brand_kit: bool = False
+        use_brand_kit: bool = False,
+        aspect_ratio: str = "9:16"
     ) -> ReelScript:
         prompt = get_reel_script_prompt(
             product=product,
@@ -204,19 +271,20 @@ class ReelScriptService:
             additional_instruction=additional_instruction,
             generation_mode=generation_mode,
             festival_theme=festival_theme,
-            use_brand_kit=use_brand_kit
+            use_brand_kit=use_brand_kit,
+            aspect_ratio=aspect_ratio
         )
         
         system_prompt = (
             "You are a professional commercial film director and storyboard producer. "
-            "Lock all creative output exclusively to the specified product. Output only valid JSON."
+            "Follow the exact requested prompt, framing aspect ratio, and scene duration sum. Output only valid JSON."
         )
         
         try:
             response = await self.provider.generate_text(
                 prompt=prompt,
                 system_prompt=system_prompt,
-                temperature=0.7,
+                temperature=0.65,
                 response_format={"type": "json_object"},
                 max_tokens=3000
             )
@@ -229,8 +297,11 @@ class ReelScriptService:
             # Validate with Pydantic
             script = ReelScript(**parsed_json)
 
-            # Enforce Product Context Storyboard Validation
-            script = validate_and_sanitize_storyboard(script, product, festival_theme)
+            # Enforce Product/Prompt Context Validation & exact target duration sum
+            script = validate_and_sanitize_storyboard(
+                script, product, festival_theme, generation_mode=generation_mode, aspect_ratio=aspect_ratio
+            )
+            script = _normalize_scene_durations(script, int(duration or 15))
 
             return script
             

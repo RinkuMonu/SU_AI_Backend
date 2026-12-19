@@ -83,6 +83,28 @@ def decrypt_token(encrypted_str: str) -> str:
     return decrypted.decode("utf-8")
 
 
+def safe_decrypt_token(value: Optional[str]) -> str:
+    """
+    Safely decrypt an encrypted token, or return it as-is if it is already
+    a plaintext Meta/Demo token (e.g. starts with EAA, IG, ig_, DEMO_).
+    Returns empty string if decryption fails.
+    """
+    if not value or not isinstance(value, str):
+        return ""
+    stripped = value.strip()
+    if not stripped:
+        return ""
+    if stripped.startswith(("EAA", "IG", "ig_", "DEMO_")):
+        return stripped
+    try:
+        decrypted = decrypt_token(stripped)
+        if decrypted and not decrypted.startswith("Error"):
+            return decrypted
+    except Exception:
+        pass
+    return ""
+
+
 # ──────────────────────────────────────────────
 # Instagram API Service
 # ──────────────────────────────────────────────
@@ -577,14 +599,14 @@ class InstagramService:
             except Exception as e:
                 logger.warning(f"Facebook Graph /me/accounts check: {e}")
 
-            # 3. Third check: Facebook /me with accounts and direct instagram_business_account
+            # 3. Third check: Facebook /me (first without 'accounts' so Page Access Tokens don't 400)
             try:
                 fb_me_url = f"{FB_API_BASE}/{api_version}/me"
                 res = await client.get(
                     fb_me_url,
                     params={
                         "access_token": access_token,
-                        "fields": "id,name,category,instagram_business_account{id,username,name,profile_picture_url,followers_count,media_count},accounts{id,name,access_token,instagram_business_account{id,username,name,profile_picture_url,followers_count,media_count}}",
+                        "fields": "id,name,instagram_business_account{id,username,name,profile_picture_url,followers_count,media_count}",
                     }
                 )
                 if res.status_code == 200:
@@ -605,7 +627,18 @@ class InstagramService:
                             "page_id": me_data.get("id"),
                             "page_name": me_data.get("name"),
                         }
-                    for page in me_data.get("accounts", {}).get("data", []):
+
+                # Fallback for User Access Tokens: query accounts edge on /me
+                res_acc = await client.get(
+                    fb_me_url,
+                    params={
+                        "access_token": access_token,
+                        "fields": "id,name,accounts{id,name,access_token,instagram_business_account{id,username,name,profile_picture_url,followers_count,media_count}}",
+                    }
+                )
+                if res_acc.status_code == 200:
+                    me_acc_data = res_acc.json()
+                    for page in me_acc_data.get("accounts", {}).get("data", []):
                         if "instagram_business_account" in page and page["instagram_business_account"]:
                             ig_acc = page["instagram_business_account"]
                             ig_id = str(ig_acc.get("id", ""))
@@ -878,9 +911,9 @@ class InstagramService:
             try:
                 decrypted_tok = None
                 if conn.get("encrypted_access_token"):
-                    decrypted_tok = decrypt_token(conn["encrypted_access_token"])
+                    decrypted_tok = safe_decrypt_token(conn["encrypted_access_token"])
                 elif conn.get("ig_access_token"):
-                    decrypted_tok = conn["ig_access_token"]
+                    decrypted_tok = safe_decrypt_token(conn["ig_access_token"])
                 if decrypted_tok and not decrypted_tok.startswith("Error"):
                     resolved_id, _ = await InstagramService.resolve_instagram_business_id(
                         access_token=decrypted_tok,
@@ -948,14 +981,13 @@ class InstagramService:
         """Get decrypted Instagram access token. Server-side only."""
         conn = await InstagramService.get_connection(db, user_id)
         if conn and conn.get("encrypted_access_token"):
-            try:
-                decrypted = decrypt_token(conn["encrypted_access_token"])
-                if decrypted and not decrypted.startswith("Error"):
-                    return decrypted
-            except Exception as e:
-                logger.warning(f"Could not decrypt token from connection: {e}")
+            tok = safe_decrypt_token(conn["encrypted_access_token"])
+            if tok:
+                return tok
         if conn and conn.get("ig_access_token"):
-            return conn["ig_access_token"]
+            tok = safe_decrypt_token(conn["ig_access_token"])
+            if tok:
+                return tok
 
         # Check businesses collection
         business_query_or = [
@@ -975,16 +1007,17 @@ class InstagramService:
             ])
         business = await db["businesses"].find_one({"$or": business_query_or, "ig_connected": True})
         if business and business.get("ig_access_token"):
-            return business["ig_access_token"]
+            tok = safe_decrypt_token(business["ig_access_token"])
+            if tok:
+                return tok
 
         # Check users collection
         oid = ObjectId(user_id) if ObjectId.is_valid(user_id) else user_id
         user_doc = await db["users"].find_one({"_id": oid})
         if user_doc and user_doc.get("instagram_access_token"):
-            try:
-                return decrypt_token(user_doc["instagram_access_token"])
-            except Exception as e:
-                logger.warning(f"Could not decrypt token from users: {e}")
+            tok = safe_decrypt_token(user_doc["instagram_access_token"])
+            if tok:
+                return tok
 
         if InstagramService.is_demo_mode():
             return "DEMO_IG_ACCESS_TOKEN"
