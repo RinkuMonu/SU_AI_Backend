@@ -513,7 +513,7 @@ class ImageGenerator:
                     )
                     edit_prompt = (
                         f"{multi_note}Strictly preserve the exact physical products, logos, objects, shapes, labels, colors, and visual identities shown in the attached reference images without replacing them. "
-                        f"Stage and compose them in the scene requested here: {prompt}"
+                        f"Faithfully execute EVERY scene detail, prop, background, text/offer, color, person, and styling requested here while enhancing lighting and commercial polish: {prompt}"
                     )
                     logger.info(
                         f"Attempting OpenAI image edit with {len(ref_payloads)} pinned reference image(s) "
@@ -575,6 +575,12 @@ class ImageGenerator:
                         except Exception as crop_err:
                             logger.warning(f"4:5 crop notice: {crop_err}")
                     logger.info(f"Successfully saved OpenAI base64 image ({len(b64_bytes)} bytes) to {local_path}")
+                    if "uploads" in local_path.replace("\\", "/"):
+                        try:
+                            from app.services.media_store import save_file_to_db
+                            await save_file_to_db(local_path, content_type="image/jpeg")
+                        except Exception:
+                            pass
                     return local_path
 
 

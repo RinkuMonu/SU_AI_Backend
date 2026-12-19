@@ -228,6 +228,12 @@ class VideoComposer:
         if not image_url_or_path:
             return self._find_fallback_image(product_name)
         
+        if "uploads/" in image_url_or_path:
+            from app.services.media_store import restore_media_from_db
+            restored = await restore_media_from_db(image_url_or_path)
+            if restored and os.path.exists(restored):
+                return restored
+
         clean_path = image_url_or_path.lstrip("/\\")
         if os.path.exists(clean_path):
             return clean_path

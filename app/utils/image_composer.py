@@ -119,6 +119,9 @@ class ImageComposer:
             if "uploads/" in clean_base:
                 rel = clean_base.split("uploads/")[-1].split("?")[0]
                 loc = os.path.join(os.getcwd(), "uploads", rel)
+                if not os.path.exists(loc):
+                    from app.services.media_store import restore_media_from_db
+                    await restore_media_from_db(rel)
                 if os.path.exists(loc):
                     base_img = Image.open(loc).convert("RGBA")
 
@@ -138,6 +141,9 @@ class ImageComposer:
             if "uploads/" in clean_logo:
                 rel = clean_logo.split("uploads/")[-1].split("?")[0]
                 loc = os.path.join(os.getcwd(), "uploads", rel)
+                if not os.path.exists(loc):
+                    from app.services.media_store import restore_media_from_db
+                    await restore_media_from_db(rel)
                 if os.path.exists(loc):
                     logo_img = Image.open(loc).convert("RGBA")
 
@@ -182,6 +188,9 @@ class ImageComposer:
             out_filename = f"post_brand_{uuid.uuid4().hex[:12]}.jpg"
             out_path = os.path.join(save_dir, out_filename)
             final_img.save(out_path, "JPEG", quality=92)
+
+            from app.services.media_store import save_file_to_db
+            await save_file_to_db(out_path, content_type="image/jpeg")
 
             return settings.get_public_url(f"/uploads/posts/{out_filename}")
 

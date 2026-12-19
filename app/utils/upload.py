@@ -47,4 +47,7 @@ async def save_image(
     with open(file_path, "wb") as buffer:
         buffer.write(content)
 
+    from app.services.media_store import save_media_to_db
+    await save_media_to_db(f"{folder}/{filename}", content, content_type=file.content_type)
+
     return f"/uploads/{folder}/{filename}"

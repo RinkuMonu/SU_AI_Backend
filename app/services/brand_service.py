@@ -939,8 +939,11 @@ async def resolve_user_brand_config(
             }
         )
 
-    # Asset verification: ensure logo is valid and accessible
+    # Asset verification: restore from shared MongoDB media_assets if running on another developer's machine
     raw_logo = brand.get("logo_url")
+    if raw_logo and isinstance(raw_logo, str) and "uploads/" in raw_logo:
+        from app.services.media_store import restore_media_from_db
+        await restore_media_from_db(raw_logo)
     verified_logo = verify_logo_asset(raw_logo)
 
     # Normalize into consistent internal brand configuration
@@ -1283,6 +1286,12 @@ async def generate_and_save_ai_logo(
                 verified_img.verify()
         except Exception as img_err:
             logger.warning(f"Generated logo image format check warning: {img_err}")
+
+        try:
+            from app.services.media_store import save_file_to_db
+            await save_file_to_db(str(v_file_path), content_type="image/png")
+        except Exception:
+            pass
 
         return {
             "logo_url": settings.get_public_url(f"/uploads/brand/{v_filename}"),
