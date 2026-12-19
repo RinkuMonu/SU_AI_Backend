@@ -210,7 +210,10 @@ Guidelines & Rules:
 3. Follow the brand tone and keep the copy suitable for {platform}. Make the CTA relevant and actionable.
 4. Do not invent contradictory product specifications. Use only the provided product information.
 5. If multiple products are provided, find a creative way to feature all of them or highlight their synergy.
-6. The image_prompt MUST accurately reflect the exact visual subject, scene, objects, lighting, and styling requested in USER INSTRUCTION / CREATIVE PROMPT (and reference subject {subject_instruction} if provided). Never invent unrelated objects or drop explicit visual details from the user's prompt.
+6. MANDATORY USER PROMPT FIDELITY FOR image_prompt:
+   - ALWAYS write "image_prompt" in crystal-clear, vivid ENGLISH (if USER INSTRUCTION / CREATIVE PROMPT is written in Hindi or Hinglish, accurately translate every requested visual element into English inside "image_prompt", while keeping headline/caption in the requested language).
+   - NON-NEGOTIABLE: Every single object, subject, person, setting, background, color, pose, action, prop, and on-image offer/discount text explicitly requested in USER INSTRUCTION / CREATIVE PROMPT (plus {subject_instruction}) MUST appear in "image_prompt" — NEVER skip, replace, or water down what the user asked for.
+   - CREATIVE ENHANCEMENT: Around the user's exact requested elements, add tasteful commercial photography polish (cinematic lighting, realistic shadows, atmospheric depth, complementary props, and premium composition) so the visual looks agency-grade.
 7. ETHNICITY GUIDELINE: ONLY when human beings, models, portraits, or festival celebrations (like Holi, Diwali, weddings, fashion) are depicted (and no other appearance is requested), depict natural South Asian / Indian features accurately. Do NOT insert people when the user only requested a product, object, landscape, or non-human scene.
 8. Keep visuals ultra-clean, crisp, cohesive, and free of any watermarks, garbled text, or unrelated props.
 9. Output STRICTLY JSON without any conversational text or markdown code fence headers.

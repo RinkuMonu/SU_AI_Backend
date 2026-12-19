@@ -193,6 +193,12 @@ class Settings(BaseSettings):
             self.OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
         if not self.RUNWAYML_API_SECRET and os.getenv("RUNWAYML_API_SECRET"):
             self.RUNWAYML_API_SECRET = os.getenv("RUNWAYML_API_SECRET")
+        if self.RUNWAYML_API_SECRET and (not self.VIDEO_PROVIDER or self.VIDEO_PROVIDER == "mock"):
+            self.VIDEO_PROVIDER = "runway"
+        if os.getenv("RUNWAY_VIDEO_MODEL"):
+            self.RUNWAY_VIDEO_MODEL = os.getenv("RUNWAY_VIDEO_MODEL")
+        if os.getenv("OPENAI_IMAGE_MODEL"):
+            self.OPENAI_IMAGE_MODEL = os.getenv("OPENAI_IMAGE_MODEL")
         return self
 
 

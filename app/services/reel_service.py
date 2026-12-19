@@ -423,9 +423,9 @@ class ReelService:
                 if is_hindi_or_hinglish(user_direct_prompt) and getattr(script, "veo_video_prompt", None):
                     # GPT-4.1-mini translated the Hindi/Hinglish creative brief into visual English for Runway
                     veo_prompt = f"{script.veo_video_prompt}, {ar_desc}".strip(", ")
-                elif len(user_direct_prompt.strip()) < 45 and getattr(script, "veo_video_prompt", None):
-                    # Short/easy prompt: use GPT's enriched visual scene paired with user prompt
-                    veo_prompt = f"{user_direct_prompt}, {script.veo_video_prompt}, {ar_desc}".strip(", ")
+                elif getattr(script, "veo_video_prompt", None):
+                    # Keep user's exact prompt requirements front-and-center alongside GPT's enriched visual staging
+                    veo_prompt = f"{user_direct_prompt}. {script.veo_video_prompt}, {ar_desc}".strip(", ")
                 else:
                     veo_prompt = f"{user_direct_prompt}, {v_style}, {ar_desc}, photorealistic cinematic lighting, ultra high fidelity, smooth camera motion".strip(", ")
             else:

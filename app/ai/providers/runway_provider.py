@@ -149,8 +149,11 @@ class RunwayVideoProvider:
             except Exception:
                 return None
 
-        # Check local disk first (handles relative paths, localhost URLs, and local /uploads/... even when BACKEND_URL is remote)
+        # Check local disk first (restoring from shared MongoDB media_assets if pulled onto another machine)
         clean = re.sub(r"^https?://[^/]+", "", val).lstrip("/\\") if val.startswith("http") else val.lstrip("/\\")
+        if "uploads/" in val or clean.startswith("uploads"):
+            from app.services.media_store import restore_media_from_db
+            await restore_media_from_db(val)
         candidates = [val, clean, os.path.join("uploads", os.path.basename(clean))]
         local_file = next((c for c in candidates if c and os.path.isfile(c)), None)
         if local_file:

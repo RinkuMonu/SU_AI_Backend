@@ -54,6 +54,9 @@ class PostGenerationService:
                 if "uploads/" in clean_ref:
                     rel_part = clean_ref.split("uploads/")[-1].split("?")[0]
                     local_path = os.path.join(os.getcwd(), "uploads", rel_part)
+                    if not os.path.exists(local_path):
+                        from app.services.media_store import restore_media_from_db
+                        await restore_media_from_db(rel_part)
                     if os.path.exists(local_path):
                         img = Image.open(local_path).convert("RGB")
                         img.thumbnail((768, 768), Image.Resampling.BILINEAR)
@@ -145,13 +148,14 @@ class PostGenerationService:
                 )
                 v_text = v_res.get("text", "").strip() if isinstance(v_res, dict) else str(v_res).strip()
                 if v_text:
-                    v_clean = v_text.replace("```json", "").replace("```", "")
-                    v_match = re.search(r'\{.*\}', v_clean, re.DOTALL)
-                    if v_match:
-                        v_json = json.loads(v_match.group(0))
-                        extracted_subject = v_json.get("subject_name") or extracted_subject
-                        extracted_traits = v_json.get("key_traits")
-                        _log.info(f"OpenAI vision identified reference subject: '{extracted_subject}'")
+                    v_clean = v_text.replace("```json", "").replace("```", "").strip()
+                    first_brace = v_clean.find("{")
+                    if first_brace != -1:
+                        v_json, _ = json.JSONDecoder().raw_decode(v_clean[first_brace:])
+                        if isinstance(v_json, dict):
+                            extracted_subject = v_json.get("subject_name") or extracted_subject
+                            extracted_traits = v_json.get("key_traits")
+                            _log.info(f"OpenAI vision identified reference subject: '{extracted_subject}'")
             except Exception as e:
                 _log.warning(f"OpenAI vision extraction note: {e}")
 
@@ -247,6 +251,8 @@ class PostGenerationService:
             # Anchor the image_prompt faithfully on the user's exact prompt, product, and optional reference subject
             llm_img_prompt = (parsed.get("image_prompt") or parsed.get("creative_direction") or "").strip()
             user_prompt_text = (additional_instruction or "").strip()
+            from app.ai.prompts.language_utils import is_hindi_or_hinglish
+            user_is_non_en = is_hindi_or_hinglish(user_prompt_text)
 
             if extracted_subject:
                 multi_clause = (
@@ -254,18 +260,23 @@ class PostGenerationService:
                     if len(pil_refs) > 1
                     else ""
                 )
-                if extracted_subject.lower() not in llm_img_prompt.lower():
+                if user_prompt_text and not user_is_non_en and user_prompt_text.lower() not in llm_img_prompt.lower():
+                    img_prompt = (
+                        f"Must follow exact user prompt: {user_prompt_text}. "
+                        f"Featuring {extracted_subject}, {multi_clause}{extracted_traits or ''}, "
+                        f"{llm_img_prompt or 'cinematic lighting, authentic commercial aesthetic'}"
+                    ).strip(", ")
+                elif extracted_subject.lower() not in llm_img_prompt.lower():
                     img_prompt = (
                         f"Commercial photograph of {extracted_subject}, {multi_clause}{extracted_traits or ''}, "
-                        f"{user_prompt_text or 'cinematic lighting, authentic commercial aesthetic'}, "
+                        f"{llm_img_prompt or user_prompt_text or 'cinematic lighting, authentic commercial aesthetic'}, "
                         f"crisp details, high resolution, authentic likeness"
                     )
                 else:
                     img_prompt = f"{multi_clause}{llm_img_prompt}".strip()
             else:
-                # If the user entered a detailed custom prompt, keep it front-and-center alongside visual refinement
-                if user_prompt_text and len(user_prompt_text) >= 15 and user_prompt_text.lower() not in llm_img_prompt.lower():
-                    base_prompt = f"{user_prompt_text}. Visual composition: {llm_img_prompt}" if llm_img_prompt else user_prompt_text
+                if user_prompt_text and not user_is_non_en and user_prompt_text.lower() not in llm_img_prompt.lower():
+                    base_prompt = f"Must include exact user request: {user_prompt_text}. Creative commercial scene: {llm_img_prompt}" if llm_img_prompt else user_prompt_text
                 else:
                     base_prompt = llm_img_prompt or user_prompt_text or product.get("name") or "commercial high quality social media photography"
 

@@ -121,6 +121,9 @@ async def upload_multiple_product_images(
         with open(dest_path, "wb") as f:
             f.write(content)
 
+        from app.services.media_store import save_media_to_db
+        await save_media_to_db(f"products/{filename}", content, content_type=file.content_type)
+
         public_url = settings.get_public_url(f"/uploads/products/{filename}")
         uploaded.append({
             "image_id": filename,
@@ -175,6 +178,9 @@ async def upload_single_media_asset(
 
     with open(dest_path, "wb") as f:
         f.write(content)
+
+    from app.services.media_store import save_media_to_db
+    await save_media_to_db(f"{dest_folder}/{filename}", content, content_type=ct)
 
     public_url = settings.get_public_url(f"/uploads/{dest_folder}/{filename}")
     media_type = "video" if is_video else "image"
@@ -378,10 +384,10 @@ async def generate_post(
                     rel_part = img_ref.split("uploads/")[-1].split("?")[0]
                     local_path = os.path.join(os.getcwd(), "uploads", rel_part)
                     if not os.path.exists(local_path):
-                        raise HTTPException(
-                            status_code=400,
-                            detail=f"Referenced image file '{rel_part}' does not exist on server."
-                        )
+                        from app.services.media_store import restore_media_from_db
+                        restored = await restore_media_from_db(rel_part)
+                        if not restored or not os.path.exists(local_path):
+                            logger.warning(f"Referenced local image '{rel_part}' missing on disk/DB; continuing with available context.")
 
         from app.ai.prompts.language_utils import detect_prompt_language
         effective_language = detect_prompt_language(
