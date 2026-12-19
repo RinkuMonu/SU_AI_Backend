@@ -161,7 +161,10 @@ class AuthService:
         otp: str,
         country_code: Optional[str] = None,
         channel: str = "sms",
-        mode: Optional[str] = None
+        mode: Optional[str] = None,
+        email: Optional[str] = None,
+        first_name: Optional[str] = None,
+        last_name: Optional[str] = None,
     ):
         """
         Verify OTP for either email (SMTP) or phone (Fast2SMS / MSG91).
@@ -222,7 +225,10 @@ class AuthService:
             clean_otp,
             country_code=country_code,
             channel=channel,
-            mode=mode
+            mode=mode,
+            email=email,
+            first_name=first_name,
+            last_name=last_name,
         )
 
     @staticmethod
@@ -231,7 +237,10 @@ class AuthService:
         otp: str,
         country_code: Optional[str] = None,
         channel: str = "sms",
-        mode: Optional[str] = None
+        mode: Optional[str] = None,
+        email: Optional[str] = None,
+        first_name: Optional[str] = None,
+        last_name: Optional[str] = None,
     ):
         cleaned_id = str(identifier).strip()
         clean_otp = str(otp).strip()
@@ -414,16 +423,44 @@ class AuthService:
             logger.info(f"User logged in via phone OTP verification: id={user.id}, phone={mask_phone_number(user_phone)}")
             return user
 
-        # New user: auto-create user document, provision subscription, and log them in!
+        # Restrict unregistered users from logging in without signing up
+        m = mode.lower().strip() if mode else None
+        if m == "login":
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="No account found with this mobile number. Please sign up."
+            )
+
+        # New user: create user document (from signup payload or pending_users), provision subscription, and log them in!
         db = get_database()
         from app.core.security import get_password_hash
         random_pwd = get_password_hash(secrets.token_urlsafe(32))
-        clean_name = f"User {user_phone[-4:]}" if len(user_phone) >= 4 else "User"
+
+        pending_doc = await db["pending_users"].find_one({"phone_number": user_phone})
+        resolved_first = (first_name or (pending_doc or {}).get("firstName") or (pending_doc or {}).get("first_name") or "").strip()
+        resolved_last = (last_name or (pending_doc or {}).get("lastName") or (pending_doc or {}).get("last_name") or "").strip()
+        resolved_email = (email or (pending_doc or {}).get("email") or "").strip().lower() or None
+
+        if resolved_email:
+            existing_email_user = await users_col.find_one({"email": resolved_email})
+            if existing_email_user:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="An account with this email is already registered. Please log in."
+                )
+
+        if resolved_first or resolved_last:
+            clean_name = f"{resolved_first} {resolved_last}".strip()
+        else:
+            clean_name = f"User {user_phone[-4:]}" if len(user_phone) >= 4 else "User"
+            resolved_first = clean_name
 
         new_user = User(
             name=clean_name,
-            firstName=clean_name,
-            lastName="",
+            firstName=resolved_first,
+            lastName=resolved_last,
+            email=resolved_email,
+            emailVerified=False,
             phone_number=user_phone,
             phone_verified=True,
             hashed_password=random_pwd,
@@ -438,8 +475,17 @@ class AuthService:
         doc_insert = new_user.model_dump(by_alias=True, exclude={'id'})
         if not doc_insert.get("email"):
             doc_insert.pop("email", None)
+        else:
+            doc_insert["email_verified"] = False
+            doc_insert["fullName"] = clean_name
         result = await users_col.insert_one(doc_insert)
         new_user.id = str(result.inserted_id)
+
+        if pending_doc:
+            try:
+                await db["pending_users"].delete_one({"_id": pending_doc["_id"]})
+            except Exception:
+                pass
 
         # Provision default Free subscription
         try:
@@ -474,7 +520,10 @@ class AuthService:
         identifier: str,
         country_code: Optional[str] = None,
         channel: str = "sms",
-        mode: Optional[str] = None
+        mode: Optional[str] = None,
+        email: Optional[str] = None,
+        first_name: Optional[str] = None,
+        last_name: Optional[str] = None,
     ):
         cleaned_id = str(identifier).strip()
         ch = (channel or "sms").lower().strip()
@@ -509,10 +558,33 @@ class AuthService:
                 status_code=status.HTTP_409_CONFLICT,
                 detail="An account with this mobile number already exists. Please log in."
             )
+        if m == "signup" and email:
+            clean_email = str(email).strip().lower()
+            existing_email_user = await users_col.find_one({"email": clean_email})
+            if existing_email_user:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="An account with this email is already registered. Please log in."
+                )
         if m == "login" and not existing_user:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="No account found with this mobile number. Please sign up."
+            )
+
+        if m == "signup" and (first_name or last_name or email):
+            db = get_database()
+            pending_update: dict = {"phone_number": phone_number, "updated_at": now}
+            if first_name:
+                pending_update["firstName"] = first_name.strip()
+            if last_name:
+                pending_update["lastName"] = last_name.strip()
+            if email:
+                pending_update["email"] = str(email).strip().lower()
+            await db["pending_users"].update_one(
+                {"phone_number": phone_number},
+                {"$set": pending_update, "$setOnInsert": {"created_at": now}},
+                upsert=True,
             )
 
         # Check existing OTP document for cooldown (60 seconds)
