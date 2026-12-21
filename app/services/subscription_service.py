@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timezone
 from typing import Any
 from bson import ObjectId
@@ -600,24 +601,30 @@ class SubscriptionService:
         - Payment transactions
         - AI credit usage summary and audit history
         """
-        # 1. Current subscription
-        sub = await SubscriptionService.get_or_create_subscription(db, user_id)
+        from app.services.credit_service import CreditService
+
+        # Run independent subscription, history, transaction, and credit queries in parallel
+        sub, sub_history, tx_docs, credit_summary, credit_history = await asyncio.gather(
+            SubscriptionService.get_or_create_subscription(db, user_id),
+            SubscriptionService.get_subscription_history(db, user_id),
+            db["payment_transactions"]
+            .find({"user_id": user_id})
+            .sort("created_at", -1)
+            .to_list(length=100),
+            CreditService.get_credit_summary(db, user_id),
+            CreditService.get_history(db, user_id),
+        )
+
         if "_id" in sub:
             sub["id"] = str(sub.pop("_id"))
-            
+
         # Ensure free activation is recorded if user is on Free plan and has no history
-        history_count = await db["subscription_history"].count_documents({"user_id": user_id})
-        if history_count == 0 and sub.get("plan_id") == "FREE":
+        if not sub_history and sub.get("plan_id") == "FREE":
             await SubscriptionService.activate_free_plan(db, user_id)
+            sub_history = await SubscriptionService.get_subscription_history(db, user_id)
 
-        # 2. Subscription history
-        sub_history = await SubscriptionService.get_subscription_history(db, user_id)
-
-        # 3. Payment transactions
-        from app.core.billing_config import PLANS
-        tx_cursor = db["payment_transactions"].find({"user_id": user_id}).sort("created_at", -1)
         transactions = []
-        async for tx in tx_cursor:
+        for tx in tx_docs:
             tx["id"] = str(tx.pop("_id"))
             if not tx.get("purchased_credits"):
                 plan_key = str(tx.get("plan_id") or "").upper()
@@ -631,11 +638,6 @@ class SubscriptionService:
             if not tx.get("completed_at"):
                 tx["completed_at"] = tx.get("verified_at") or (tx.get("updated_at") if tx.get("status") in ["success", "failed", "cancelled", "expired"] else None)
             transactions.append(SubscriptionService._serialize_datetimes(tx))
-
-        # 4. Credit summary and recent ledger
-        from app.services.credit_service import CreditService
-        credit_summary = await CreditService.get_credit_summary(db, user_id)
-        credit_history = await CreditService.get_history(db, user_id)
 
         return {
             "user_id": user_id,

@@ -39,6 +39,7 @@ This score reflects INTERNAL platform activity only.
 It does NOT represent Instagram/Facebook/LinkedIn performance.
 """
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -86,57 +87,76 @@ class AnalyticsService:
 
         reel_filter = self._reel_user_filter(user_id)
 
-        # ── Content analytics (date-filtered) ────────────────────────
-        posts = await self._count(
-            "contents",
-            {
-                "user_id": user_id,
-                "type": {
-                    "$in": [
-                        "post",
-                        "social_post",
-                        "Instagram Post",
-                        "Facebook Post",
-                        "LinkedIn Post",
-                        "ad",
-                        "Promotional Content",
-                        "Festival Post",
-                        "Product Advertisement",
-                    ]
+        async def _zero() -> int:
+            return 0
+
+        social_svc = SocialAnalyticsService(self.db)
+
+        # Run independent MongoDB counts, daily activity, credits, and social metrics in parallel
+        (
+            posts,
+            reels,
+            images,
+            photoshoots,
+            captions,
+            product_count,
+            calendar_count,
+            credits_used,
+            activity,
+            external,
+        ) = await asyncio.gather(
+            self._count(
+                "contents",
+                {
+                    "user_id": user_id,
+                    "type": {
+                        "$in": [
+                            "post",
+                            "social_post",
+                            "Instagram Post",
+                            "Facebook Post",
+                            "LinkedIn Post",
+                            "ad",
+                            "Promotional Content",
+                            "Festival Post",
+                            "Product Advertisement",
+                        ]
+                    },
+                    "created_at": {"$gte": start_date},
                 },
-                "created_at": {"$gte": start_date},
-            },
-        )
-        reels = await self._count(
-            "reel_jobs",
-            {**reel_filter, "created_at": {"$gte": start_date}},
-        )
-        images = await self._count(
-            "ai_generations",
-            {"user_id": user_id, "generation_type": "image",
-             "created_at": {"$gte": start_date}},
-        )
-        photoshoots = await self._count(
-            "photoshoots",
-            {"user_id": user_id, "created_at": {"$gte": start_date}},
-        )
-        captions = await self._count(
-            "ai_generations",
-            {"user_id": user_id, "generation_type": "caption",
-             "created_at": {"$gte": start_date}},
-        )
-
-        # ── Business analytics ───────────────────────────────────────
-        product_count = 0
-        if business_id and ObjectId.is_valid(business_id):
-            product_count = await self._count(
-                "products",
-                {"business_id": ObjectId(business_id)},
-            )
-
-        calendar_count = await self._count(
-            "calendars",
-            {"user_id": user_id, "created_at": {"$gte": start_date}},
+            ),
+            self._count(
+                "reel_jobs",
+                {**reel_filter, "created_at": {"$gte": start_date}},
+            ),
+            self._count(
+                "ai_generations",
+                {"user_id": user_id, "generation_type": "image",
+                 "created_at": {"$gte": start_date}},
+            ),
+            self._count(
+                "photoshoots",
+                {"user_id": user_id, "created_at": {"$gte": start_date}},
+            ),
+            self._count(
+                "ai_generations",
+                {"user_id": user_id, "generation_type": "caption",
+                 "created_at": {"$gte": start_date}},
+            ),
+            self._count("products", {"business_id": ObjectId(business_id)})
+            if (business_id and ObjectId.is_valid(business_id))
+            else _zero(),
+            self._count(
+                "calendars",
+                {"user_id": user_id, "created_at": {"$gte": start_date}},
+            ),
+            self._sum_credits_used(user_id, start_date),
+            self._daily_activity(user_id, reel_filter, start_date, days),
+            social_svc.get_external_metrics(
+                business_id=business_id,
+                user_id=user_id,
+                days=days,
+            ),
         )
 
         content = {
@@ -149,7 +169,6 @@ class AnalyticsService:
 
         # ── AI usage (date-filtered) ─────────────────────────────────
         total_generations = posts + reels + images + photoshoots + captions
-        credits_used = await self._sum_credits_used(user_id, start_date)
         if credits_used == 0:
             credits_used = reels * 5 + images * 2 + posts * 1 + photoshoots * 4 + captions * 1
 
@@ -163,19 +182,6 @@ class AnalyticsService:
         }
 
         business = {"products": product_count, "calendars": calendar_count}
-
-        # ── Daily activity buckets ───────────────────────────────────
-        activity = await self._daily_activity(
-            user_id, reel_filter, start_date, days,
-        )
-
-        # ── External metrics (real API or smart estimation) ───────────
-        social_svc = SocialAnalyticsService(self.db)
-        external = await social_svc.get_external_metrics(
-            business_id=business_id,
-            user_id=user_id,
-            days=days,
-        )
 
         # ── Marketing score ──────────────────────────────────────────
         marketing_score = self._marketing_score(
