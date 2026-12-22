@@ -229,6 +229,10 @@ class OTPVerifyRequest(BaseModel):
     country_code: str | None = None
     countryCode: str | None = None
     email: EmailStr | str | None = None
+    first_name: str | None = None
+    firstName: str | None = None
+    last_name: str | None = None
+    lastName: str | None = None
     otp: str
     channel: Optional[str] = "sms"
     mode: Optional[str] = None
@@ -241,6 +245,10 @@ class OTPResendRequest(BaseModel):
     country_code: str | None = None
     countryCode: str | None = None
     email: EmailStr | str | None = None
+    first_name: str | None = None
+    firstName: str | None = None
+    last_name: str | None = None
+    lastName: str | None = None
     channel: Optional[str] = "sms"
     mode: Optional[str] = None
 

@@ -343,7 +343,19 @@ async def verify_otp(request: OTPVerifyRequest, http_request: Request = None, re
     cc = request.country_code or request.countryCode
     channel = request.channel or "sms"
     mode = request.mode
-    result = await AuthService.verify_otp(identifier, request.otp, country_code=cc, channel=channel, mode=mode)
+    email_str = str(request.email).strip().lower() if request.email else None
+    fn = (request.first_name or request.firstName or "").strip() or None
+    ln = (request.last_name or request.lastName or "").strip() or None
+    result = await AuthService.verify_otp(
+        identifier,
+        request.otp,
+        country_code=cc,
+        channel=channel,
+        mode=mode,
+        email=email_str,
+        first_name=fn,
+        last_name=ln,
+    )
 
     user = result if isinstance(result, User) else None
     if isinstance(result, dict) and "user" in result and isinstance(result["user"], User):
@@ -499,7 +511,18 @@ async def resend_otp(request: OTPResendRequest):
     cc = request.country_code or request.countryCode
     channel = request.channel or "sms"
     mode = request.mode
-    result = await AuthService.resend_otp(identifier, country_code=cc, channel=channel, mode=mode)
+    email_str = str(request.email).strip().lower() if request.email else None
+    fn = (request.first_name or request.firstName or "").strip() or None
+    ln = (request.last_name or request.lastName or "").strip() or None
+    result = await AuthService.resend_otp(
+        identifier,
+        country_code=cc,
+        channel=channel,
+        mode=mode,
+        email=email_str,
+        first_name=fn,
+        last_name=ln,
+    )
     return result
 
 

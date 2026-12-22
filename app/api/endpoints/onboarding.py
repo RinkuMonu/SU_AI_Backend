@@ -1,3 +1,4 @@
+import asyncio
 from fastapi import APIRouter, Depends, HTTPException, status, File, UploadFile, Query
 from fastapi.responses import RedirectResponse, Response
 from typing import Dict, Any, Optional, List
@@ -83,11 +84,25 @@ async def get_onboarding_status(current_user=Depends(get_current_user)):
     db = get_database()
     uid = str(current_user.get("id"))
 
-    # 1. Check business profile & Brand Kit (Step 1)
-    business = await BusinessService.get_business_by_owner(uid)
-    business_doc = await db["businesses"].find_one({"owner_id": uid})
-    brand_status = await BrandService.get_onboarding_status(db, current_user)
-    
+    # Run independent DB/service reads in parallel to cut sequential Atlas latency
+    (
+        business,
+        business_doc,
+        brand_status,
+        social_status,
+        user_doc,
+        plan_status,
+        sub,
+    ) = await asyncio.gather(
+        BusinessService.get_business_by_owner(uid),
+        db["businesses"].find_one({"owner_id": uid}),
+        BrandService.get_onboarding_status(db, current_user),
+        SocialConnectivityService.get_social_onboarding_status(db, current_user),
+        db["users"].find_one({"_id": ObjectId(uid)}),
+        PlanOnboardingService.get_plan_onboarding_status(db, current_user),
+        SubscriptionService.get_or_create_subscription(db, uid),
+    )
+
     brand_kit_completed = brand_status.brand_kit_completed
     brand_kit_status_str = brand_status.brand_kit_status
     brand_kit_pct = brand_status.completion_percentage
@@ -116,16 +131,14 @@ async def get_onboarding_status(current_user=Depends(get_current_user)):
                 business_completed = True
 
     # 2. Social Media Connectivity (Step 2)
-    social_status = await SocialConnectivityService.get_social_onboarding_status(db, current_user)
     is_social_completed = social_status.social_connectivity_completed
     is_social_skipped = bool(
         (business_doc and business_doc.get("social_connectivity_skipped", False)) or
         current_user.get("social_connectivity_skipped", False)
     )
-    
+
     connected_platforms = [p for p, info in social_status.platforms.items() if info.connected]
     # Also check user doc access tokens for fallback
-    user_doc = await db["users"].find_one({"_id": ObjectId(uid)})
     if not user_doc:
         user_doc = await db["pending_users"].find_one({"_id": ObjectId(uid)})
     if user_doc:
@@ -137,8 +150,6 @@ async def get_onboarding_status(current_user=Depends(get_current_user)):
         is_social_completed = True
 
     # 3. Subscription Plan (Step 3)
-    plan_status = await PlanOnboardingService.get_plan_onboarding_status(db, current_user)
-    sub = await SubscriptionService.get_or_create_subscription(db, uid)
     is_plan_completed = plan_status.plan_activation_completed
     is_plan_skipped = bool(
         (business_doc and business_doc.get("plan_selection_skipped", False)) or
