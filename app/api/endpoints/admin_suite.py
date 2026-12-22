@@ -381,12 +381,92 @@ async def admin_delete_user(
 
 
 @router.get("/brand-kits")
-async def admin_list_brand_kits(current_user: CurrentUser = Depends(require_admin)) -> Any:
+async def admin_list_brand_kits(
+    page: Optional[int] = Query(None, ge=1),
+    limit: Optional[int] = Query(None, ge=1, le=200),
+    search: Optional[str] = Query(None),
+    status_filter: Optional[str] = Query(None, alias="status"),
+    industry: Optional[str] = Query(None),
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
     db = get_database()
     docs = await db["brand_kits"].find({}).sort([("updated_at", -1), ("created_at", -1)]).to_list(length=500)
+    def _clean_bk(obj: Any) -> Any:
+        if isinstance(obj, ObjectId):
+            return str(obj)
+        if isinstance(obj, dict):
+            return {k: _clean_bk(v) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [_clean_bk(v) for v in obj]
+        if isinstance(obj, str) and obj.startswith("data:image/") and len(obj) > 16000:
+            return None
+        return obj
+
+    cleaned_docs = []
     for d in docs:
         d["id"] = str(d.pop("_id"))
-    return {"brandKits": docs, "total": len(docs)}
+        cleaned_docs.append(_clean_bk(d))
+    docs = cleaned_docs
+
+    def _kit_status(d: Dict[str, Any]) -> str:
+        comp = d.get("completion_percentage")
+        s = d.get("status")
+        bks = d.get("brand_kit_status")
+        if s == "Complete" or d.get("brand_kit_completed") is True or bks == "completed" or comp == 100:
+            return "Complete"
+        if s == "In Progress" or bks == "in_progress" or (isinstance(comp, (int, float)) and comp > 20):
+            return "In Progress"
+        return "Draft"
+
+    stats = {
+        "totalKits": len(docs),
+        "completeCount": sum(1 for d in docs if _kit_status(d) == "Complete"),
+        "inProgressCount": sum(1 for d in docs if _kit_status(d) == "In Progress"),
+        "draftCount": sum(1 for d in docs if _kit_status(d) == "Draft"),
+    }
+
+    filtered = docs
+    if status_filter and status_filter != "All":
+        filtered = [d for d in filtered if _kit_status(d) == status_filter]
+    if industry and industry != "All":
+        filtered = [
+            d for d in filtered
+            if str(d.get("industry") or d.get("business_category") or d.get("business_type") or "") == industry
+        ]
+    if search and search.strip():
+        q = search.strip().lower()
+        filtered = [
+            d for d in filtered
+            if (
+                q in str(d.get("businessName") or d.get("business_name") or d.get("brand_name") or "").lower()
+                or q in str(d.get("userName") or d.get("owner_name") or "").lower()
+                or q in str(d.get("tradeName") or d.get("brand_name") or "").lower()
+                or q in str(d.get("industry") or d.get("business_category") or "").lower()
+            )
+        ]
+
+    total = len(filtered)
+    if page is not None or limit is not None:
+        p = page or 1
+        lim = limit or 9
+        total_pages = max(1, (total + lim - 1) // lim)
+        safe_p = min(p, total_pages)
+        start = (safe_p - 1) * lim
+        paged_docs = filtered[start : start + lim]
+    else:
+        safe_p = 1
+        lim = total
+        total_pages = 1
+        paged_docs = filtered
+
+    return {
+        "brandKits": paged_docs,
+        "total": total,
+        "page": safe_p,
+        "limit": lim,
+        "totalPages": total_pages,
+        "stats": stats,
+    }
 
 
 @router.post("/brand-kits", status_code=status.HTTP_201_CREATED)
@@ -464,7 +544,13 @@ async def admin_delete_brand_kit(
 
 
 @router.get("/notifications")
-async def admin_get_notifications(current_user: CurrentUser = Depends(require_admin)) -> Any:
+async def admin_get_notifications(
+    page: Optional[int] = Query(None, ge=1),
+    limit: Optional[int] = Query(None, ge=1, le=200),
+    search: Optional[str] = Query(None),
+    category: Optional[str] = Query(None),
+    current_user: CurrentUser = Depends(require_admin),
+) -> Any:
     db = get_database()
     docs = await db["admin_notifications"].find({}).sort("createdAt", -1).to_list(length=200)
     settings_doc = await db["admin_notification_settings"].find_one({"key": "default"})
@@ -498,7 +584,51 @@ async def admin_get_notifications(current_user: CurrentUser = Depends(require_ad
         )
 
     unread_count = sum(1 for n in items if not n["read"])
-    return {"notifications": items, "settings": merged_settings, "unreadCount": unread_count}
+    security_count = sum(1 for n in items if str(n.get("category") or "").lower() == "security")
+    total_count = len(items)
+
+    filtered = sorted(items, key=lambda x: not x["pinned"])
+    if category and category != "all":
+        if category == "unread":
+            filtered = [n for n in filtered if not n["read"]]
+        else:
+            filtered = [n for n in filtered if str(n.get("category") or "").lower() == category.lower()]
+    if search and search.strip():
+        q = search.strip().lower()
+        filtered = [
+            n for n in filtered
+            if (
+                q in str(n.get("title") or "").lower()
+                or q in str(n.get("message") or "").lower()
+                or q in str(n.get("category") or "").lower()
+            )
+        ]
+
+    total = len(filtered)
+    if page is not None or limit is not None:
+        p = page or 1
+        lim = limit or 8
+        total_pages = max(1, (total + lim - 1) // lim)
+        safe_p = min(p, total_pages)
+        start = (safe_p - 1) * lim
+        paged_items = filtered[start : start + lim]
+    else:
+        safe_p = 1
+        lim = total
+        total_pages = 1
+        paged_items = filtered
+
+    return {
+        "notifications": paged_items,
+        "settings": merged_settings,
+        "unreadCount": unread_count,
+        "totalCount": total_count,
+        "securityCount": security_count,
+        "total": total,
+        "page": safe_p,
+        "limit": lim,
+        "totalPages": total_pages,
+    }
 
 
 @router.patch("/notifications")
@@ -951,7 +1081,7 @@ async def admin_reports_analytics(
     step_sec = total_sec / bucket_count
     chart_data = []
     cum_rev = 0
-    for idx in range(bucket_count):
+    for idx in __import__("builtins").range(bucket_count):
         b_start = start + timedelta(seconds=idx * step_sec)
         b_end = start + timedelta(seconds=(idx + 1) * step_sec)
         label = b_end.strftime("%b %d")
@@ -1349,6 +1479,8 @@ async def admin_get_billing_transactions(
     status: Optional[str] = Query(None),
     method: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
+    page: Optional[int] = Query(None, ge=1),
+    limit: Optional[int] = Query(None, ge=1, le=200),
     current_user: CurrentUser = Depends(require_admin),
 ) -> Any:
     db = get_database()
@@ -1419,6 +1551,13 @@ async def admin_get_billing_transactions(
         order_id = str(t.get("order_id") or t.get("orderId") or f"ORD-DG-{dt.year}-{idx + 1:04d}")
         cf_payment_id = str(t.get("cf_payment_id") or t.get("payment_id") or t.get("razorpay_payment_id") or t.get("transaction_id") or f"cf_pay_{str(t.get('_id', idx))[-8:]}")
 
+        raw_avatar = str(user_doc.get("avatar") or "")
+        safe_avatar = (
+            raw_avatar
+            if raw_avatar and not (raw_avatar.startswith("data:image/") and len(raw_avatar) > 16000)
+            else f"https://ui-avatars.com/api/?name={merchant_name.replace(' ', '+')}&background=7d36fa&color=fff"
+        )
+
         row = {
             "id": str(t.get("id") or t.get("_id") or f"TXN-{idx + 1}"),
             "orderId": order_id,
@@ -1428,7 +1567,7 @@ async def admin_get_billing_transactions(
             "merchantEmail": merchant_email,
             "businessName": business_name,
             "businessTier": _tier_from_plan(plan_or_item),
-            "avatar": str(user_doc.get("avatar") or f"https://ui-avatars.com/api/?name={merchant_name.replace(' ', '+')}&background=7d36fa&color=fff"),
+            "avatar": safe_avatar,
             "planOrItem": plan_or_item,
             "amount": amount,
             "gatewayFee": gateway_fee,
@@ -1457,11 +1596,30 @@ async def admin_get_billing_transactions(
 
         items.append(row)
 
-    return {"transactions": items, "total": len(items)}
+    total = len(items)
+    if page is not None or limit is not None:
+        p = page or 1
+        lim = limit or 10
+        total_pages = max(1, (total + lim - 1) // lim)
+        safe_p = min(p, total_pages)
+        start = (safe_p - 1) * lim
+        return {
+            "transactions": items[start : start + lim],
+            "total": total,
+            "page": safe_p,
+            "limit": lim,
+            "totalPages": total_pages,
+        }
+
+    return {"transactions": items, "total": total}
 
 
 @router.get("/billing/invoices")
 async def admin_get_billing_invoices(
+    page: Optional[int] = Query(None, ge=1),
+    limit: Optional[int] = Query(None, ge=1, le=200),
+    search: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
     current_user: CurrentUser = Depends(require_admin),
 ) -> Any:
     db = get_database()
@@ -1524,7 +1682,50 @@ async def admin_get_billing_invoices(
             }
         )
 
-    return {"invoices": items, "total": len(items)}
+    summary = {
+        "totalTaxable": round(sum(x["taxableAmount"] for x in items), 2),
+        "totalGst": round(sum(x["gstAmount"] for x in items), 2),
+        "totalBilled": round(sum(x["totalAmount"] for x in items), 2),
+        "totalCount": len(items),
+    }
+
+    filtered = items
+    if status and status != "All":
+        filtered = [x for x in filtered if x["status"] == status]
+    if search and search.strip():
+        q = search.strip().lower()
+        filtered = [
+            x for x in filtered
+            if (
+                q in x["invoiceNo"].lower()
+                or q in x["merchantName"].lower()
+                or q in x["businessName"].lower()
+                or q in x["plan"].lower()
+            )
+        ]
+
+    total = len(filtered)
+    if page is not None or limit is not None:
+        p = page or 1
+        lim = limit or 10
+        total_pages = max(1, (total + lim - 1) // lim)
+        safe_p = min(p, total_pages)
+        start = (safe_p - 1) * lim
+        paged_items = filtered[start : start + lim]
+    else:
+        safe_p = 1
+        lim = total
+        total_pages = 1
+        paged_items = filtered
+
+    return {
+        "invoices": paged_items,
+        "total": total,
+        "page": safe_p,
+        "limit": lim,
+        "totalPages": total_pages,
+        "summary": summary,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1555,6 +1756,11 @@ DEFAULT_CREDIT_REFUND_RULES: List[Dict[str, Any]] = [
 
 @router.get("/credits")
 async def admin_get_credits(
+    page: Optional[int] = Query(None, ge=1),
+    limit: Optional[int] = Query(None, ge=1, le=200),
+    search: Optional[str] = Query(None),
+    tx_type: Optional[str] = Query(None),
+    tier: Optional[str] = Query(None),
     current_user: CurrentUser = Depends(require_admin),
 ) -> Any:
     db = get_database()
@@ -1636,6 +1842,12 @@ async def admin_get_credits(
                 total_consumed += abs(signed_credits)
 
         feature = t.get("feature") or t.get("service_name") or "AI Credit Activity"
+        raw_avatar = str(user_doc.get("avatar") or "")
+        safe_avatar = (
+            raw_avatar
+            if raw_avatar and not (raw_avatar.startswith("data:image/") and len(raw_avatar) > 16000)
+            else f"https://ui-avatars.com/api/?name={merchant_name.replace(' ', '+')}&background=7d36fa&color=fff"
+        )
         tx_items.append(
             {
                 "id": str(t.get("id") or t.get("_id") or f"CRD-{idx + 1}"),
@@ -1645,7 +1857,7 @@ async def admin_get_credits(
                 "merchantEmail": merchant_email,
                 "businessName": business_name,
                 "businessTier": _tier(plan_name),
-                "avatar": str(user_doc.get("avatar") or f"https://ui-avatars.com/api/?name={merchant_name.replace(' ', '+')}&background=7d36fa&color=fff"),
+                "avatar": safe_avatar,
                 "type": _map_type(t.get("transaction_type"), t.get("feature"), signed_credits),
                 "serviceName": str(feature).replace("_", " ").title(),
                 "credits": signed_credits,
@@ -1761,8 +1973,57 @@ async def admin_get_credits(
     for t in tx_items:
         t.pop("_dt", None)
 
+    ledger_stats = {
+        "totalCount": len(tx_items),
+        "totalAdded": sum(t["credits"] for t in tx_items if t["credits"] > 0),
+        "totalConsumed": sum(abs(t["credits"]) for t in tx_items if t["credits"] < 0),
+        "totalRevenue": sum(t.get("amount") or 0 for t in tx_items),
+    }
+
+    filtered_txs = tx_items
+    if tx_type and tx_type != "ALL":
+        if tx_type == "CREDITS_IN":
+            filtered_txs = [t for t in filtered_txs if t["credits"] > 0]
+        elif tx_type == "CREDITS_OUT":
+            filtered_txs = [t for t in filtered_txs if t["credits"] < 0]
+        else:
+            filtered_txs = [t for t in filtered_txs if t["type"] == tx_type]
+    if tier and tier != "ALL":
+        filtered_txs = [t for t in filtered_txs if t["businessTier"] == tier]
+    if search and search.strip():
+        q = search.strip().lower()
+        filtered_txs = [
+            t for t in filtered_txs
+            if (
+                q in t["id"].lower()
+                or q in t["merchantName"].lower()
+                or q in t["businessName"].lower()
+                or q in t["merchantEmail"].lower()
+                or q in str(t.get("serviceName") or "").lower()
+            )
+        ]
+
+    total = len(filtered_txs)
+    if page is not None or limit is not None:
+        p = page or 1
+        lim = limit or 10
+        total_pages = max(1, (total + lim - 1) // lim)
+        safe_p = min(p, total_pages)
+        start = (safe_p - 1) * lim
+        paged_txs = filtered_txs[start : start + lim]
+    else:
+        safe_p = 1
+        lim = total
+        total_pages = 1
+        paged_txs = filtered_txs
+
     return {
-        "transactions": tx_items,
+        "transactions": paged_txs,
+        "total": total,
+        "page": safe_p,
+        "limit": lim,
+        "totalPages": total_pages,
+        "ledgerStats": ledger_stats,
         "kpis": {
             "totalIssued": total_issued,
             "totalConsumed": total_consumed,
@@ -2055,6 +2316,12 @@ DEFAULT_AVATAR_MODELS: List[Dict[str, Any]] = [
 @router.get("/photoshoot")
 async def admin_get_photoshoot(
     request: Request,
+    page: Optional[int] = Query(None, ge=1),
+    limit: Optional[int] = Query(None, ge=1, le=200),
+    search: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    photoshoot_type: Optional[str] = Query(None),
+    business: Optional[str] = Query(None),
     current_user: CurrentUser = Depends(require_admin),
 ) -> Any:
     db = get_database()
@@ -2079,6 +2346,8 @@ async def admin_get_photoshoot(
     def _abs_url(raw: Any, fallback: str) -> str:
         u = str(raw or "").strip()
         if not u:
+            return fallback
+        if u.startswith("data:image/") and len(u) > 16000:
             return fallback
         if u.startswith("http://") or u.startswith("https://") or u.startswith("data:"):
             return u
@@ -2148,7 +2417,58 @@ async def admin_get_photoshoot(
             }
         )
 
-    return {"items": items, "models": models, "total": len(items)}
+    all_businesses = sorted({x["businessName"] for x in items})
+    stats = {
+        "totalSessions": len(items),
+        "avatarCount": sum(1 for x in items if x["photoshootType"] == "avatar"),
+        "productCount": sum(1 for x in items if x["photoshootType"] == "product"),
+        "completedCount": sum(1 for x in items if x["status"] == "Completed"),
+    }
+
+    filtered = items
+    if photoshoot_type and photoshoot_type != "all":
+        filtered = [x for x in filtered if x["photoshootType"] == photoshoot_type]
+    if business and business != "All":
+        filtered = [x for x in filtered if x["businessName"] == business]
+    if status and status != "All":
+        filtered = [x for x in filtered if x["status"] == status]
+    if search and search.strip():
+        q = search.strip().lower()
+        filtered = [
+            x for x in filtered
+            if (
+                q in x["productName"].lower()
+                or q in x["businessName"].lower()
+                or q in x["userName"].lower()
+                or q in x["selectedModelName"].lower()
+                or q in x["productCategory"].lower()
+            )
+        ]
+
+    total = len(filtered)
+    if page is not None or limit is not None:
+        p = page or 1
+        lim = limit or 8
+        total_pages = max(1, (total + lim - 1) // lim)
+        safe_p = min(p, total_pages)
+        start = (safe_p - 1) * lim
+        paged_items = filtered[start : start + lim]
+    else:
+        safe_p = 1
+        lim = total
+        total_pages = 1
+        paged_items = filtered
+
+    return {
+        "items": paged_items,
+        "models": models,
+        "businesses": all_businesses,
+        "stats": stats,
+        "total": total,
+        "page": safe_p,
+        "limit": lim,
+        "totalPages": total_pages,
+    }
 
 
 @router.patch("/photoshoot/sessions")
@@ -2229,6 +2549,12 @@ async def admin_update_photoshoot_model(
 
 @router.get("/ai-content")
 async def admin_get_ai_content(
+    page: Optional[int] = Query(None, ge=1),
+    limit: Optional[int] = Query(None, ge=1, le=200),
+    search: Optional[str] = Query(None),
+    category: Optional[str] = Query(None),
+    platform: Optional[str] = Query(None),
+    language: Optional[str] = Query(None),
     current_user: CurrentUser = Depends(require_admin),
 ) -> Any:
     db = get_database()
@@ -2346,8 +2672,45 @@ async def admin_get_ai_content(
     pending_cnt = sum(1 for x in items if x["status"] == "Pending Review")
     avg_lat = f"{round(sum(latencies) / len(latencies), 1)}s" if latencies else "1.2s"
 
+    filtered = items
+    if category and category != "All Content":
+        filtered = [x for x in filtered if x["category"] == category]
+    if platform and platform != "All Platforms":
+        filtered = [x for x in filtered if x["platform"] == platform]
+    if language and language != "All Languages":
+        filtered = [x for x in filtered if x["language"] == language]
+    if search and search.strip():
+        q = search.strip().lower()
+        filtered = [
+            x for x in filtered
+            if (
+                q in x["businessName"].lower()
+                or q in x["userName"].lower()
+                or q in x["topic"].lower()
+                or q in x["copyText"].lower()
+            )
+        ]
+
+    total = len(filtered)
+    if page is not None or limit is not None:
+        p = page or 1
+        lim = limit or 9
+        total_pages = max(1, (total + lim - 1) // lim)
+        safe_p = min(p, total_pages)
+        start = (safe_p - 1) * lim
+        paged_items = filtered[start : start + lim]
+    else:
+        safe_p = 1
+        lim = total
+        total_pages = 1
+        paged_items = filtered
+
     return {
-        "items": items,
+        "items": paged_items,
+        "total": total,
+        "page": safe_p,
+        "limit": lim,
+        "totalPages": total_pages,
         "stats": {
             "totalGenerations": total_contents + total_ai_gens,
             "approvedCount": approved_cnt,
@@ -2469,6 +2832,11 @@ async def admin_delete_ai_content(
 
 @router.get("/website-builder")
 async def admin_get_website_builder(
+    page: Optional[int] = Query(None, ge=1),
+    limit: Optional[int] = Query(None, ge=1, le=200),
+    search: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    industry: Optional[str] = Query(None),
     current_user: CurrentUser = Depends(require_admin),
 ) -> Any:
     db = get_database()
@@ -2563,7 +2931,53 @@ async def admin_get_website_builder(
             }
         )
 
-    return {"websites": websites, "total": len(websites)}
+    stats = {
+        "totalWebsites": len(websites),
+        "liveCount": sum(1 for w in websites if w["status"] == "Live"),
+        "sslCount": sum(1 for w in websites if w["hasSSL"]),
+        "totalOrders": sum(w["totalOrders"] for w in websites),
+    }
+
+    filtered = websites
+    if status and status != "All":
+        filtered = [w for w in filtered if w["status"] == status]
+    if industry and industry != "All":
+        filtered = [w for w in filtered if w["industry"] == industry]
+    if search and search.strip():
+        q = search.strip().lower()
+        filtered = [
+            w for w in filtered
+            if (
+                q in w["storeTitle"].lower()
+                or q in w["businessName"].lower()
+                or q in w["subdomain"].lower()
+                or q in str(w.get("customDomain") or "").lower()
+                or q in w["userName"].lower()
+            )
+        ]
+
+    total = len(filtered)
+    if page is not None or limit is not None:
+        p = page or 1
+        lim = limit or 8
+        total_pages = max(1, (total + lim - 1) // lim)
+        safe_p = min(p, total_pages)
+        start = (safe_p - 1) * lim
+        paged_websites = filtered[start : start + lim]
+    else:
+        safe_p = 1
+        lim = total
+        total_pages = 1
+        paged_websites = filtered
+
+    return {
+        "websites": paged_websites,
+        "total": total,
+        "page": safe_p,
+        "limit": lim,
+        "totalPages": total_pages,
+        "stats": stats,
+    }
 
 
 @router.post("/website-builder")
@@ -2682,6 +3096,11 @@ async def admin_delete_website_builder(
 
 @router.get("/campaigns")
 async def admin_get_campaigns(
+    page: Optional[int] = Query(None, ge=1),
+    limit: Optional[int] = Query(None, ge=1, le=200),
+    search: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    platform: Optional[str] = Query(None),
     current_user: CurrentUser = Depends(require_admin),
 ) -> Any:
     db = get_database()
@@ -2818,8 +3237,43 @@ async def admin_get_campaigns(
         cy = round(105 - (pt["clicks"] / max_c) * 65, 1)
         reach_chart_points.append({"x": idx_pt * 100, "reachY": ry, "clicksY": cy})
 
+    filtered = items
+    if status and status != "all":
+        filtered = [x for x in filtered if x["status"] == status]
+    if platform and platform != "all":
+        filtered = [x for x in filtered if x["platform"] == platform]
+    if search and search.strip():
+        q = search.strip().lower()
+        filtered = [
+            x for x in filtered
+            if (
+                q in x["title"].lower()
+                or q in x["businessName"].lower()
+                or q in x["platform"].lower()
+                or q in str(x.get("tag") or "").lower()
+            )
+        ]
+
+    total = len(filtered)
+    if page is not None or limit is not None:
+        p = page or 1
+        lim = limit or 9
+        total_pages = max(1, (total + lim - 1) // lim)
+        safe_p = min(p, total_pages)
+        start = (safe_p - 1) * lim
+        paged_items = filtered[start : start + lim]
+    else:
+        safe_p = 1
+        lim = total
+        total_pages = 1
+        paged_items = filtered
+
     return {
-        "campaigns": items,
+        "campaigns": paged_items,
+        "total": total,
+        "page": safe_p,
+        "limit": lim,
+        "totalPages": total_pages,
         "summary": {
             "totalReach": total_reach,
             "totalClicks": total_clicks,
@@ -2916,6 +3370,11 @@ async def admin_update_campaign(
 
 @router.get("/influencers")
 async def admin_get_influencers(
+    page: Optional[int] = Query(None, ge=1),
+    limit: Optional[int] = Query(None, ge=1, le=200),
+    search: Optional[str] = Query(None),
+    platform: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
     current_user: CurrentUser = Depends(require_admin),
 ) -> Any:
     db = get_database()
@@ -3054,10 +3513,46 @@ async def admin_get_influencers(
     else:
         rev_str_sum = f"₹{int(total_rev_num):,}"
 
+    filtered = items
+    if platform and platform != "all":
+        filtered = [x for x in filtered if x["platform"].lower() == platform.lower()]
+    if status and status != "all":
+        filtered = [x for x in filtered if x["status"].lower() == status.lower()]
+    if search and search.strip():
+        q = search.strip().lower()
+        filtered = [
+            x for x in filtered
+            if (
+                q in x["name"].lower()
+                or q in x["handle"].lower()
+                or q in x["location"].lower()
+                or q in x["category"].lower()
+            )
+        ]
+
+    total = len(filtered)
+    if page is not None or limit is not None:
+        p = page or 1
+        lim = limit or 9
+        total_pages = max(1, (total + lim - 1) // lim)
+        safe_p = min(p, total_pages)
+        start = (safe_p - 1) * lim
+        paged_items = filtered[start : start + lim]
+    else:
+        safe_p = 1
+        lim = total
+        total_pages = 1
+        paged_items = filtered
+
     return {
-        "influencers": items,
-        "total": len(items),
+        "influencers": paged_items,
+        "total": total,
+        "page": safe_p,
+        "limit": lim,
+        "totalPages": total_pages,
         "summary": {
+            "totalCreators": len(items),
+            "activeCount": sum(1 for x in items if x["status"] == "Active"),
             "audienceReach": reach_str,
             "attributedRevenue": rev_str_sum,
         },
@@ -3200,19 +3695,65 @@ def _map_lead_doc(r: Dict[str, Any], idx: int = 0) -> Dict[str, Any]:
 
 @router.get("/leads")
 async def admin_get_leads(
+    page: Optional[int] = Query(None, ge=1),
+    limit: Optional[int] = Query(None, ge=1, le=200),
+    search: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    source: Optional[str] = Query(None),
     current_user: CurrentUser = Depends(require_admin),
 ) -> Any:
     db = get_database()
     raw_leads = await db["leads"].find({}).sort("created_at", -1).to_list(length=500)
     leads = [_map_lead_doc(r, idx) for idx, r in enumerate(raw_leads)]
+
+    summary = {
+        "total": len(leads),
+        "newLeads": sum(1 for l in leads if l["status"] == "new"),
+        "contacted": sum(1 for l in leads if l["status"] == "contacted"),
+        "demoScheduled": sum(1 for l in leads if l["status"] == "demo_scheduled"),
+        "converted": sum(1 for l in leads if l["status"] == "converted"),
+    }
+
+    filtered = leads
+    if status and status != "all":
+        filtered = [l for l in filtered if l["status"] == status]
+    if source and source != "all":
+        filtered = [l for l in filtered if l["source"] == source]
+    if search and search.strip():
+        q = search.strip().lower()
+        filtered = [
+            l for l in filtered
+            if (
+                q in l["name"].lower()
+                or q in l["businessName"].lower()
+                or q in l["phone"].lower()
+                or q in l["email"].lower()
+                or q in str(l.get("notes") or "").lower()
+            )
+        ]
+
+    total = len(filtered)
+    if page is not None or limit is not None:
+        p = page or 1
+        lim = limit or 8
+        total_pages = max(1, (total + lim - 1) // lim)
+        safe_p = min(p, total_pages)
+        start = (safe_p - 1) * lim
+        paged_leads = filtered[start : start + lim]
+    else:
+        safe_p = 1
+        lim = total
+        total_pages = 1
+        paged_leads = filtered
+
     return {
-        "leads": leads,
+        "leads": paged_leads,
+        "total": total,
+        "page": safe_p,
+        "limit": lim,
+        "totalPages": total_pages,
         "backendConnected": True,
-        "summary": {
-            "total": len(leads),
-            "newLeads": sum(1 for l in leads if l["status"] == "new"),
-            "converted": sum(1 for l in leads if l["status"] == "converted"),
-        },
+        "summary": summary,
     }
 
 
