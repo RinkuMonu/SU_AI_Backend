@@ -1,8 +1,10 @@
+import uuid
 import json
-import logging
 import re
-from typing import Dict, Any, Optional
-
+import logging
+from datetime import datetime, timezone
+from bson import ObjectId
+from typing import Dict, Any, Optional, List
 from app.core.config import settings
 from app.ai.factory import AIProviderFactory
 from app.services.business_service import BusinessService
@@ -23,7 +25,21 @@ class AgentService:
         from app.ai.factory import AIProviderFactory
         return AIProviderFactory.get_provider(preferred="openai", tier="fast")
 
-    async def _parse_intent_and_respond(self, command: str, business_info: dict, language: str) -> Dict[str, Any]:
+    async def _parse_intent_and_respond(
+        self,
+        command: str,
+        business_info: dict,
+        language: str,
+        history: Optional[List[dict]] = None
+    ) -> Dict[str, Any]:
+        history_text = ""
+        if history:
+            recent = history[-8:]
+            history_text = "\nPrevious Conversation:\n" + "\n".join(
+                f"{'User' if m.get('role') == 'user' else 'Assistant'}: {str(m.get('content', ''))[:300]}"
+                for m in recent
+            ) + "\n"
+
         prompt = f"""You are 'UNI AI Assistant', an intelligent, conversational, and energetic AI marketing co-pilot designed specifically for Indian businesses, entrepreneurs, and creators.
 You natively speak Hindi, Hinglish, and English naturally, politely, and effectively.
 
@@ -32,7 +48,7 @@ Business Context:
 - Industry: {business_info.get('category', 'Retail & Lifestyle')}
 - Details: {business_info.get('description', '')}
 - Preferred Language: {language}
-
+{history_text}
 User Message / Request:
 "{command}"
 
@@ -97,7 +113,117 @@ Return ONLY a valid, parseable JSON object without markdown code blocks, followi
 
         return parsed
 
-    async def parse_and_execute(self, db, user_id: str, command: str) -> Dict[str, Any]:
+    async def get_sessions(self, db, user_id: str, limit: int = 30) -> List[Dict[str, Any]]:
+        cursor = db["uni_ai_sessions"].find(
+            {"user_id": str(user_id)}
+        ).sort("updated_at", -1).limit(limit)
+        sessions: List[Dict[str, Any]] = []
+        async for doc in cursor:
+            msgs = doc.get("messages") or []
+            sessions.append({
+                "id": str(doc["_id"]),
+                "title": doc.get("title") or "New Chat",
+                "messages": msgs,
+                "message_count": len(msgs),
+                "created_at": doc.get("created_at").isoformat() if hasattr(doc.get("created_at"), "isoformat") else doc.get("created_at"),
+                "updated_at": doc.get("updated_at").isoformat() if hasattr(doc.get("updated_at"), "isoformat") else doc.get("updated_at"),
+            })
+        return sessions
+
+    async def get_session_by_id(self, db, user_id: str, session_id: str) -> Optional[Dict[str, Any]]:
+        if not ObjectId.is_valid(session_id):
+            return None
+        doc = await db["uni_ai_sessions"].find_one({
+            "_id": ObjectId(session_id),
+            "user_id": str(user_id),
+        })
+        if not doc:
+            return None
+        return {
+            "id": str(doc["_id"]),
+            "title": doc.get("title") or "New Chat",
+            "messages": doc.get("messages") or [],
+            "created_at": doc.get("created_at").isoformat() if hasattr(doc.get("created_at"), "isoformat") else doc.get("created_at"),
+            "updated_at": doc.get("updated_at").isoformat() if hasattr(doc.get("updated_at"), "isoformat") else doc.get("updated_at"),
+        }
+
+    async def delete_session(self, db, user_id: str, session_id: str) -> bool:
+        if not ObjectId.is_valid(session_id):
+            return False
+        res = await db["uni_ai_sessions"].delete_one({
+            "_id": ObjectId(session_id),
+            "user_id": str(user_id),
+        })
+        return res.deleted_count > 0
+
+    async def _save_chat_turn(
+        self, db, user_id: str, session_id: Optional[str], command: str, result: Dict[str, Any]
+    ) -> str:
+        now = datetime.now(timezone.utc)
+        raw_data = result.get("data")
+        try:
+            safe_data = json.loads(json.dumps(raw_data, default=str)) if raw_data is not None else None
+        except Exception:
+            safe_data = str(raw_data)
+
+        user_msg = {
+            "id": str(uuid.uuid4()),
+            "role": "user",
+            "content": command,
+            "created_at": now.isoformat(),
+        }
+        ai_msg = {
+            "id": str(uuid.uuid4()),
+            "role": "ai",
+            "content": result.get("message", ""),
+            "action": result.get("action", "chat"),
+            "data": safe_data,
+            "created_at": now.isoformat(),
+        }
+
+        if session_id and ObjectId.is_valid(session_id):
+            existing = await db["uni_ai_sessions"].find_one({
+                "_id": ObjectId(session_id),
+                "user_id": str(user_id),
+            })
+            if existing:
+                await db["uni_ai_sessions"].update_one(
+                    {"_id": ObjectId(session_id)},
+                    {
+                        "$push": {"messages": {"$each": [user_msg, ai_msg]}},
+                        "$set": {"updated_at": now},
+                    },
+                )
+                return str(session_id)
+
+        clean_cmd = (command or "").strip()
+        title = clean_cmd[:36] + ("..." if len(clean_cmd) > 36 else "")
+        inserted = await db["uni_ai_sessions"].insert_one({
+            "user_id": str(user_id),
+            "title": title or "New Chat",
+            "messages": [user_msg, ai_msg],
+            "created_at": now,
+            "updated_at": now,
+        })
+        return str(inserted.inserted_id)
+
+    async def parse_and_execute(
+        self, db, user_id: str, command: str, session_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        history: List[dict] = []
+        if session_id and ObjectId.is_valid(session_id):
+            existing_sess = await self.get_session_by_id(db, user_id, session_id)
+            if existing_sess:
+                history = existing_sess.get("messages") or []
+
+        result = await self._execute_command_internal(db, user_id, command, history)
+        saved_session_id = await self._save_chat_turn(db, user_id, session_id, command, result)
+        result["session_id"] = saved_session_id
+        return result
+
+    async def _execute_command_internal(
+        self, db, user_id: str, command: str, history: Optional[List[dict]] = None
+    ) -> Dict[str, Any]:
         """
         1. Fetch business context (with graceful fallback if not set up)
         2. Parse intent and get conversational response via OpenAI GPT-4.1 Mini
@@ -124,7 +250,7 @@ Return ONLY a valid, parseable JSON object without markdown code blocks, followi
             }
 
         # 1. Parse Intent & Get Conversational Response from OpenAI
-        intent_data = await self._parse_intent_and_respond(command, business_dict, language)
+        intent_data = await self._parse_intent_and_respond(command, business_dict, language, history=history)
         action = intent_data.get("action", "chat")
         topic = intent_data.get("topic", command)
         tone = intent_data.get("tone", "conversational")
