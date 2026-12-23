@@ -10,6 +10,7 @@ Covers:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import re
@@ -316,6 +317,7 @@ class MarketplaceService:
         user_doc: Optional[Dict[str, Any]],
         conns: List[Dict[str, Any]],
         shortlisted_ids: Set[str],
+        include_full_portfolio: bool = True,
     ) -> Dict[str, Any]:
         uid = str(profile_doc.get("user_id") or (user_doc.get("_id") if user_doc else profile_doc.get("_id")))
         pid = str(profile_doc.get("_id") or uid)
@@ -350,6 +352,10 @@ class MarketplaceService:
             or profile_doc.get("coverImageUrl")
             or None
         )
+        if not include_full_portfolio and isinstance(banner_image, str) and (
+            banner_image.startswith("data:image/") or len(banner_image) > 2000
+        ):
+            banner_image = None
 
         ver_status, is_verified, social_conn_status, social_connected, connected_platforms, sanitized_socials = (
             cls._extract_verification_from_conns(conns, profile_doc, user_doc)
@@ -420,7 +426,7 @@ class MarketplaceService:
             "niche": primary_niche,
             "primary_niche": primary_niche,
             "category": normalize_business_category(primary_niche) if primary_niche else "",
-            "portfolio": full_portfolio,
+            "portfolio": full_portfolio if include_full_portfolio else portfolio_preview,
             "portfolio_preview": portfolio_preview,
             "portfolio_count": len(full_portfolio),
             "social_connected": social_connected,
@@ -504,16 +510,28 @@ class MarketplaceService:
                     user_oids.append(ObjectId(uid))
 
         user_map: Dict[str, Dict[str, Any]] = {}
-        if user_oids:
-            u_docs = await database["users"].find({"_id": {"$in": user_oids}}).to_list(length=len(user_oids))
-            user_map = {str(u["_id"]): u for u in u_docs}
-
-        conn_docs = await database["influencer_social_connections"].find(
-            {"user_id": {"$in": user_id_strs}}
-        ).to_list(length=1000) if user_id_strs else []
         conns_by_user: Dict[str, List[Dict[str, Any]]] = {}
-        for c in conn_docs:
-            conns_by_user.setdefault(str(c.get("user_id") or ""), []).append(c)
+        if user_id_strs:
+            user_projection = {
+                "password": 0,
+                "hashed_password": 0,
+                "instagram_access_token": 0,
+                "facebook_access_token": 0,
+                "linkedin_access_token": 0,
+            }
+            u_task = (
+                database["users"].find({"_id": {"$in": user_oids}}, user_projection).to_list(length=len(user_oids))
+                if user_oids
+                else asyncio.sleep(0, result=[])
+            )
+            c_task = database["influencer_social_connections"].find(
+                {"user_id": {"$in": user_id_strs}},
+                {"access_token": 0, "refresh_token": 0},
+            ).to_list(length=1000)
+            u_docs, conn_docs = await asyncio.gather(u_task, c_task)
+            user_map = {str(u["_id"]): u for u in u_docs}
+            for c in conn_docs:
+                conns_by_user.setdefault(str(c.get("user_id") or ""), []).append(c)
 
         search_q = (search or "").strip().lower()
         niche_terms = category_match_terms(niche)
@@ -533,7 +551,9 @@ class MarketplaceService:
                 continue
             seen_user_ids.add(uid)
 
-            card = cls._sanitize_influencer_card(prof, user_doc, conns_by_user.get(uid, []), shortlisted_ids)
+            card = cls._sanitize_influencer_card(
+                prof, user_doc, conns_by_user.get(uid, []), shortlisted_ids, include_full_portfolio=False
+            )
 
             if search_q:
                 hay = " ".join(

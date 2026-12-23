@@ -906,7 +906,7 @@ class AdminDashboardService:
         )
 
         recent_businesses = await AdminDashboardService.get_recent_businesses(
-            limit=8,
+            limit=10,
             enriched_users=enriched_users,
         )
 

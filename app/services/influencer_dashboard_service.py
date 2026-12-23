@@ -1465,15 +1465,50 @@ class InfluencerDashboardService:
     # ── Notifications ────────────────────────────────────────────────────────
 
     @staticmethod
+    def _resolve_notification_module(notif_type: str, action_url: Optional[str], meta: Dict[str, Any]) -> Dict[str, Any]:
+        enriched = dict(meta or {})
+        if enriched.get("module_label"):
+            return enriched
+        t = (notif_type or "").lower()
+        u = (action_url or "").lower()
+        module_map = [
+            (("ppt", "/ppt-maker"), ("ppt_maker", "PPT")),
+            (("brand", "/brand"), ("brand_kit", "Brand Kit")),
+            (("support", "/support"), ("support", "Support")),
+            (("reel", "/create/reel"), ("ai_reel", "AI Reel")),
+            (("photoshoot", "avatar", "/ai-photoshoot"), ("ai_photoshoot", "Photoshoot")),
+            (("post", "/ai-post"), ("ai_post", "AI Post")),
+            (("website", "/website-builder"), ("website_builder", "Website")),
+            (("festival", "/festivals"), ("festivals", "Festivals")),
+            (("calendar", "/ai-calendar"), ("ai_calendar", "Calendar")),
+            (("credit", "billing", "subscription", "/subscription"), ("credits", "Credits")),
+            (("collab", "review", "/collaborations"), ("marketplace", "Marketplace")),
+            (("social", "/social"), ("social", "Social")),
+        ]
+        for keys, (mod, label) in module_map:
+            if any(k in t or k in u for k in keys):
+                enriched.setdefault("module", mod)
+                enriched["module_label"] = label
+                return enriched
+        enriched.setdefault("module", "general")
+        enriched["module_label"] = "System" if t in ("general", "admin", "announcement") else "Update"
+        return enriched
+
+    @staticmethod
     def _format_notification(doc: Dict[str, Any]) -> Dict[str, Any]:
+        notif_type = doc.get("type") or "general"
+        action_url = doc.get("action_url")
+        meta = InfluencerDashboardService._resolve_notification_module(
+            notif_type, action_url, doc.get("meta") or {}
+        )
         return {
             "id": str(doc["_id"]),
-            "type": doc.get("type") or "general",
+            "type": notif_type,
             "title": doc.get("title") or "",
             "message": doc.get("message") or "",
             "is_read": bool(doc.get("is_read", False)),
-            "action_url": doc.get("action_url"),
-            "meta": doc.get("meta") or {},
+            "action_url": action_url,
+            "meta": meta,
             "created_at": to_iso(doc.get("created_at")),
             "read_at": to_iso(doc.get("read_at")) if doc.get("read_at") else None,
         }
@@ -1514,7 +1549,15 @@ class InfluencerDashboardService:
                 target_id = res.upserted_id
                 if target_id:
                     created = await database["user_notifications"].find_one({"_id": target_id})
-                    return cls._format_notification(created) if created else None
+                    formatted = cls._format_notification(created) if created else None
+                    if formatted:
+                        from app.services.notification_stream import notification_stream
+                        notification_stream.publish(
+                            str(user_id),
+                            "new_notification",
+                            {"notification": formatted},
+                        )
+                    return formatted
                 existing = await database["user_notifications"].find_one(
                     {"user_id": user_id, "dedupe_key": dedupe_key}
                 )
@@ -1527,7 +1570,15 @@ class InfluencerDashboardService:
 
         res = await database["user_notifications"].insert_one(doc)
         doc["_id"] = res.inserted_id
-        return cls._format_notification(doc)
+        formatted = cls._format_notification(doc)
+        if formatted:
+            from app.services.notification_stream import notification_stream
+            notification_stream.publish(
+                str(user_id),
+                "new_notification",
+                {"notification": formatted},
+            )
+        return formatted
 
     @classmethod
     async def list_notifications(
@@ -1635,6 +1686,39 @@ class InfluencerDashboardService:
         )
         return {
             "modified_count": int(res.modified_count),
+            "unread_count": 0,
+        }
+
+    @classmethod
+    async def delete_notification(
+        cls,
+        user_id: str,
+        notification_id: str,
+        db: Any = None,
+    ) -> Dict[str, Any]:
+        database = cls._db(db)
+        oid = validate_object_id(notification_id, "notification_id")
+        doc = await database["user_notifications"].find_one({"_id": oid})
+        if not doc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
+        if str(doc.get("user_id")) != str(user_id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Not authorized to delete this notification",
+            )
+        await database["user_notifications"].delete_one({"_id": oid, "user_id": user_id})
+        unread_count = await cls.get_unread_notification_count(user_id, db=database)
+        return {
+            "deleted_id": str(oid),
+            "unread_count": unread_count,
+        }
+
+    @classmethod
+    async def clear_all_notifications(cls, user_id: str, db: Any = None) -> Dict[str, Any]:
+        database = cls._db(db)
+        res = await database["user_notifications"].delete_many({"user_id": user_id})
+        return {
+            "deleted_count": int(res.deleted_count),
             "unread_count": 0,
         }
 
