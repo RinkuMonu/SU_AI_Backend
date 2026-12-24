@@ -1,3 +1,4 @@
+import base64
 import json
 import logging
 import os
@@ -34,37 +35,50 @@ class PostGenerationService:
         return AIProviderFactory.get_provider(preferred="openai", tier="fast")
 
     async def _load_reference_images(self, reference_images: list[str]) -> list[Image.Image]:
-        """Loads and prepares reference images as PIL Image objects for OpenAI."""
-        pil_images = []
-        for img_ref in (reference_images or [])[:4]:  # limit to top 4 reference images
+        """Loads and prepares reference images concurrently as PIL Image objects for OpenAI."""
+        import asyncio
+
+        async def _load_one(img_ref: str) -> Image.Image | None:
             if not img_ref or not isinstance(img_ref, str):
-                continue
+                return None
             try:
-                # Check if it is a local upload path or URL
                 clean_ref = img_ref.strip()
+                if clean_ref.startswith("data:image/"):
+                    try:
+                        _, b64_part = clean_ref.split(",", 1)
+                        img = Image.open(io.BytesIO(base64.b64decode(b64_part))).convert("RGB")
+                        img.thumbnail((768, 768), Image.Resampling.BILINEAR)
+                        return img
+                    except Exception:
+                        pass
                 if "uploads/" in clean_ref:
-                    # Extract relative path inside uploads
                     rel_part = clean_ref.split("uploads/")[-1].split("?")[0]
                     local_path = os.path.join(os.getcwd(), "uploads", rel_part)
+                    if not os.path.exists(local_path):
+                        from app.services.media_store import restore_media_from_db
+                        await restore_media_from_db(rel_part)
                     if os.path.exists(local_path):
                         img = Image.open(local_path).convert("RGB")
-                        # Downscale large reference images to 1024 max dimension for fast transmission
-                        img.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
-                        pil_images.append(img)
-                        continue
+                        img.thumbnail((768, 768), Image.Resampling.BILINEAR)
+                        return img
 
-                # If remote HTTP/HTTPS image
                 if clean_ref.startswith("http://") or clean_ref.startswith("https://"):
                     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-                    async with httpx.AsyncClient(timeout=15.0, headers=headers) as client:
+                    async with httpx.AsyncClient(timeout=10.0, headers=headers) as client:
                         res = await client.get(clean_ref, follow_redirects=True)
                         if res.status_code == 200 and len(res.content) > 1000:
                             img = Image.open(io.BytesIO(res.content)).convert("RGB")
-                            img.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
-                            pil_images.append(img)
+                            img.thumbnail((768, 768), Image.Resampling.BILINEAR)
+                            return img
             except Exception as e:
                 _log.warning(f"Failed to load reference image '{img_ref}': {e}")
-        return pil_images
+            return None
+
+        refs = list((reference_images or [])[:5])
+        if not refs:
+            return []
+        loaded = await asyncio.gather(*[_load_one(r) for r in refs])
+        return [im for im in loaded if im is not None]
 
     async def generate_post(
         self,
@@ -134,13 +148,14 @@ class PostGenerationService:
                 )
                 v_text = v_res.get("text", "").strip() if isinstance(v_res, dict) else str(v_res).strip()
                 if v_text:
-                    v_clean = v_text.replace("```json", "").replace("```", "")
-                    v_match = re.search(r'\{.*\}', v_clean, re.DOTALL)
-                    if v_match:
-                        v_json = json.loads(v_match.group(0))
-                        extracted_subject = v_json.get("subject_name") or extracted_subject
-                        extracted_traits = v_json.get("key_traits")
-                        _log.info(f"OpenAI vision identified reference subject: '{extracted_subject}'")
+                    v_clean = v_text.replace("```json", "").replace("```", "").strip()
+                    first_brace = v_clean.find("{")
+                    if first_brace != -1:
+                        v_json, _ = json.JSONDecoder().raw_decode(v_clean[first_brace:])
+                        if isinstance(v_json, dict):
+                            extracted_subject = v_json.get("subject_name") or extracted_subject
+                            extracted_traits = v_json.get("key_traits")
+                            _log.info(f"OpenAI vision identified reference subject: '{extracted_subject}'")
             except Exception as e:
                 _log.warning(f"OpenAI vision extraction note: {e}")
 
@@ -233,35 +248,41 @@ class PostGenerationService:
             image_url = all_refs[0]
             _log.info(f"Reusing existing product image for caption: {image_url}")
         else:
-            # Anchor the image_prompt on the extracted subject & product
-            img_prompt = (parsed.get("image_prompt") or parsed.get("creative_direction") or "").strip()
+            # Anchor the image_prompt faithfully on the user's exact prompt, product, and optional reference subject
+            llm_img_prompt = (parsed.get("image_prompt") or parsed.get("creative_direction") or "").strip()
+            user_prompt_text = (additional_instruction or "").strip()
+            from app.ai.prompts.language_utils import is_hindi_or_hinglish
+            user_is_non_en = is_hindi_or_hinglish(user_prompt_text)
 
             if extracted_subject:
-                if extracted_subject.lower() not in img_prompt.lower():
+                multi_clause = (
+                    f"featuring all {len(pil_refs)} pinned reference products/items together, "
+                    if len(pil_refs) > 1
+                    else ""
+                )
+                if user_prompt_text and not user_is_non_en and user_prompt_text.lower() not in llm_img_prompt.lower():
                     img_prompt = (
-                        f"Raw authentic photograph of {extracted_subject}, {extracted_traits or ''}, "
-                        f"{additional_instruction or 'cinematic lighting, elegant lifestyle'}, natural warm lighting, "
-                        f"photorealistic textures, 8k resolution, authentic likeness, "
-                        f"strictly no Chinese face, no East Asian face, no porcelain doll face, no anime, no cartoon, no 3d render"
+                        f"Must follow exact user prompt: {user_prompt_text}. "
+                        f"Featuring {extracted_subject}, {multi_clause}{extracted_traits or ''}, "
+                        f"{llm_img_prompt or 'cinematic lighting, authentic commercial aesthetic'}"
+                    ).strip(", ")
+                elif extracted_subject.lower() not in llm_img_prompt.lower():
+                    img_prompt = (
+                        f"Commercial photograph of {extracted_subject}, {multi_clause}{extracted_traits or ''}, "
+                        f"{llm_img_prompt or user_prompt_text or 'cinematic lighting, authentic commercial aesthetic'}, "
+                        f"crisp details, high resolution, authentic likeness"
                     )
-                elif not img_prompt.lower().startswith("raw authentic"):
-                    img_prompt = f"Raw authentic photograph of {img_prompt}"
+                else:
+                    img_prompt = f"{multi_clause}{llm_img_prompt}".strip()
             else:
-                base_prompt = img_prompt or additional_instruction or product.get("name") or "commercial high quality social media photography"
+                if user_prompt_text and not user_is_non_en and user_prompt_text.lower() not in llm_img_prompt.lower():
+                    base_prompt = f"Must include exact user request: {user_prompt_text}. Creative commercial scene: {llm_img_prompt}" if llm_img_prompt else user_prompt_text
+                else:
+                    base_prompt = llm_img_prompt or user_prompt_text or product.get("name") or "commercial high quality social media photography"
+
                 human_terms = ["woman", "women", "girl", "girls", "man", "men", "boy", "person", "people", "portrait", "face", "model", "holi", "diwali", "festiv", "saree", "lehenga", "ethnic"]
-                if any(k in base_prompt.lower() for k in human_terms):
-                    if "indian" not in base_prompt.lower():
-                        img_prompt = (
-                            f"Raw authentic photograph of authentic Indian people, {base_prompt}, "
-                            f"genuine South Asian Indian facial features, warm wheatish Indian skin tone, dark brown eyes, "
-                            f"natural lighting, 8k resolution, documentary photography, "
-                            f"strictly no Chinese face, no East Asian face, no porcelain doll face, no anime, no cartoon, no 3d render"
-                        )
-                    else:
-                        img_prompt = (
-                            f"{base_prompt}, genuine South Asian Indian facial features, warm Indian skin tone, "
-                            f"strictly no Chinese face, no East Asian face, no porcelain doll face, no anime, no cartoon, no 3d render"
-                        )
+                if any(k in base_prompt.lower() for k in human_terms) and "indian" not in base_prompt.lower():
+                    img_prompt = f"{base_prompt}, natural authentic Indian skin tones and facial features, clean realistic lighting"
                 else:
                     img_prompt = base_prompt
 

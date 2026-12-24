@@ -44,8 +44,20 @@ def get_reel_script_prompt(
     additional_instruction: str = None,
     generation_mode: str = "product",
     festival_theme: str = "none",
-    use_brand_kit: bool = False
+    use_brand_kit: bool = False,
+    aspect_ratio: str = "9:16"
 ) -> str:
+    ar = (aspect_ratio or "9:16").strip()
+    ar_map = {
+        "1:1": "1:1 square frame (1080x1080)",
+        "16:9": "16:9 horizontal widescreen frame (1280x720)",
+        "4:5": "4:5 vertical portrait frame (1080x1350)",
+        "9:16": "9:16 vertical full-frame reel (720x1280)",
+    }
+    ar_label = ar_map.get(ar, "9:16 vertical full-frame reel (720x1280)")
+    target_dur = int(duration or 15)
+    recommended_scenes = 4 if target_dur <= 15 else (6 if target_dur <= 30 else 8)
+    recommended_words = max(20, int(target_dur * 2.2))
     brand = brand or {}
     prod_name = product.get("name", "Product")
     prod_desc = product.get("description", "")
@@ -142,12 +154,11 @@ def get_reel_script_prompt(
         user_p = product.get("prompt") or product.get("custom_prompt") or additional_instruction or prod_name
         v_style = product.get("video_style", "Cinematic 8K Photoreal")
         mode_directives = f"""
-# GENERATION MODE: AI PROMPT TO REEL (COMMERCIAL AI STUDIO)
-- THE CORE CREATIVE VISION: "{user_p}"
+# GENERATION MODE: AI PROMPT TO REEL (STRICT USER PROMPT FIDELITY)
+- THE USER'S EXACT PROMPT: "{user_p}"
 - VISUAL STYLE: {v_style}
-- This is a custom AI-directed reel brought to life directly from the user's prompt.
-- Create dynamic, visually stunning scenes that faithfully interpret the prompt.
-- Ensure 'veo_video_prompt' is a high-fidelity Veo 3.1 generation prompt (9:16 vertical video, cinematic camera movement, realistic physics, lighting, and textures).
+- STRICT ACCURACY RULE: Every single scene, visual description, voiceover line, hook, CTA, and 'veo_video_prompt' MUST faithfully execute what the user asked for in "{user_p}". Do NOT invent unrelated products, unrelated scenes, or generic boilerplate.
+- Ensure 'veo_video_prompt' is a crystal-clear video generation prompt specifically depicting "{user_p}" framed cleanly for {ar_label}, with cinematic lighting, realistic motion, and cohesive visual continuity.
 """
     elif generation_mode == "creative":
         mode_directives = f"""
@@ -183,7 +194,7 @@ def get_reel_script_prompt(
 """
 
     prompt = f"""You are an elite Commercial Director and AI Video Producer.
-Generate a structured, photorealistic 9:16 Instagram Reel plan strictly focused on this product.
+Generate a structured, photorealistic {ar_label} video plan strictly focused on this subject/product.
 
 # PRODUCT CONTEXT LOCK (CANNOT BE CHANGED)
 - Product Name: {prod_name}
@@ -195,15 +206,19 @@ Generate a structured, photorealistic 9:16 Instagram Reel plan strictly focused 
 {brand_section}
 # CAMPAIGN SPECIFICATIONS
 - Advertising Objective: {objective}
-- Platform: {platform} (9:16 vertical video)
-- Target Duration: {duration} seconds
+- Platform & Frame Aspect Ratio: {platform} ({ar_label})
+- EXACT Target Total Duration: {target_dur} seconds (Create {recommended_scenes} scenes whose 'duration_seconds' values SUM EXACTLY to {target_dur} seconds!)
+- Total Voiceover Budget: Keep total spoken words across all scenes around {recommended_words} words so narration finishes comfortably inside {target_dur} seconds.
 - Spoken Language: {language}
 - Campaign Tone: {brand_voice if has_brand else tone}
 """
     if offer:
         prompt += f"- Promotional Offer: {offer}\n"
     if additional_instruction:
-        prompt += f"- User Instructions / Custom Prompt: {additional_instruction}\n"
+        prompt += (
+            f"- User Instructions / Custom Prompt (MANDATORY TO FOLLOW): {additional_instruction}\n"
+            "- FIDELITY RULE: Every scene's 'visual', 'veo_prompt', and master 'veo_video_prompt' MUST faithfully execute every setting, object, mood, color, action, and offer requested in the User Instructions above (translated into clear English if written in Hindi/Hinglish), plus add rich cinematic props, lighting, and camera polish.\n"
+        )
 
     prompt += f"""
 {mode_directives}
@@ -239,10 +254,10 @@ Return ONLY a valid JSON object matching this exact schema:
   "follower_count": "24.8K followers",
   "likes_count": "28.5K",
   "comments_count": "890",
-  "duration_seconds": {duration},
+  "duration_seconds": {target_dur},
   "language": "{language}",
   "tone": "{tone}",
-  "veo_video_prompt": "string (master 9:16 vertical Veo prompt focused strictly on {prod_name})",
+  "veo_video_prompt": "string (master {ar_label} AI video prompt faithfully executing the requested subject/prompt)",
   "negative_constraints": "unrelated products, blurry, low resolution, morphing shapes, extra fingers, cartoonish, flicker, watermark",
   "scenes": [
     {{

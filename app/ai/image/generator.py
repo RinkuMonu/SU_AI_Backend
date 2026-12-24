@@ -468,133 +468,119 @@ class ImageGenerator:
 
 
     async def _try_openai_image_generation(
-
-
-
         self,
-
-
-
         prompt: str,
-
-
-
         pil_refs: Optional[List[Image.Image]],
-
-
-
-        local_path: str
-
-
-
+        local_path: str,
+        aspect_ratio: str = "1:1"
     ) -> Optional[str]:
-
-
-
-        """Attempts direct OpenAI image generation using gpt-image-1-mini."""
-
-
-
+        """Attempts direct OpenAI image generation using the configured GPT image model."""
         if not getattr(settings, "OPENAI_API_KEY", None):
-
-
-
             return None
 
-
-
-
-
-
-
         try:
-
-
-
             import base64
-
-
-
             from app.ai.providers.openai_provider import OpenAIProvider
 
-
-
             provider = OpenAIProvider()
+            model_name = getattr(settings, "OPENAI_IMAGE_MODEL", "gpt-image-2") or "gpt-image-2"
+            ar = (aspect_ratio or "1:1").strip()
+            size_map = {
+                "1:1": "1024x1024",
+                "16:9": "1536x1024",
+                "9:16": "1024x1536",
+                "4:5": "1024x1536",
+            }
+            openai_size = size_map.get(ar, "1024x1024")
+            logger.info(f"Attempting OpenAI image generation with {model_name} (size={openai_size}, ar={ar})...")
 
+            if pil_refs and len(pil_refs) > 0:
+                try:
+                    import io as _io
+                    ref_payloads = []
+                    for idx, raw_ref in enumerate(pil_refs[:5]):
+                        ref_img = raw_ref.copy()
+                        ref_img.thumbnail((768, 768), Image.Resampling.BILINEAR)
+                        buf = _io.BytesIO()
+                        ref_img.save(buf, format="PNG")
+                        ref_payloads.append((f"ref_{idx}.png", buf.getvalue(), "image/png"))
 
+                    multi_note = (
+                        f"You are given {len(ref_payloads)} pinned reference product/brand images. "
+                        "Include and feature ALL of these pinned items cohesively together in a single clean, natural commercial composition, "
+                        if len(ref_payloads) > 1
+                        else ""
+                    )
+                    edit_prompt = (
+                        f"{multi_note}Strictly preserve the exact physical products, logos, objects, shapes, labels, colors, and visual identities shown in the attached reference images without replacing them. "
+                        f"Faithfully execute EVERY scene detail, prop, background, text/offer, color, person, and styling requested here while enhancing lighting and commercial polish: {prompt}"
+                    )
+                    logger.info(
+                        f"Attempting OpenAI image edit with {len(ref_payloads)} pinned reference image(s) "
+                        f"({model_name}, size={openai_size}, ar={ar})..."
+                    )
+                    try:
+                        res = await provider.edit_image(
+                            image=ref_payloads,
+                            prompt=edit_prompt,
+                            size=openai_size,
+                            model=model_name,
+                            quality="low",
+                        )
+                    except Exception as multi_err:
+                        if len(ref_payloads) > 1:
+                            logger.warning(f"Multi-image edit failed ({multi_err}), retrying with primary reference image.")
+                            res = await provider.edit_image(
+                                image=ref_payloads[0],
+                                prompt=edit_prompt,
+                                size=openai_size,
+                                model=model_name,
+                                quality="low",
+                            )
+                        else:
+                            raise multi_err
+                except Exception as edit_err:
+                    logger.warning(f"OpenAI image edit with reference failed ({edit_err}), falling back to generate_image.")
+                    res = await provider.generate_image(
+                        prompt=prompt,
+                        size=openai_size,
+                        model=model_name,
+                        quality="low",
+                    )
+            else:
+                res = await provider.generate_image(
+                    prompt=prompt,
+                    size=openai_size,
+                    model=model_name,
+                    quality="low",
+                )
 
-            logger.info("Attempting OpenAI image generation with gpt-image-1-mini...")
-
-
-
-            res = await provider.generate_image(
-
-
-
-                prompt=prompt,
-
-
-
-                size="1024x1024",
-
-
-
-                model=getattr(settings, "OPENAI_IMAGE_MODEL", "gpt-image-1-mini")
-
-
-
-            )
-
-
-
-
-
-
-
-            # Check for base64 image (gpt-image-1-mini primary format)
-
-
-
+            # Check for base64 image
             b64_data = res.get("b64_json")
-
-
-
             if not b64_data and res.get("images") and isinstance(res["images"], list) and len(res["images"]) > 0:
-
-
-
                 b64_data = res["images"][0].get("b64_json")
 
-
-
-
-
-
-
             if b64_data:
-
-
-
                 b64_bytes = base64.b64decode(b64_data)
-
-
-
                 if len(b64_bytes) > 500:
-
-
-
                     with open(local_path, "wb") as f:
-
-
-
                         f.write(b64_bytes)
-
-
-
+                    if ar == "4:5":
+                        try:
+                            with Image.open(local_path) as im:
+                                w, h = im.size
+                                target_h = min(h, int(round(w * 5 / 4)))
+                                top = max(0, (h - target_h) // 2)
+                                im.crop((0, top, w, top + target_h)).convert("RGB").save(local_path, "JPEG", quality=92)
+                        except Exception as crop_err:
+                            logger.warning(f"4:5 crop notice: {crop_err}")
                     logger.info(f"Successfully saved OpenAI base64 image ({len(b64_bytes)} bytes) to {local_path}")
-
-
-
+                    if "uploads" in local_path.replace("\\", "/"):
+                        try:
+                            from app.services.media_store import save_file_to_db
+                            await save_file_to_db(local_path, content_type="image/jpeg")
+                        except Exception:
+                            pass
                     return local_path
 
 
@@ -746,39 +732,20 @@ class ImageGenerator:
 
 
 
-        if aspect_ratio == "1:1":
-
-
-
+        ar = (aspect_ratio or "9:16").strip()
+        if ar == "1:1":
             width, height = 1080, 1080
-
-
-
-            orientation_str = "square 1:1 aspect ratio, centered composition"
-
-
-
-        elif aspect_ratio == "16:9":
-
-
-
+            orientation_str = "square 1:1 aspect ratio, centered balanced composition"
+        elif ar == "4:5":
+            width, height = 1080, 1350
+            orientation_str = "4:5 vertical Instagram portrait framing"
+        elif ar == "16:9":
             width, height = 1280, 720
-
-
-
-            orientation_str = "16:9 landscape cinematic orientation"
-
-
-
+            orientation_str = "16:9 widescreen landscape composition"
         else:
-
-
-
+            ar = "9:16"
             width, height = 720, 1280
-
-
-
-            orientation_str = "9:16 vertical orientation"
+            orientation_str = "9:16 vertical full-frame composition"
 
 
 
@@ -798,18 +765,13 @@ class ImageGenerator:
 
 
 
-        # Check if the prompt is for a brand logo, emblem, or vector icon
-
-
-
-        is_logo_scene = any(w in clean_prompt.lower() for w in ["logo", "emblem", "monogram", "brand mark", "vector icon", "brand crest", "minimalist icon"])
-
-
+        # Only route to standalone logo generator when the user explicitly wants a standalone logo/icon (not a post/scene featuring a product)
+        low_clean_p = clean_prompt.lower()
+        logo_triggers = ["logo", "emblem", "monogram", "brand mark", "vector icon", "brand crest", "minimalist icon"]
+        post_scene_terms = ["post", "banner", "poster", "flyer", "advertisement", "ad ", "product", "smartphone", "phone", "bottle", "aircraft", "jet", "car", "shirt", "shoes", "watch", "laptop", "terminal", "background", "lighting", "scene"]
+        is_logo_scene = any(w in low_clean_p for w in logo_triggers) and not any(s in low_clean_p for s in post_scene_terms)
 
         if is_logo_scene:
-
-
-
             return await self.generate_logo(prompt=clean_prompt, seed=seed, width=width, height=height, target_path=local_path)
 
 
@@ -822,7 +784,9 @@ class ImageGenerator:
 
 
 
-        filtered_prompt = re.sub(r'\b(cartoon|anime|illustration|drawing|sketch|painting|vector|3d render|cgi)\b', '', clean_prompt, flags=re.IGNORECASE)
+        filtered_prompt = clean_prompt
+        non_photo_styles = ["cartoon", "anime", "illustration", "drawing", "sketch", "painting", "vector", "3d render", "cgi", "flat design", "minimalist graphic", "poster"]
+        requests_stylized = any(s in clean_prompt.lower() for s in non_photo_styles)
 
 
 
@@ -858,39 +822,31 @@ class ImageGenerator:
 
 
 
-        if is_human_scene:
+        if is_human_scene and not requests_stylized and "indian" not in clean_prompt.lower():
+            indian_ethnicity_clause = ", natural South Asian / Indian features and warm skin tone"
+        else:
+            indian_ethnicity_clause = ""
+        anti_east_asian = ""
 
 
 
-            indian_ethnicity_clause = (
 
 
 
-                "authentic Indian person with natural South Asian facial features, authentic warm wheatish Indian skin tone, "
 
-
-
-                "dark brown eyes, natural black hair, traditional Indian facial structure, candid genuine Indian expression, "
-
-
-
+        if requests_stylized:
+            realistic_photo_prompt = (
+                f"{filtered_prompt.strip()}{indian_ethnicity_clause}, "
+                f"{orientation_str}, crisp clean artwork, high detail, no watermark"
+            )
+        else:
+            realistic_photo_prompt = (
+                f"{filtered_prompt.strip()}{indian_ethnicity_clause}, "
+                f"high-resolution commercial studio quality, balanced natural lighting, crisp textures, "
+                f"{orientation_str}, no watermark"
             )
 
-
-
-            anti_east_asian = "strictly no Chinese face, no East Asian face, no Caucasian face, no porcelain doll face, no fantasy doll, "
-
-
-
-        else:
-
-
-
-            indian_ethnicity_clause = ""
-
-
-
-            anti_east_asian = ""
+        final_prompt = realistic_photo_prompt[:3000].strip()
 
 
 
@@ -898,44 +854,13 @@ class ImageGenerator:
 
 
 
-        realistic_photo_prompt = (
-
-
-
-            f"A real authentic 35mm photograph of {filtered_prompt.strip()}, {indian_ethnicity_clause}"
-
-
-
-            f"shot on Canon EOS R5 with 85mm f/1.4 lens, natural lighting, hyper-detailed human skin pores, "
-
-
-
-            f"realistic textures, {orientation_str}, 8k resolution, authentic realistic photograph, "
-
-
-
-            f"{anti_east_asian}strictly no anime, no cartoon, no 3d render, no illustration, no drawing, no CGI, no painting, no watermark"
-
-
-
-        )
-
-
-
-        final_prompt = realistic_photo_prompt[:2000].strip()
-
-
-
-
-
-
-
-        # 3. Attempt OpenAI Direct Generation
+        # 3. Attempt OpenAI Direct Generation (gpt-image-2)
         try:
             openai_result_path = await self._try_openai_image_generation(
                 prompt=final_prompt,
                 pil_refs=pil_refs,
-                local_path=local_path
+                local_path=local_path,
+                aspect_ratio=ar
             )
             if openai_result_path and os.path.exists(openai_result_path):
                 public_url = settings.get_public_url(f"/uploads/temp/{local_filename}")
@@ -943,7 +868,25 @@ class ImageGenerator:
         except Exception as e_openai:
             logger.warning(f"OpenAI image generation not available, falling back: {e_openai}")
 
-        # 4. Fallback to Pollinations AI Image Engine (ultra-fast, photorealistic, no API key required)
+        # 4. Fallback to Runway Image API when configured
+        if getattr(settings, "RUNWAYML_API_SECRET", None):
+            try:
+                from app.ai.providers.runway_provider import RunwayVideoProvider
+                rw = RunwayVideoProvider()
+                rw_img = await rw.generate_image(
+                    prompt=final_prompt,
+                    aspect_ratio=ar,
+                    out_dir=self.temp_dir,
+                    image_model="gen4_image_turbo",
+                )
+                rw_url = rw_img.get("image_url")
+                if rw_url:
+                    public_url = settings.get_public_url(rw_url)
+                    return {"image_url": public_url, "local_path": rw_url.lstrip("/"), "provider": "runway"}
+            except Exception as e_rw:
+                logger.warning(f"Runway image generation fallback notice: {e_rw}")
+
+        # 5. Secondary Fallback to Pollinations AI Image Engine (ultra-fast, photorealistic, no API key required)
         safe_prompt = urllib.parse.quote(final_prompt[:400])
         candidate_urls = [
             f"https://image.pollinations.ai/prompt/{safe_prompt}?width={width}&height={height}&seed={seed}&nologo=true&safe=true",
@@ -1076,13 +1019,8 @@ class ImageGenerator:
 
 
         if openai_result_path and os.path.exists(openai_result_path):
-
-
-
-            public_url = settings.get_public_url(f"/uploads/brand/{os.path.basename(local_path)}")
-
-
-
+            rel_path = "/" + local_path.replace("\\", "/").lstrip("/")
+            public_url = settings.get_public_url(rel_path)
             return {"image_url": public_url, "local_path": local_path, "provider": "openai"}
 
 
@@ -1172,13 +1110,7 @@ class ImageGenerator:
 
 
                         if os.path.exists(local_path):
-
-
-
-                            rel_url = f"/uploads/brand/{os.path.basename(local_path)}"
-
-
-
+                            rel_url = settings.get_public_url("/" + local_path.replace("\\", "/").lstrip("/"))
                             logger.info(f"Generated AI Logo saved to: {local_path}")
 
 

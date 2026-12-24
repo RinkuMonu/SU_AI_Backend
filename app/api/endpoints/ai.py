@@ -98,12 +98,18 @@ async def generate_marketing_content_endpoint(
 async def generate_promotional_video_endpoint(
     prompt: str,
     model: Optional[str] = None,
+    image_url: Optional[str] = None,
+    duration: int = 5,
+    aspect_ratio: str = "9:16",
     current_user: User = Depends(get_current_user),
     db=Depends(get_database),
 ):
-    """Generates vertical 9:16 promotional video using Gemini Function B."""
+    """Generates vertical 9:16 promotional video using configured AI video provider (Runway)."""
     user_id = await _check_generation_access(db, current_user, "ai_reel")
-    result = await generate_with_openai(task="video_generation", prompt=prompt, model=model)
+    opts = {"duration": duration, "aspect_ratio": aspect_ratio}
+    if image_url:
+        opts["image_url"] = image_url
+    result = await generate_with_openai(task="video_generation", prompt=prompt, model=model, options=opts)
     if result.get("success") is True:
         await CreditService.deduct_credits(db, user_id, "ai_reel")
     return result
@@ -374,22 +380,22 @@ async def generate_image(request: ImageGenerationRequest, current_user: User = D
             except Exception:
                 pass
 
-        # 2. Formulate realistic photorealistic prompt anchored on subject & authentic Indian features
-        base_prompt = request.prompt or request.additional_instruction or "high quality social media photography"
+        # 2. Formulate accurate image prompt faithful to the user's prompt
+        base_prompt = request.prompt or request.additional_instruction or "high quality commercial social media photography"
         human_terms = ["woman", "women", "girl", "girls", "man", "men", "boy", "person", "people", "portrait", "face", "model", "holi", "diwali", "festiv", "saree", "lehenga", "ethnic"]
         is_human = any(k in base_prompt.lower() for k in human_terms)
-        indian_clause = "authentic Indian person, natural South Asian facial features, warm wheatish Indian skin tone, dark brown eyes, strictly no Chinese face, no East Asian face, no porcelain doll face, no anime, " if is_human else ""
+        indian_clause = "natural South Asian facial features, authentic warm Indian skin tone, " if is_human else ""
 
         if extracted_subject:
             if extracted_subject.lower() not in base_prompt.lower():
                 final_prompt = (
-                    f"Raw authentic photograph of {extracted_subject}, {extracted_traits or ''}, "
-                    f"{indian_clause}{base_prompt}, cinematic natural lighting, photorealistic skin and fabric textures, 8k resolution, authentic likeness, documentary photography"
+                    f"{extracted_subject}, {extracted_traits or ''}, "
+                    f"{indian_clause}{base_prompt}, high detail, balanced studio/natural lighting, clean composition"
                 )
             else:
-                final_prompt = f"Raw authentic photograph of {indian_clause}{base_prompt}, 8k resolution, natural lighting, documentary photography"
+                final_prompt = f"{indian_clause}{base_prompt}, high detail, clean composition"
         else:
-            final_prompt = f"Raw authentic photograph of {indian_clause}{base_prompt}, 8k resolution, natural lighting, documentary photography"
+            final_prompt = f"{indian_clause}{base_prompt}, high detail, clean composition"
 
         # 3. Generate image
         image_gen = ImageGenerator()

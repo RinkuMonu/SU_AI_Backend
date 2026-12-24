@@ -84,7 +84,9 @@ class VideoComposer:
         script: Any,
         output_path: str,
         brand_colors: Dict[str, str] = None,
-        font_family: str = None
+        font_family: str = None,
+        target_w: int = 720,
+        target_h: int = 1280,
     ) -> str:
         scenes = script.scenes if hasattr(script, "scenes") else script.get("scenes", [])
         total_duration = script.duration_seconds if hasattr(script, "duration_seconds") else script.get("duration_seconds", 15)
@@ -96,22 +98,40 @@ class VideoComposer:
         accent_ass = self._hex_to_ass(brand_colors.get("accent") or brand_colors.get("secondary"), "&H0000FFFF")
         font_name = font_family or "Arial"
 
+        # Adapt typography & vertical safe zones cleanly across 9:16, 4:5, 1:1, and 16:9
+        if target_w > target_h:  # 16:9 landscape
+            font_top, font_title, font_voice, font_cta = 24, 30, 26, 28
+            m_top, m_title, m_voice, m_cta = 36, 92, 95, 42
+            title_chars, voice_chars = 44, 52
+        elif target_w == target_h:  # 1:1 square
+            font_top, font_title, font_voice, font_cta = 28, 36, 30, 34
+            m_top, m_title, m_voice, m_cta = 64, 136, 135, 72
+            title_chars, voice_chars = 34, 42
+        else:  # 9:16 / 4:5 portrait
+            scale_y = target_h / 1280.0
+            scale_w = target_w / 720.0
+            font_top = int(round(24 * scale_w))
+            font_title = int(round(32 * scale_w))
+            font_voice = int(round(26 * scale_w))
+            font_cta = int(round(30 * scale_w))
+            m_top = int(round(100 * scale_y))
+            m_title = int(round(180 * scale_y))
+            m_voice = int(round(300 * scale_y))
+            m_cta = int(round(240 * scale_y))
+            title_chars, voice_chars = 28, 36
+
         ass_lines = [
             "[Script Info]",
             "ScriptType: v4.00+",
-            "PlayResX: 720",
-            "PlayResY: 1280",
+            f"PlayResX: {target_w}",
+            f"PlayResY: {target_h}",
             "",
             "[V4+ Styles]",
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-            # Top badge (Hook / Brand Badge) with Brand Primary Accent
-            f"Style: TopHook, {font_name}, 24, {primary_ass}, &H000000FF, &H00000000, &H90000000, 1, 0, 0, 0, 100, 100, 1, 0, 3, 5, 0, 8, 40, 40, 100, 1",
-            # Center / Upper Scene Headline
-            f"Style: SceneTitle, {font_name}, 32, &H00FFFFFF, &H000000FF, &H00000000, &HB0000000, 1, 0, 0, 0, 100, 100, 1, 0, 3, 6, 0, 8, 40, 40, 180, 1",
-            # Spoken Voiceover subtitle (Elevated to MarginV=340 to stay ABOVE Instagram UI elements)
-            f"Style: VoiceCaption, {font_name}, 26, &H00FFFFFF, &H000000FF, &H00000000, &HB0000000, 1, 0, 0, 0, 100, 100, 0, 0, 3, 4, 0, 2, 40, 40, 340, 1",
-            # Final Scene CTA Badge with Brand Accent
-            f"Style: BottomCTA, {font_name}, 30, {accent_ass}, &H000000FF, &H00000000, &HB0000000, 1, 0, 0, 0, 100, 100, 1, 0, 3, 6, 0, 2, 40, 40, 280, 1",
+            f"Style: TopHook, {font_name}, {font_top}, {primary_ass}, &H000000FF, &H00000000, &H90000000, 1, 0, 0, 0, 100, 100, 1, 0, 3, 5, 0, 8, 40, 40, {m_top}, 1",
+            f"Style: SceneTitle, {font_name}, {font_title}, &H00FFFFFF, &H000000FF, &H00000000, &HB0000000, 1, 0, 0, 0, 100, 100, 1, 0, 3, 6, 0, 8, 40, 40, {m_title}, 1",
+            f"Style: VoiceCaption, {font_name}, {font_voice}, &H00FFFFFF, &H000000FF, &H00000000, &HB0000000, 1, 0, 0, 0, 100, 100, 0, 0, 3, 4, 0, 2, 40, 40, {m_voice}, 1",
+            f"Style: BottomCTA, {font_name}, {font_cta}, {accent_ass}, &H000000FF, &H00000000, &HB0000000, 1, 0, 0, 0, 100, 100, 1, 0, 3, 6, 0, 2, 40, 40, {m_cta}, 1",
             "",
             "[Events]",
             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -142,12 +162,12 @@ class VideoComposer:
             if not raw_title:
                 raw_title = scene.get("visual", "") if isinstance(scene, dict) else getattr(scene, "visual", "")
             if raw_title:
-                wrapped_title = self._wrap_text(raw_title, max_chars=28)
+                wrapped_title = self._wrap_text(raw_title, max_chars=title_chars)
                 ass_lines.append(f"Dialogue: 1,{start_str},{end_str},SceneTitle,,0,0,0,,{wrapped_title}")
 
             raw_voice = scene.get("voiceover", "") if isinstance(scene, dict) else getattr(scene, "voiceover", "")
             if raw_voice:
-                wrapped_voice = self._wrap_text(raw_voice, max_chars=36)
+                wrapped_voice = self._wrap_text(raw_voice, max_chars=voice_chars)
                 ass_lines.append(f"Dialogue: 2,{start_str},{end_str},VoiceCaption,,0,0,0,,{wrapped_voice}")
 
             if i == num_scenes - 1:
@@ -163,7 +183,7 @@ class VideoComposer:
 
     async def _download_file(self, url: str, path: str) -> bool:
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
+            async with httpx.AsyncClient(timeout=60.0) as client:
                 res = await client.get(url, follow_redirects=True)
                 if res.status_code == 200 and len(res.content) > 1000:
                     with open(path, "wb") as f:
@@ -208,6 +228,12 @@ class VideoComposer:
         if not image_url_or_path:
             return self._find_fallback_image(product_name)
         
+        if "uploads/" in image_url_or_path:
+            from app.services.media_store import restore_media_from_db
+            restored = await restore_media_from_db(image_url_or_path)
+            if restored and os.path.exists(restored):
+                return restored
+
         clean_path = image_url_or_path.lstrip("/\\")
         if os.path.exists(clean_path):
             return clean_path
@@ -354,6 +380,7 @@ class VideoComposer:
 
         ratio_map = {
             "1:1": (1080, 1080),
+            "4:5": (1080, 1350),
             "16:9": (1280, 720),
             "9:16": (720, 1280),
         }
@@ -389,9 +416,10 @@ class VideoComposer:
 
         scene_video_files = []
         total_duration = 0.0
+        video_cursor = 0.0
 
         for i, sc in enumerate(scenes):
-            seg_img_raw = video_segments[i] if i < len(video_segments) else video_segments[0]
+            seg_img_raw = video_segments[i % len(video_segments)]
             local_img_path = await self._resolve_image_path(seg_img_raw, f"{job_id}_img_{i}", product_name=product_name)
             if not local_img_path or not os.path.exists(local_img_path):
                 local_img_path = await self._resolve_image_path(video_segments[0], f"{job_id}_img_0", product_name=product_name)
@@ -426,7 +454,9 @@ class VideoComposer:
             fade_out_st = max(0.0, duration - fade_in_d)
 
             if is_video:
-                # Video input: target aspect ratio scale, color grade & boundary crossfade
+                # Continuous playback across scenes using -stream_loop -1 + advancing -ss offset
+                seek_offset = video_cursor if len(set(video_segments)) <= 1 else 0.0
+                video_cursor += float(duration)
                 vf = (
                     f"[0:v]scale={target_w}:{target_h}:force_original_aspect_ratio=increase,crop={target_w}:{target_h},setsar=1,"
                     "eq=contrast=1.06:brightness=0.01:saturation=1.08,unsharp=5:5:0.6:5:5:0.0,vignette=PI/4,"
@@ -434,6 +464,8 @@ class VideoComposer:
                 )
                 cmd_scene = [
                     ffmpeg_exe, "-y",
+                    "-stream_loop", "-1",
+                    "-ss", f"{seek_offset:.2f}",
                     "-i", local_img_path,
                     "-filter_complex", vf,
                     "-map", "[v]",
@@ -478,7 +510,7 @@ class VideoComposer:
         ass_path = None
         if captions_enabled and script:
             ass_path = os.path.join(self.temp_dir, f"{job_id}.ass")
-            self._generate_ass(script, ass_path, brand_colors, font_family)
+            self._generate_ass(script, ass_path, brand_colors, font_family, target_w=target_w, target_h=target_h)
 
         out_filename = f"{job_id}.mp4"
         output_path = os.path.join(self.output_dir, out_filename)
@@ -542,25 +574,22 @@ class VideoComposer:
         else:
             video_filter = f"{concat_v};[raw_v]copy[v]"
 
-        # Dynamic Audio Ducking: Voiceover ducks background music smoothly by -14dB
+        # Dynamic Audio Ducking: pad audio to exact total_duration so narration + BGM never cut off early
         if has_bgm and has_voice:
-            # Music ducks under voiceover using sidechaincompress
             audio_filter = (
-                f"[{voice_input_idx}:a]asplit=2[v_audio][v_ctrl];"
+                f"[{voice_input_idx}:a]apad=whole_dur={total_duration},atrim=0:{total_duration},asplit=2[v_audio][v_ctrl];"
                 f"[{bgm_input_idx}:a]volume=0.35[bgm_pre];"
                 f"[bgm_pre][v_ctrl]sidechaincompress=threshold=0.03:ratio=5:attack=25:release=400:makeup=1.0[bgm_ducked];"
                 f"[v_audio]volume=1.8[v_out];"
-                f"[v_out][bgm_ducked]amix=inputs=2:duration=first:dropout_transition=2[a]"
+                f"[v_out][bgm_ducked]amix=inputs=2:duration=first:dropout_transition=2,atrim=0:{total_duration}[a]"
             )
         elif has_bgm and not has_voice:
-            # Music only (Voiceover disabled) - full studio volume with fade in/out
             audio_filter = (
                 f"[{bgm_input_idx}:a]volume=0.90,"
-                f"afade=t=in:ss=0:d=0.8,afade=t=out:st={max(0, total_duration - 1.2)}:d=1.2[a]"
+                f"afade=t=in:ss=0:d=0.8,afade=t=out:st={max(0, total_duration - 1.2)}:d=1.2,atrim=0:{total_duration}[a]"
             )
         else:
-            # Voiceover only or silent track
-            audio_filter = f"[{voice_input_idx}:a]volume=1.5[a]"
+            audio_filter = f"[{voice_input_idx}:a]apad=whole_dur={total_duration},atrim=0:{total_duration},volume=1.5[a]"
 
         filter_complex = f"{video_filter};{audio_filter}"
 
@@ -573,7 +602,8 @@ class VideoComposer:
             "-t", str(total_duration),
             "-r", str(fps),
             "-c:v", "libx264",
-            "-preset", "fast",
+            "-preset", "veryfast",
+            "-threads", "0",
             "-b:v", "3200k",
             "-maxrate", "4200k",
             "-bufsize", "6000k",
@@ -604,7 +634,8 @@ class VideoComposer:
                     "-t", str(total_duration),
                     "-r", str(fps),
                     "-c:v", "libx264",
-                    "-preset", "fast",
+                    "-preset", "veryfast",
+                    "-threads", "0",
                     "-b:v", "3200k",
                     "-pix_fmt", "yuv420p",
                     "-c:a", "aac",

@@ -77,9 +77,15 @@ class ExternalVideoProvider(VideoProvider):
 
 
 def get_video_provider():
-    provider_name = getattr(settings, "VIDEO_PROVIDER", "veo").lower()
+    provider_name = (getattr(settings, "VIDEO_PROVIDER", "") or "").lower().strip()
+    if provider_name == "runway" or (not provider_name and getattr(settings, "RUNWAYML_API_SECRET", None)):
+        from app.ai.providers.runway_provider import RunwayVideoProvider
+        return RunwayVideoProvider()
     if provider_name in ["veo", "video", "openai"]:
         return VeoVideoProvider()
     elif provider_name == "mock":
         return MockVideoProvider()
+    if getattr(settings, "RUNWAYML_API_SECRET", None):
+        from app.ai.providers.runway_provider import RunwayVideoProvider
+        return RunwayVideoProvider()
     return ExternalVideoProvider()

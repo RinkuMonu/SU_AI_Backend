@@ -7,6 +7,8 @@ from app.schemas.brand import (
     BrandKitStatusResponse,
     BrandKitActionResponse,
     AILogoGenerateRequest,
+    AIDescriptionRequest,
+    AILogoPromptRequest,
 )
 from app.schemas.ai import WebsiteAnalysisRequest
 
@@ -241,6 +243,171 @@ async def upload_brand_logo(
     }
 
 
+@router.post("/upload-product-image", operation_id="brand_upload_product_image")
+async def upload_brand_product_image(
+    file: UploadFile = File(...),
+    current_user: CurrentUser = Depends(require_businessman)
+):
+    """
+    Uploads a product image for the user's Brand Kit with extension and size validation.
+    """
+    from pathlib import Path
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid file format '{ext}'. Only JPG, JPEG, PNG, and WEBP are supported."
+        )
+
+    image_url = await save_image(file, "products")
+    return {
+        "success": True,
+        "message": "Product image uploaded successfully",
+        "data": {
+            "image_url": image_url
+        }
+    }
+
+
+@router.post("/generate-description", operation_id="brand_generate_description")
+async def generate_ai_business_description(
+    request: AIDescriptionRequest,
+    current_user: CurrentUser = Depends(require_businessman),
+):
+    """
+    Generates a compelling, high-converting business description from the brand's
+    entered top details (name, category, sub-category, type, tagline, website).
+    """
+    from app.services.ai_service import AIService
+
+    name = (request.business_name or "").strip()
+    if len(name) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Business name is required to generate a description."
+        )
+
+    cat = (request.business_category or "").strip()
+    sub = (request.sub_category or "").strip()
+    b_type = (request.business_type or "").strip()
+    tag = (request.tagline or "").strip()
+    web = (request.website or "").strip()
+
+    prompt = (
+        f"Write a rich, compelling, detailed brand description of 3 to 4 full sentences "
+        f"(strictly between 480 and 680 characters) for the following business:\n"
+        f"- Business Name: {name}\n"
+        f"- Category: {cat or 'General Business'}\n"
+        + (f"- Sub-Category: {sub}\n" if sub else "")
+        + (f"- Business Type: {b_type}\n" if b_type else "")
+        + (f"- Tagline: {tag}\n" if tag else "")
+        + (f"- Website: {web}\n" if web else "")
+        + "\nRules: Plain natural prose (NO quotes, NO bullet points, NO hashtags, NO emojis, NO markdown). "
+        "Include what the brand offers, its quality standards, customer experience, and unique value proposition so it fills 3 to 4 full lines clearly (480–680 characters)."
+    )
+
+    description = ""
+    try:
+        res = await AIService().generate_text_content(
+            prompt=prompt,
+            system_instruction="You are an elite brand strategist and copywriter. Output only the clean final 3-4 sentence business description (480-680 characters).",
+            options={"temperature": 0.7, "max_tokens": 350},
+        )
+        description = (res.get("text") or "").strip().strip('"').strip("'")
+    except Exception:
+        description = ""
+
+    if not description:
+        focus = sub or cat or "quality products and services"
+        type_part = f" as a trusted {b_type.lower()}" if b_type else ""
+        tag_part = f" Guided by our promise — {tag} —" if tag else ""
+        description = (
+            f"{name} is committed to delivering exceptional {focus.lower()}{type_part} designed for modern customers who value authenticity, precision, and standout quality. "
+            f"{tag_part} Every offering combines thoughtful craftsmanship with reliable performance to elevate your everyday experience and exceed expectations. "
+            f"From personalized customer care to carefully curated solutions, we focus on building lasting trust, consistent value, and memorable results for every client we serve."
+        )
+
+    if len(description) > 950:
+        description = description[:945].rsplit(" ", 1)[0].rstrip(",.; ") + "."
+
+    return {
+        "success": True,
+        "message": "Business description generated successfully",
+        "data": {"description": description},
+    }
+
+
+@router.post("/generate-logo-prompt", operation_id="brand_generate_logo_prompt")
+async def generate_ai_logo_prompt(
+    request: AILogoPromptRequest,
+    current_user: CurrentUser = Depends(require_businessman),
+):
+    """
+    Generates an artistic, industry-specific visual theme & symbol prompt for AI Logo generation
+    based on the business details already entered in Brand Kit.
+    """
+    from app.services.ai_service import AIService
+
+    name = (request.business_name or "").strip()
+    if len(name) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Business name is required to generate a logo prompt."
+        )
+
+    cat = (request.business_category or "").strip()
+    sub = (request.sub_category or "").strip()
+    b_type = (request.business_type or "").strip()
+    tag = (request.tagline or "").strip()
+    desc = (request.business_description or "").strip()
+    style = (request.style or "minimalist_modern").replace("_", " ")
+    tone = (request.tone or "").strip()
+
+    initial = name[0].upper() if name else "B"
+    prompt = (
+        f"Write a rich, imaginative, graphic-design logo art-direction prompt (2 sentences, 160 to 300 characters) "
+        f"to generate a stunning vector brand logo for:\n"
+        f"- Brand Name: {name} (initial '{initial}')\n"
+        f"- Category: {cat or 'Modern Brand'}\n"
+        + (f"- Sub-Category: {sub}\n" if sub else "")
+        + (f"- Business Type: {b_type}\n" if b_type else "")
+        + (f"- Tagline: {tag}\n" if tag else "")
+        + (f"- Description: {desc[:220]}\n" if desc else "")
+        + f"- Chosen Logo Style: {style}\n"
+        + (f"- Brand Tone: {tone}\n" if tone else "")
+        + "\nRules: Describe an iconic symbol/motif + clean typography or stylized monogram + symmetry/geometry + finish. "
+        "Output ONLY the prompt text cleanly (no quotes, no markdown, no bullet points, no '#hex' codes, under 320 chars)."
+    )
+
+    logo_prompt = ""
+    try:
+        res = await AIService().generate_text_content(
+            prompt=prompt,
+            system_instruction="You are an award-winning brand identity director. Output only a concise, vivid logo visual prompt.",
+            options={"temperature": 0.75, "max_tokens": 180},
+        )
+        logo_prompt = (res.get("text") or "").strip().strip('"').strip("'")
+    except Exception:
+        logo_prompt = ""
+
+    if not logo_prompt:
+        domain = sub or cat or "modern business"
+        logo_prompt = (
+            f"Create a striking {style} brand emblem for {name} inspired by {domain.lower()}, "
+            f"combining a custom iconic symbol with a refined stylized '{initial}' monogram, crisp golden-ratio geometry, "
+            f"and balanced modern typography on a clean studio backdrop."
+        )
+
+    if len(logo_prompt) > 360:
+        logo_prompt = logo_prompt[:356].rsplit(" ", 1)[0].rstrip(",.; ") + "."
+
+    return {
+        "success": True,
+        "message": "AI logo visual prompt generated successfully",
+        "data": {"prompt": logo_prompt},
+    }
+
+
 @router.post("/generate-logo", operation_id="brand_generate_logo")
 async def generate_ai_logo(
     request: AILogoGenerateRequest,
@@ -252,7 +419,6 @@ async def generate_ai_logo(
     directly to local storage (/uploads/brand/), and returns the verified asset reference.
     """
     owner_id = str(current_user["id"])
-    await SubscriptionService.check_feature_access(db, owner_id, "ai_image")
     await CreditService.check_credits(db, owner_id, "ai_image")
     result = await generate_and_save_ai_logo(db, owner_id, request)
     if result.get("logo_url"):
