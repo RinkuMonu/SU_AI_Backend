@@ -14,6 +14,11 @@ from app.core.database import get_database
 from app.models.website_builder import WebsiteProject, WebsiteBuilderSession
 from app.services.business_service import BusinessService
 from app.services.brand_service import get_brand_kit
+from app.services.website_design_system import (
+    detect_site_language,
+    get_language_pack,
+    resolve_design_system,
+)
 from app.ai.factory import AIProviderFactory
 
 logger = logging.getLogger(__name__)
@@ -28,35 +33,10 @@ class WebsiteBuilderService:
     @staticmethod
     def detect_language_mode(text: str, current_lang: str = "en") -> str:
         """
-        Detects user language preference:
-        - 'hi': Pure Hindi (Devanagari script)
-        - 'hinglish': Conversational Hinglish (Hindi written in Latin script)
-        - 'en': English
+        Detects user language preference across English, Hindi (Devanagari), Hinglish,
+        and regional Indian languages (Marathi, Gujarati, Punjabi, Bengali, Tamil, Telugu, Kannada, Malayalam).
         """
-        if not text:
-            return current_lang or "en"
-
-        if re.search(r"[\u0900-\u097F]", text):
-            return "hi"
-
-        hinglish_markers = {
-            "mera", "meri", "mere", "hai", "hain", "hoon", "hum", "humara", "humari",
-            "bana", "banao", "banado", "kardo", "karo", "karna", "chahiye", "dukaan",
-            "dost", "bhai", "naam", "kya", "kaise", "nahi", "haan", "theek", "accha",
-            "acha", "yeh", "woh", "wala", "wali", "wale", "kripya", "aap", "tum",
-            "lekin", "batao", "bhej", "chalega", "aur", "pe", "mein", "se", "sirf",
-            "korean", "mithai", "shuru", "kaam", "badhiya", "sundar", "rang", "badal",
-            "badlo", "ka", "ki", "ke", "karo"
-        }
-
-        words = set(re.findall(r"[a-zA-Z]+", text.lower()))
-        if len(words.intersection(hinglish_markers)) >= 1:
-            return "hinglish"
-
-        if current_lang in ["hi", "hinglish"] and len(words) <= 3:
-            return current_lang
-
-        return "en"
+        return detect_site_language(text, current_lang=current_lang)
 
     @staticmethod
     def get_localized_text(key: str, lang: str = "en", **kwargs) -> str:
@@ -765,69 +745,23 @@ Return ONLY valid JSON:
     # ---------------------------------------------------------
 
     @staticmethod
+    @staticmethod
     def resolve_palette(
         text: str = "",
         category: str = "",
-        brand_guidelines: dict = None
+        brand_guidelines: dict = None,
+        template_id: Optional[str] = None,
+        template_name: Optional[str] = None,
+        custom_prompt: Optional[str] = None,
     ) -> dict:
-
-        brand = brand_guidelines or {}
-
-        primary = brand.get("primary_color")
-        secondary = brand.get("secondary_color")
-        accent = brand.get("accent_color")
-
-        if primary and str(primary).startswith("#"):
-            return {
-                "primary": primary,
-                "secondary": secondary or primary,
-                "accent": accent or "#F59E0B",
-                "font": brand.get("font") or "outfit"
-            }
-
-        category_lower = category.lower()
-
-        palettes = {
-            "servers & cloud hosting": ("#0284C7", "#0F172A", "#38BDF8"),
-            "servers": ("#0284C7", "#0F172A", "#38BDF8"),
-            "cloud": ("#0284C7", "#0F172A", "#38BDF8"),
-            "farm house & resort": ("#15803D", "#14532D", "#F59E0B"),
-            "farm house": ("#15803D", "#14532D", "#F59E0B"),
-            "farmhouse": ("#15803D", "#14532D", "#F59E0B"),
-            "stationery & books": ("#4338CA", "#1E1B4B", "#06B6D4"),
-            "stationery": ("#4338CA", "#1E1B4B", "#06B6D4"),
-            "korean sweet shop": ("#EC4899", "#9D174D", "#FCD34D"),
-            "grocery & kirana": ("#059669", "#065F46", "#F97316"),
-            "medical & clinic": ("#0284C7", "#0369A1", "#10B981"),
-            "automotive & garage": ("#374151", "#111827", "#EF4444"),
-            "education & coaching": ("#2563EB", "#1E40AF", "#F59E0B"),
-            "indian sweet shop": ("#9A3412", "#7C2D12", "#F59E0B"),
-            "flower shop": ("#BE185D", "#166534", "#F9A8D4"),
-            "gym & fitness": ("#EA580C", "#111827", "#10B981"),
-            "restaurant": ("#991B1B", "#451A03", "#F59E0B"),
-            "clothing store": ("#1E293B", "#334155", "#DB2777"),
-            "clothing & fashion": ("#1E293B", "#334155", "#DB2777"),
-            "beauty salon": ("#BE185D", "#831843", "#F9A8D4"),
-            "beauty salon & spa": ("#BE185D", "#831843", "#F9A8D4"),
-            "jewellery store": ("#92400E", "#451A03", "#FBBF24"),
-            "real estate": ("#0F766E", "#134E4A", "#38BDF8"),
-            "technology business": ("#1D4ED8", "#111827", "#06B6D4"),
-        }
-
-        matched_pal = None
-        for k, v in palettes.items():
-            if k in category_lower or category_lower in k:
-                matched_pal = v
-                break
-
-        primary, secondary, accent = matched_pal or ("#4F46E5", "#312E81", "#F59E0B")
-
-        return {
-            "primary": primary,
-            "secondary": secondary,
-            "accent": accent,
-            "font": "outfit"
-        }
+        return resolve_design_system(
+            text=text,
+            category=category,
+            brand_guidelines=brand_guidelines,
+            template_id=template_id,
+            template_name=template_name,
+            custom_prompt=custom_prompt,
+        )
 
     # ---------------------------------------------------------
     # RICH HOMEPAGE SECTION GENERATORS
@@ -1197,10 +1131,15 @@ Return ONLY valid JSON:
         data = data or {}
         action = data.get("action")
 
+        session_lang = getattr(session, "language", None) or "en"
+        base_lang = session_lang if (session_lang != "en" and (not language or str(language).lower() in ("english", "en"))) else (language or session_lang)
         lang = WebsiteBuilderService.detect_language_mode(
             message,
-            language or getattr(session, "language", "en")
+            base_lang
         )
+        # Preserve established local language when user clicks UI quick-action buttons
+        if action and lang == "en" and session_lang != "en":
+            lang = session_lang
         session.language = lang
 
         lower_msg = message.lower().strip()
@@ -2195,47 +2134,54 @@ Return ONLY valid JSON:
         logo: str,
         service_tab_name: str,
         offerings: str = "",
-        details: str = ""
+        details: str = "",
+        lang: str = "en",
     ) -> dict:
-        nav = ["Home", "About", service_tab_name, "Contact"]
+        from app.services.website_design_system import get_language_pack
+        lp = get_language_pack(lang)
+        nav = [lp["home"], lp["about"], service_tab_name, lp["contact"]]
         stats_sec = WebsiteBuilderService.get_default_stats_section(category)
         test_sec = WebsiteBuilderService.get_default_testimonials_section(business_name, category)
         faq_sec = WebsiteBuilderService.get_default_faq_section(business_name, category)
         cta_sec = WebsiteBuilderService.get_default_cta_section(business_name, category)
+        if lang != "en":
+            test_sec["title"] = lp["testimonials_title"]
+            faq_sec["title"] = lp["faq_title"]
+            cta_sec["cta"] = lp["cta_btn"]
 
         hero_img = WebsiteBuilderService.resolve_curated_image(category, f"{business_name} {category} storefront", 0, True)
         about_img = WebsiteBuilderService.resolve_curated_image(category, f"{business_name} craftsmanship", 1, False)
 
         pages = [
             {
-                "name": "Home",
+                "name": lp["home"],
                 "sections": [
                     {"type": "navbar", "title": business_name, "logo": logo, "navigation": nav},
                     {
                         "type": "hero",
-                        "title": f"Welcome to {business_name}",
-                        "subtitle": f"Premier {category} offering tailored solutions and excellence. {details or offerings or 'Dedicated to quality and customer satisfaction.'}",
-                        "cta": "Explore Offerings",
-                        "secondary_cta": "About Us",
+                        "title": business_name if lang != "en" else f"Welcome to {business_name}",
+                        "subtitle": (details or offerings or f"{category} — {business_name}"),
+                        "cta": lp["explore"],
+                        "secondary_cta": lp["about_cta"],
                         "image_url": hero_img,
                         "image_prompt": f"Professional photography of {category}"
                     },
                     stats_sec,
                     {
                         "type": "features",
-                        "title": f"Why Choose {business_name}",
-                        "subtitle": f"Committed to the highest standards in {category}",
+                        "title": lp["why_choose"],
+                        "subtitle": f"{business_name} — {category}",
                         "items": [
-                            {"title": "Premium Quality", "description": "Strict quality benchmarks on every single delivery.", "image_url": WebsiteBuilderService.resolve_curated_image(category, "quality", 2, False)},
-                            {"title": "Customer First", "description": "Attentive, personalized care suited to your exact needs.", "image_url": WebsiteBuilderService.resolve_curated_image(category, "service", 3, False)},
-                            {"title": "Reliable & Prompt", "description": "Dependable execution with verified satisfaction.", "image_url": WebsiteBuilderService.resolve_curated_image(category, "trust", 4, False)}
+                            {"title": "Premium Quality", "description": f"{business_name} {category}", "image_url": WebsiteBuilderService.resolve_curated_image(category, "quality", 2, False)},
+                            {"title": "Customer First", "description": offerings or category, "image_url": WebsiteBuilderService.resolve_curated_image(category, "service", 3, False)},
+                            {"title": "Trusted Craft", "description": details or category, "image_url": WebsiteBuilderService.resolve_curated_image(category, "trust", 4, False)}
                         ]
                     },
                     {
                         "type": "about",
-                        "title": f"The Story of {business_name}",
-                        "subtitle": "Devoted to Excellence & Care",
-                        "description": f"{business_name} was established with a singular focus: delivering trustworthy, top-tier {category} services. We take pride in building lasting relationships with every client we serve.",
+                        "title": f"{lp['about']}: {business_name}",
+                        "subtitle": category,
+                        "description": f"{business_name} — {category}. {details or offerings or ''}".strip(),
                         "image_url": about_img
                     },
                     test_sec,
@@ -2245,14 +2191,14 @@ Return ONLY valid JSON:
                 ]
             },
             {
-                "name": "About",
+                "name": lp["about"],
                 "sections": [
                     {"type": "navbar", "title": business_name, "logo": logo, "navigation": nav},
                     {
                         "type": "about",
-                        "title": f"About {business_name}",
-                        "subtitle": f"Our Mission, Vision, and Craftsmanship in {category}",
-                        "description": f"At {business_name}, we blend industry expertise with dedicated customer care. Whether you are discovering us for the first time or returning as a valued patron, we promise reliability and transparency.",
+                        "title": f"{lp['about']} — {business_name}",
+                        "subtitle": category,
+                        "description": f"{business_name} — {category}. {details or offerings or ''}".strip(),
                         "image_url": about_img
                     },
                     {"type": "footer", "title": business_name, "logo": logo}
@@ -2264,25 +2210,25 @@ Return ONLY valid JSON:
                     {"type": "navbar", "title": business_name, "logo": logo, "navigation": nav},
                     {
                         "type": "products",
-                        "title": f"Our {service_tab_name}",
-                        "subtitle": f"Explore our signature range of {category} offerings",
+                        "title": service_tab_name,
+                        "subtitle": f"{business_name} — {category}",
                         "items": [
-                            {"title": f"Signature {category} Offering", "description": "Our flagship service designed for peak satisfaction.", "price": "Contact for pricing", "image_url": WebsiteBuilderService.resolve_curated_image(category, "signature", 2, False)},
-                            {"title": "Premium Custom Solution", "description": "Tailored specifically around your individual requirements.", "price": "Custom estimate", "image_url": WebsiteBuilderService.resolve_curated_image(category, "custom", 3, False)},
-                            {"title": "Express Package", "description": "Fast-turnaround service without compromising quality.", "price": "Inquire today", "image_url": WebsiteBuilderService.resolve_curated_image(category, "express", 4, False)}
+                            {"title": f"{category} #1", "description": offerings or category, "price": "Contact", "image_url": WebsiteBuilderService.resolve_curated_image(category, "signature", 2, False)},
+                            {"title": f"{category} #2", "description": category, "price": "Contact", "image_url": WebsiteBuilderService.resolve_curated_image(category, "custom", 3, False)},
+                            {"title": f"{category} #3", "description": category, "price": "Contact", "image_url": WebsiteBuilderService.resolve_curated_image(category, "express", 4, False)}
                         ]
                     },
                     {"type": "footer", "title": business_name, "logo": logo}
                 ]
             },
             {
-                "name": "Contact",
+                "name": lp["contact"],
                 "sections": [
                     {"type": "navbar", "title": business_name, "logo": logo, "navigation": nav},
                     {
                         "type": "contact",
-                        "title": f"Contact {business_name}",
-                        "subtitle": "We are here to answer your questions and fulfill your needs.",
+                        "title": f"{lp['contact']} — {business_name}",
+                        "subtitle": f"{business_name} ({category})",
                         "hours": "Mon - Sat: 9:00 AM - 8:00 PM"
                     },
                     {"type": "footer", "title": business_name, "logo": logo}
@@ -2296,6 +2242,7 @@ Return ONLY valid JSON:
             "logo": logo,
             "theme": theme,
             "navigation": nav,
+            "language": lang,
             "pages": pages
         }
 
@@ -2349,57 +2296,77 @@ Return ONLY valid JSON:
         await WebsiteBuilderService.save_session(session)
 
         brand = collected.get("Brand Guidelines") or {}
+        offerings = collected.get("Products/Services", "")
+        details = collected.get("industry_details", "")
+        custom_story = collected.get("custom_page_content", "")
+        sel_template_id = collected.get("selected_template_id") or getattr(session, "selected_template", None)
+        sel_template_name = collected.get("selected_template_name") or f"{category} Modern Pro"
 
         theme = WebsiteBuilderService.resolve_palette(
+            text=f"{business_name} {category} {offerings} {details} {custom_story}",
             category=category,
-            brand_guidelines=brand
+            brand_guidelines=brand,
+            template_id=sel_template_id,
+            template_name=sel_template_name,
+            custom_prompt=f"{offerings} {details} {custom_story}",
         )
 
         logo = collected["Logo"]
 
-        offerings = collected.get("Products/Services", "")
-        details = collected.get("industry_details", "")
-
         ai = AIProviderFactory.get_provider(preferred="openai")
 
-        service_tab_name = "Products" if any(w in category.lower() for w in ["shop", "store", "flower", "sweet", "boutique", "bakery", "jewel"]) else "Services"
+        lang_pack = get_language_pack(lang)
+        is_retail_cat = any(w in category.lower() for w in ["shop", "store", "flower", "sweet", "boutique", "bakery", "jewel", "mithai", "kirana"])
+        service_tab_name = lang_pack["products"] if is_retail_cat else lang_pack["services"]
+        navigation_tabs = [lang_pack["home"], lang_pack["about"], service_tab_name, lang_pack["contact"]]
+        layout_variant = theme.get("layout_variant", "minimal_studio")
 
         prompt = f"""
-Create a complete, modern, multi-page professional website for this business.
+Create a complete, modern, bespoke, multi-page professional website tailored uniquely to this business and design archetype.
 
 BUSINESS NAME: {business_name}
 BUSINESS CATEGORY: {category}
 PRODUCTS/SERVICES: {offerings or category}
 ADDITIONAL DETAILS: {details}
-CUSTOM PAGE CONTENT & STORY: {collected.get('custom_page_content', '')}
-SELECTED TEMPLATE: {collected.get('selected_template_name') or f'{category} Modern Pro'}
+CUSTOM PAGE CONTENT & STORY: {custom_story}
+SELECTED TEMPLATE: {sel_template_name}
+DESIGN ARCHETYPE: {layout_variant} (primary: {theme['primary']}, font: {theme['font']})
+TARGET WEBSITE LANGUAGE: {lang_pack['name']}
+
+MANDATORY LANGUAGE RULE:
+{lang_pack['llm_rule']}
 
 REQUIREMENTS:
-1. Multi-Page Architecture: Generate 4 distinct pages in the "pages" array:
-   - "Home": Navbar, Hero, Stats, Features, About, Testimonials, FAQ, CTA, Footer.
-   - "About": Navbar, About story, Features, Footer.
-   - "{service_tab_name}": Navbar, Products/Services items, Gallery, Footer.
-   - "Contact": Navbar, Contact, Footer.
-2. Output strictly valid JSON matching this exact schema:
+1. Multi-Page Architecture: Generate 4 distinct pages in the "pages" array with localized tab names matching: {json.dumps(navigation_tabs, ensure_ascii=False)}:
+   - Page 1 ("{navigation_tabs[0]}"): Navbar, Hero, Stats (4 authentic metrics), Features (3-4 tailored highlights), About, Testimonials (3 realistic reviews), FAQ (3-4 helpful questions), CTA, Footer.
+   - Page 2 ("{navigation_tabs[1]}"): Navbar, About story, Features/Core Values, Footer.
+   - Page 3 ("{service_tab_name}"): Navbar, Products/Services (4-6 authentic offerings based on '{offerings or category}' with realistic pricing/details if applicable), Gallery, Footer.
+   - Page 4 ("{navigation_tabs[3]}"): Navbar, Contact, Footer.
+2. Design & Copy Originality:
+   - Tailor section headlines, badges, CTA labels, and layout rhythm uniquely for {business_name} ({category}) using the {layout_variant} aesthetic. Avoid generic clichés.
+3. Output strictly valid JSON matching this exact schema (keep JSON keys in English, write all display text values in {lang_pack['name']}):
 {{
   "pages": [
     {{
-      "name": "Home",
+      "name": "{navigation_tabs[0]}",
       "sections": [
-        {{"type": "navbar", "title": "{business_name}", "navigation": ["Home", "About", "{service_tab_name}", "Contact"]}},
-        {{"type": "hero", "title": "Compelling headline", "subtitle": "Clear value proposition", "cta": "Primary CTA", "secondary_cta": "Learn More", "image_prompt": "high quality {category} scene"}},
-        {{"type": "features", "title": "Why Choose Us", "subtitle": "Key strengths", "items": [{{"title": "Feature 1", "description": "Short detail"}}, {{"title": "Feature 2", "description": "Short detail"}}, {{"title": "Feature 3", "description": "Short detail"}}]}},
-        {{"type": "about", "title": "About {business_name}", "subtitle": "Our story", "description": "Authentic 2-3 sentence story", "image_prompt": "team or workspace for {category}"}},
-        {{"type": "contact", "title": "Get In Touch", "subtitle": "Reach out to us", "hours": "Mon - Sat: 9:00 AM - 8:00 PM"}},
+        {{"type": "navbar", "title": "{business_name}", "navigation": {json.dumps(navigation_tabs, ensure_ascii=False)}}},
+        {{"type": "hero", "title": "Compelling headline in {lang_pack['name']}", "subtitle": "Clear value proposition in {lang_pack['name']}", "cta": "Primary CTA in {lang_pack['name']}", "secondary_cta": "Secondary CTA in {lang_pack['name']}", "image_prompt": "high quality English photo prompt for {category}"}},
+        {{"type": "stats", "title": "{lang_pack['why_choose']}", "items": [{{"label": "Metric 1", "value": "100%", "description": "Detail"}}, {{"label": "Metric 2", "value": "10,000+", "description": "Detail"}}, {{"label": "Metric 3", "value": "24/7", "description": "Detail"}}, {{"label": "Metric 4", "value": "4.9★", "description": "Detail"}}]}},
+        {{"type": "features", "title": "{lang_pack['why_choose']}", "subtitle": "Key strengths in {lang_pack['name']}", "items": [{{"title": "Feature 1", "description": "Short detail"}}, {{"title": "Feature 2", "description": "Short detail"}}, {{"title": "Feature 3", "description": "Short detail"}}]}},
+        {{"type": "about", "title": "About heading in {lang_pack['name']}", "subtitle": "Subtitle", "description": "Authentic 2-3 sentence story in {lang_pack['name']}", "image_prompt": "English photo prompt for {category} team or workspace"}},
+        {{"type": "testimonials", "title": "{lang_pack['testimonials_title']}", "items": [{{"name": "Customer 1", "role": "Role", "quote": "Authentic review in {lang_pack['name']}"}}, {{"name": "Customer 2", "role": "Role", "quote": "Authentic review in {lang_pack['name']}"}}, {{"name": "Customer 3", "role": "Role", "quote": "Authentic review in {lang_pack['name']}"}}]}},
+        {{"type": "faq", "title": "{lang_pack['faq_title']}", "items": [{{"question": "Question 1 in {lang_pack['name']}", "answer": "Answer 1"}}, {{"question": "Question 2 in {lang_pack['name']}", "answer": "Answer 2"}}, {{"question": "Question 3 in {lang_pack['name']}", "answer": "Answer 3"}}]}},
+        {{"type": "cta", "title": "Compelling CTA title in {lang_pack['name']}", "subtitle": "Short persuasive line", "cta": "{lang_pack['cta_btn']}", "secondary_cta": "{lang_pack['explore']}"}},
         {{"type": "footer", "title": "{business_name}"}}
       ]
     }},
     {{
-      "name": "About",
+      "name": "{navigation_tabs[1]}",
       "sections": [
         {{"type": "navbar", "title": "{business_name}"}},
-        {{"type": "about", "title": "Our Mission", "description": "Company mission and expertise"}},
-        {{"type": "features", "title": "Our Core Values", "items": [{{"title": "Quality", "description": "Detail"}}, {{"title": "Trust", "description": "Detail"}}, {{"title": "Support", "description": "Detail"}}]}},
+        {{"type": "about", "title": "Mission heading in {lang_pack['name']}", "description": "Company mission and expertise in {lang_pack['name']}"}},
+        {{"type": "features", "title": "Core values in {lang_pack['name']}", "items": [{{"title": "Value 1", "description": "Detail"}}, {{"title": "Value 2", "description": "Detail"}}, {{"title": "Value 3", "description": "Detail"}}]}},
         {{"type": "footer", "title": "{business_name}"}}
       ]
     }},
@@ -2407,15 +2374,15 @@ REQUIREMENTS:
       "name": "{service_tab_name}",
       "sections": [
         {{"type": "navbar", "title": "{business_name}"}},
-        {{"type": "products", "title": "Our {service_tab_name}", "items": [{{"title": "Offering 1", "description": "Detail", "image_prompt": "{category} offering 1"}}, {{"title": "Offering 2", "description": "Detail", "image_prompt": "{category} offering 2"}}, {{"title": "Offering 3", "description": "Detail", "image_prompt": "{category} offering 3"}}]}},
+        {{"type": "products", "title": "{service_tab_name}", "items": [{{"title": "Offering 1", "description": "Detail", "price": "Price if known", "image_prompt": "English photo prompt for offering 1"}}, {{"title": "Offering 2", "description": "Detail", "image_prompt": "English photo prompt for offering 2"}}, {{"title": "Offering 3", "description": "Detail", "image_prompt": "English photo prompt for offering 3"}}, {{"title": "Offering 4", "description": "Detail", "image_prompt": "English photo prompt for offering 4"}}]}},
         {{"type": "footer", "title": "{business_name}"}}
       ]
     }},
     {{
-      "name": "Contact",
+      "name": "{navigation_tabs[3]}",
       "sections": [
         {{"type": "navbar", "title": "{business_name}"}},
-        {{"type": "contact", "title": "Contact {business_name}", "subtitle": "We look forward to hearing from you", "hours": "Mon - Sat: 9:00 AM - 8:00 PM"}},
+        {{"type": "contact", "title": "{navigation_tabs[3]}", "subtitle": "Contact invite in {lang_pack['name']}", "hours": "Mon - Sat: 9:00 AM - 8:00 PM"}},
         {{"type": "footer", "title": "{business_name}"}}
       ]
     }}
@@ -2428,14 +2395,14 @@ REQUIREMENTS:
                 ai.generate_json(
                     prompt,
                     system_prompt=(
-                        "You are a professional website designer and developer. "
-                        "Generate a complete multi-page website in valid JSON with Home, About, Services/Products, and Contact pages. "
+                        f"You are an elite website designer and multilingual copywriter fluent in {lang_pack['name']}. "
+                        f"{lang_pack['llm_rule']} "
                         "Never invent fake phone numbers, addresses, or emails unless provided in ADDITIONAL DETAILS."
                     ),
-                    temperature=0.3,
-                    max_tokens=3600,
+                    temperature=0.45,
+                    max_tokens=4500,
                 ),
-                timeout=22.0,
+                timeout=35.0,
             )
 
         except Exception:
@@ -2447,7 +2414,8 @@ REQUIREMENTS:
                 logo=logo,
                 service_tab_name=service_tab_name,
                 offerings=offerings,
-                details=details
+                details=details,
+                lang=lang,
             )
 
         has_valid_pages = (
@@ -2465,13 +2433,16 @@ REQUIREMENTS:
                 logo=logo,
                 service_tab_name=service_tab_name,
                 offerings=offerings,
-                details=details
+                details=details,
+                lang=lang,
             )
 
         pages = result["pages"]
-        navigation_tabs = ["Home", "About", service_tab_name, "Contact"]
+        # Use actual localized page names if GPT emitted them cleanly, otherwise navigation_tabs
+        if len(pages) >= 4:
+            navigation_tabs = [p.get("name") or navigation_tabs[i] for i, p in enumerate(pages[:4])]
 
-        home_page = next((p for p in pages if p.get("name", "").lower() == "home"), None)
+        home_page = pages[0] if pages else None
         if home_page:
             h_sections = home_page.get("sections", [])
             sec_types = [s.get("type", "").lower() for s in h_sections if isinstance(s, dict)]
@@ -2487,18 +2458,24 @@ REQUIREMENTS:
             sec_types = [s.get("type", "").lower() for s in h_sections if isinstance(s, dict)]
             if "testimonials" not in sec_types:
                 test_sec = WebsiteBuilderService.get_default_testimonials_section(business_name, category)
+                if lang != "en":
+                    test_sec["title"] = lang_pack["testimonials_title"]
                 footer_idx = next((i for i, s in enumerate(h_sections) if s.get("type") == "footer"), len(h_sections))
                 h_sections.insert(footer_idx, test_sec)
 
             sec_types = [s.get("type", "").lower() for s in h_sections if isinstance(s, dict)]
             if "faq" not in sec_types:
                 faq_sec = WebsiteBuilderService.get_default_faq_section(business_name, category)
+                if lang != "en":
+                    faq_sec["title"] = lang_pack["faq_title"]
                 footer_idx = next((i for i, s in enumerate(h_sections) if s.get("type") == "footer"), len(h_sections))
                 h_sections.insert(footer_idx, faq_sec)
 
             sec_types = [s.get("type", "").lower() for s in h_sections if isinstance(s, dict)]
             if "cta" not in sec_types:
                 cta_sec = WebsiteBuilderService.get_default_cta_section(business_name, category)
+                if lang != "en":
+                    cta_sec["cta"] = lang_pack["cta_btn"]
                 footer_idx = next((i for i, s in enumerate(h_sections) if s.get("type") == "footer"), len(h_sections))
                 h_sections.insert(footer_idx, cta_sec)
 
@@ -2555,6 +2532,9 @@ REQUIREMENTS:
         result["logo"] = logo
         result["theme"] = theme
         result["navigation"] = navigation_tabs
+        result["language"] = lang
+        result["template_id"] = str(sel_template_id or "default")
+        result["template_name"] = sel_template_name
 
         project = WebsiteProject(
             user_id=session.user_id,
@@ -3046,7 +3026,7 @@ Rules:
 
         ai = AIProviderFactory.get_provider(preferred="openai")
 
-        lang_name = "Hinglish (conversational Hindi in Latin script)" if lang == "hinglish" else "Hindi" if lang == "hi" else "English"
+        lang_name = get_language_pack(lang)["name"]
 
         prompt = f"""
 Edit the existing website based on user instruction.
@@ -3070,6 +3050,8 @@ Return JSON:
 
 Rules:
 - Preserve existing structure and content unless explicitly requested to change.
+- Write all updated or added website text strictly in {lang_name} (unless the user asked to switch language).
+- If the user asks to change the design/layout/theme style (e.g. dark mode, luxury editorial, organic, vibrant, minimal, bold), set updated_state.theme.layout_variant to one of: "dark_tech", "editorial_luxury", "organic_earth", "vibrant_bistro", "minimal_studio", "bold_commerce" and update colors/font to match.
 - In the 'message' field: Speak warmly and naturally to the user in {lang_name}. Keep it to 1-2 friendly, reassuring sentences. NEVER write dry technical changelogs or mention internal codes.
 - If requested to modify navbar or tabs:
   - Navbar MUST include the business name "{b_name}" and logo.

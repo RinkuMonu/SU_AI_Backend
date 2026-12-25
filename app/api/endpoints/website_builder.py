@@ -58,6 +58,9 @@ def format_site_payload(site):
     return {
         "business_name": getattr(site, "business_name", None),
         "business_category": website_data.get("business_category"),
+        "language": website_data.get("language") or getattr(site, "language", None),
+        "template_id": getattr(site, "template_id", None) or website_data.get("template_id"),
+        "template_name": website_data.get("template_name"),
         "logo": logo,
         "theme": theme,
         "pages": pages,
