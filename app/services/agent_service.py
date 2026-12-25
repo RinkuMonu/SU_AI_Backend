@@ -17,12 +17,14 @@ from app.services.business_service import BusinessService
 from app.services.brand_service import get_brand_kit
 from app.ai.services.post_generation import PostGenerationService
 from app.services.uni_knowledge import (
+    _CREDITS_PLAN_CACHE,
     build_minirag_context,
     get_user_credits_and_plan,
     match_guides,
     remember_last_guide,
     try_tier1_instant_response,
 )
+from app.services.credit_service import CreditService
 from app.services.prompt_cache import (
     get_cached_prompt_response,
     save_cached_prompt_response,
@@ -406,6 +408,16 @@ Return ONLY a valid, parseable JSON object without markdown code blocks, followi
         result["session_id"] = saved_session_id
         return result
 
+    async def _charge_uni_ai_turn(self, db, user_id: str) -> None:
+        """Charges 1 credit on every 2nd UNI AI query and invalidates balance caches."""
+        try:
+            res = await CreditService.charge_uni_ai_two_query(db, str(user_id))
+            if res.get("deducted"):
+                _CREDITS_PLAN_CACHE.pop(str(user_id), None)
+                _USER_CTX_CACHE.pop(str(user_id), None)
+        except Exception as exc:
+            logger.warning(f"UNI AI 2-query credit charge failed: {exc}")
+
     async def stream_and_execute(
         self,
         db,
@@ -419,6 +431,18 @@ Return ONLY a valid, parseable JSON object without markdown code blocks, followi
         - {"type": "chunk", "text": "..."}
         - {"type": "done", "navigate_to": ..., "action_label": ..., "session_id": ...}
         """
+        has_quota = await CreditService.check_uni_ai_two_query_quota(db, str(user_id))
+        if not has_quota:
+            msg = "Aapke AI credits khatam ho gaye hain (0 Credits left). UNI AI chat continue karne ke liye kripya plan upgrade karein ya credits top-up karein."
+            yield {"type": "chunk", "text": msg}
+            yield {
+                "type": "done",
+                "navigate_to": "/subscription",
+                "action_label": "Upgrade / Buy Credits",
+                "session_id": session_id,
+            }
+            return
+
         has_attachment = bool(attachment and attachment.get("data"))
 
         # 0. Tier 1 Zero-Token Instant Router (skipped when user attaches a file)
@@ -427,6 +451,7 @@ Return ONLY a valid, parseable JSON object without markdown code blocks, followi
                 db, user_id, command, language="Hinglish", session_id=session_id
             )
             if tier1_res is not None:
+                await self._charge_uni_ai_turn(db, user_id)
                 msg_text = tier1_res.get("message", "")
                 if msg_text:
                     tokens = re.findall(r"\S+\s*", msg_text)
@@ -481,6 +506,7 @@ Return ONLY a valid, parseable JSON object without markdown code blocks, followi
                 "data": {"navigate_to": c_nav, "action_label": c_lbl} if c_nav else cached_text,
             }
             saved_sid = await self._save_chat_turn(db, user_id, session_id, command, cached_result)
+            await self._charge_uni_ai_turn(db, user_id)
             yield {
                 "type": "done",
                 "navigate_to": c_nav,
@@ -575,6 +601,7 @@ Reply in {language} in a natural, warm & friendly tone with a direct, concise an
         }
         saved_session_id = await self._save_chat_turn(db, user_id, session_id, saved_command, result_to_save)
         if full_text:
+            await self._charge_uni_ai_turn(db, user_id)
             asyncio.create_task(
                 self._update_session_summary_bg(db, saved_session_id, session_summary, saved_command, full_text)
             )

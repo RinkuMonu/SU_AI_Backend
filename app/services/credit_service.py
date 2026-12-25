@@ -110,6 +110,68 @@ class CreditService:
         return updated_sub
 
     @staticmethod
+    async def check_uni_ai_two_query_quota(db, user_id: str) -> bool:
+        """Returns False only when this query is a 2nd-query billing turn and credits_remaining < 1."""
+        sub = await CreditService.get_or_create_subscription(db, user_id)
+        q_count = int(sub.get("uni_ai_query_count") or 0)
+        remaining = int(sub.get("credits_remaining") or 0)
+        if (q_count + 1) % 2 == 0 and remaining < 1:
+            return False
+        return True
+
+    @staticmethod
+    async def charge_uni_ai_two_query(db, user_id: str) -> dict:
+        """Increments uni_ai_query_count and deducts 1 credit on every 2nd query."""
+        await CreditService.get_or_create_subscription(db, user_id)
+        sub_collection = db["subscriptions"]
+        updated = await sub_collection.find_one_and_update(
+            {"user_id": user_id},
+            {
+                "$inc": {"uni_ai_query_count": 1},
+                "$set": {"updated_at": datetime.now(timezone.utc)},
+            },
+            return_document=ReturnDocument.AFTER,
+        )
+        q_count = int((updated or {}).get("uni_ai_query_count") or 1)
+        if q_count % 2 != 0:
+            return {
+                "deducted": False,
+                "query_count": q_count,
+                "credits_remaining": int((updated or {}).get("credits_remaining") or 0),
+            }
+
+        billed = await sub_collection.find_one_and_update(
+            {"user_id": user_id, "credits_remaining": {"$gte": 1}},
+            {
+                "$inc": {"credits_remaining": -1},
+                "$set": {"updated_at": datetime.now(timezone.utc)},
+            },
+            return_document=ReturnDocument.AFTER,
+        )
+        if not billed:
+            return {
+                "deducted": False,
+                "query_count": q_count,
+                "credits_remaining": int((updated or {}).get("credits_remaining") or 0),
+            }
+
+        await db["credit_transactions"].insert_one({
+            "user_id": user_id,
+            "transaction_type": "deduction",
+            "amount": 1,
+            "feature": "uni_ai_chat",
+            "balance_before": billed["credits_remaining"] + 1,
+            "balance_after": billed["credits_remaining"],
+            "description": f"UNI AI 2-query charge (query #{q_count})",
+            "created_at": datetime.now(timezone.utc),
+        })
+        return {
+            "deducted": True,
+            "query_count": q_count,
+            "credits_remaining": int(billed["credits_remaining"]),
+        }
+
+    @staticmethod
     async def refund_credits(db, user_id: str, action: str, job_id: str = None) -> dict:
         """Refunds credits (e.g. if an async job fails right away). Idempotent if job_id provided."""
         cost = FEATURE_PRICING.get(action, 1)
