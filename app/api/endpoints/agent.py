@@ -19,9 +19,17 @@ def _extract_agent_uid(current_user) -> str:
     return str(getattr(current_user, "id", ""))
 
 
+class AttachmentPayload(BaseModel):
+    type: str  # "image" | "document"
+    name: str
+    mime_type: Optional[str] = None
+    data: str  # base64 data URL or raw text
+
+
 class CommandRequest(BaseModel):
     command: str
     session_id: Optional[str] = None
+    attachment: Optional[AttachmentPayload] = None
 
 
 @router.post("/command")
@@ -56,9 +64,11 @@ async def execute_command_stream(
     if not user_id:
         raise HTTPException(status_code=401, detail="Unauthorized")
 
+    attachment_dict = request.attachment.model_dump() if request.attachment else None
+
     async def event_generator():
         async for ev in agent_service.stream_and_execute(
-            db, user_id, request.command, session_id=request.session_id
+            db, user_id, request.command, session_id=request.session_id, attachment=attachment_dict
         ):
             yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
 

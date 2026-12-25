@@ -1,9 +1,13 @@
 import asyncio
+import base64
+import io
 import time
 import uuid
 import json
 import re
 import logging
+import zipfile
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from bson import ObjectId
 from typing import Dict, Any, Optional, List
@@ -19,11 +23,56 @@ from app.services.uni_knowledge import (
     remember_last_guide,
     try_tier1_instant_response,
 )
+from app.services.prompt_cache import (
+    get_cached_prompt_response,
+    save_cached_prompt_response,
+)
 
 logger = logging.getLogger(__name__)
 
 _USER_CTX_CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
 _USER_CTX_TTL = 60.0
+
+
+def _extract_document_text(attachment: Dict[str, Any], max_chars: int = 6000) -> str:
+    """Extracts readable text from uploaded PDF, DOCX, or plain-text/CSV/MD/JSON documents."""
+    name = str(attachment.get("name") or "").lower()
+    mime = str(attachment.get("mime_type") or "").lower()
+    raw_data = str(attachment.get("data") or "")
+    if not raw_data:
+        return ""
+
+    if raw_data.startswith("data:") and ";base64," in raw_data:
+        b64_part = raw_data.split(";base64,", 1)[1]
+        try:
+            raw_bytes = base64.b64decode(b64_part)
+        except Exception:
+            return ""
+    else:
+        return raw_data[:max_chars]
+
+    try:
+        if name.endswith(".pdf") or "pdf" in mime:
+            from pypdf import PdfReader
+            reader = PdfReader(io.BytesIO(raw_bytes))
+            pages = []
+            for page in reader.pages[:8]:
+                txt = page.extract_text() or ""
+                if txt.strip():
+                    pages.append(txt.strip())
+            return "\n".join(pages)[:max_chars]
+
+        if name.endswith(".docx") or "wordprocessingml" in mime:
+            with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+                xml_bytes = zf.read("word/document.xml")
+            root = ET.fromstring(xml_bytes)
+            texts = [el.text for el in root.iter() if el.tag.endswith("}t") and el.text]
+            return " ".join(texts)[:max_chars]
+
+        return raw_bytes.decode("utf-8", errors="replace")[:max_chars]
+    except Exception as exc:
+        logger.warning(f"Document extraction failed for {name}: {exc}")
+        return ""
 
 
 class AgentService:
@@ -358,33 +407,41 @@ Return ONLY a valid, parseable JSON object without markdown code blocks, followi
         return result
 
     async def stream_and_execute(
-        self, db, user_id: str, command: str, session_id: Optional[str] = None
+        self,
+        db,
+        user_id: str,
+        command: str,
+        session_id: Optional[str] = None,
+        attachment: Optional[Dict[str, Any]] = None,
     ):
         """
         Streams UNI AI response events:
         - {"type": "chunk", "text": "..."}
         - {"type": "done", "navigate_to": ..., "action_label": ..., "session_id": ...}
         """
-        # 0. Tier 1 Zero-Token Instant Router (streamed smoothly in small word chunks)
-        tier1_res = await try_tier1_instant_response(
-            db, user_id, command, language="Hinglish", session_id=session_id
-        )
-        if tier1_res is not None:
-            msg_text = tier1_res.get("message", "")
-            if msg_text:
-                tokens = re.findall(r"\S+\s*", msg_text)
-                for i in range(0, len(tokens), 3):
-                    piece = "".join(tokens[i:i + 3])
-                    yield {"type": "chunk", "text": piece}
-                    await asyncio.sleep(0.01)
-            saved_session_id = await self._save_chat_turn(db, user_id, session_id, command, tier1_res)
-            yield {
-                "type": "done",
-                "navigate_to": tier1_res.get("navigate_to"),
-                "action_label": tier1_res.get("action_label"),
-                "session_id": saved_session_id,
-            }
-            return
+        has_attachment = bool(attachment and attachment.get("data"))
+
+        # 0. Tier 1 Zero-Token Instant Router (skipped when user attaches a file)
+        if not has_attachment:
+            tier1_res = await try_tier1_instant_response(
+                db, user_id, command, language="Hinglish", session_id=session_id
+            )
+            if tier1_res is not None:
+                msg_text = tier1_res.get("message", "")
+                if msg_text:
+                    tokens = re.findall(r"\S+\s*", msg_text)
+                    for i in range(0, len(tokens), 3):
+                        piece = "".join(tokens[i:i + 3])
+                        yield {"type": "chunk", "text": piece}
+                        await asyncio.sleep(0.01)
+                saved_session_id = await self._save_chat_turn(db, user_id, session_id, command, tier1_res)
+                yield {
+                    "type": "done",
+                    "navigate_to": tier1_res.get("navigate_to"),
+                    "action_label": tier1_res.get("action_label"),
+                    "session_id": saved_session_id,
+                }
+                return
 
         # 1. Tier 2: 60s cached user context + rolling summary + last 3 messages
         ctx, (session_summary, history) = await asyncio.gather(
@@ -394,6 +451,43 @@ Return ONLY a valid, parseable JSON object without markdown code blocks, followi
         business_dict = ctx["business_dict"]
         language = ctx["language"]
         credits_info = ctx["credits_info"]
+        brand_name = str(business_dict.get("name", ""))
+        industry_name = str(business_dict.get("category", ""))
+
+        # 1a. Shared Prompt Cache Check (skipped when user attaches a file)
+        cached_hit = None
+        if not has_attachment:
+            cached_hit = await get_cached_prompt_response(
+                db,
+                command,
+                language=language,
+                history=history,
+                brand_name=brand_name,
+                industry=industry_name,
+            )
+        if cached_hit:
+            cached_text = cached_hit.get("response", "")
+            if cached_text:
+                tokens = re.findall(r"\S+\s*", cached_text)
+                for i in range(0, len(tokens), 3):
+                    yield {"type": "chunk", "text": "".join(tokens[i:i + 3])}
+                    await asyncio.sleep(0.01)
+            c_nav = cached_hit.get("navigate_to")
+            c_lbl = cached_hit.get("action_label")
+            cached_result = {
+                "success": True,
+                "action": "chat",
+                "message": cached_text,
+                "data": {"navigate_to": c_nav, "action_label": c_lbl} if c_nav else cached_text,
+            }
+            saved_sid = await self._save_chat_turn(db, user_id, session_id, command, cached_result)
+            yield {
+                "type": "done",
+                "navigate_to": c_nav,
+                "action_label": c_lbl,
+                "session_id": saved_sid,
+            }
+            return
 
         summary_block = f"\nConversation Summary:\n{session_summary}\n" if session_summary else ""
         history_text = ""
@@ -411,21 +505,48 @@ Return ONLY a valid, parseable JSON object without markdown code blocks, followi
         nav_to = matched[0]["route"] if matched else None
         nav_lbl = f"Open {matched[0]['name']}" if matched else None
 
+        image_url_arg: Optional[str] = None
+        attachment_block = ""
+        saved_command = command
+        if has_attachment and attachment:
+            att_type = str(attachment.get("type") or "document")
+            att_name = str(attachment.get("name") or "file")
+            if att_type == "image":
+                image_url_arg = str(attachment.get("data"))
+                attachment_block = (
+                    f"\nAttached Image: {att_name}\n"
+                    "(Inspect the attached image directly and answer the user's request with helpful analysis, captions, hashtags, or marketing feedback. "
+                    "Even if user credits are 0, still provide full text analysis/ideas; only paid image/reel generation requires credits.)\n"
+                )
+                saved_command = f"[Image: {att_name}] {command}".strip()
+            else:
+                doc_text = _extract_document_text(attachment)
+                if doc_text:
+                    attachment_block = (
+                        f"\nAttached Document ({att_name}) Content:\n{doc_text}\n"
+                        "(Use this document content directly to answer the user's request.)\n"
+                    )
+                else:
+                    attachment_block = f"\nAttached Document: {att_name} (Could not extract readable text; let the user know politely if needed.)\n"
+                saved_command = f"[Document: {att_name}] {command}".strip()
+
         stream_prompt = f"""Business Context:
 - Brand: {business_dict.get('name', 'My Brand')} ({business_dict.get('category', 'Retail & E-commerce')})
 - Preferred Language: {language}
 
 Platform & Account Context (Use exact routes and credit costs from here):
 {rag_context}
-{summary_block}{history_text}
+{summary_block}{history_text}{attachment_block}
 User Message: "{command}"
 
-Reply directly in {language} ONLY for what the user asked. No greetings, no filler, no unsolicited tips, no JSON wrapper."""
+Reply in {language} in a natural, warm & friendly tone with a direct, concise answer ONLY if the user's message is about DhandaGrow, credits, business growth, or marketing (use openings like "Bilkul!" or "Zaroor!" only when replying to valid domain requests/ideas, never on factual status answers or refusals). If the user asks about coding/programming, math, general knowledge, or any non-business topic (in any language or script), politely refuse in 1 sentence and redirect to business/marketing help. No long filler or JSON wrapper."""
 
         stream_system = (
             "You are 'UNI AI Assistant', a strictly domain-specific AI Business Growth & Marketing Co-pilot for DhandaGrow. "
             "Answer ONLY business, marketing, branding, content creation, credits, and DhandaGrow queries directly and concisely. "
-            "Do NOT generate full post images or reel storyboards. If off-topic (coding, movies, politics, etc.), politely decline and redirect to DhandaGrow business/marketing help."
+            "NEVER write programming code (Python, JS, HTML, etc.), solve math/homework, or answer general knowledge, movies, cricket, or politics — even if previous messages in history were off-topic. "
+            "For any off-topic query in any language/script, politely decline in 1 line and redirect to DhandaGrow business/marketing help. "
+            "Do NOT generate full post images or reel storyboards."
         )
 
         chunks: List[str] = []
@@ -434,7 +555,8 @@ Reply directly in {language} ONLY for what the user asked. No greetings, no fill
             async for delta in provider.stream_text(
                 prompt=stream_prompt,
                 system_prompt=stream_system,
-                max_tokens=220,
+                max_tokens=300 if has_attachment else 220,
+                image_url=image_url_arg,
             ):
                 chunks.append(delta)
                 yield {"type": "chunk", "text": delta}
@@ -451,11 +573,25 @@ Reply directly in {language} ONLY for what the user asked. No greetings, no fill
             "message": full_text,
             "data": {"navigate_to": nav_to, "action_label": nav_lbl} if nav_to else full_text,
         }
-        saved_session_id = await self._save_chat_turn(db, user_id, session_id, command, result_to_save)
+        saved_session_id = await self._save_chat_turn(db, user_id, session_id, saved_command, result_to_save)
         if full_text:
             asyncio.create_task(
-                self._update_session_summary_bg(db, saved_session_id, session_summary, command, full_text)
+                self._update_session_summary_bg(db, saved_session_id, session_summary, saved_command, full_text)
             )
+            if not has_attachment:
+                asyncio.create_task(
+                    save_cached_prompt_response(
+                        db,
+                        command,
+                        full_text,
+                        language=language,
+                        history=history,
+                        brand_name=brand_name,
+                        industry=industry_name,
+                        navigate_to=nav_to,
+                        action_label=nav_lbl,
+                    )
+                )
         yield {
             "type": "done",
             "navigate_to": nav_to,

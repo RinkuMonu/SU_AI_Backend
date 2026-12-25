@@ -366,7 +366,7 @@ PLATFORM_GUIDES: List[Dict[str, Any]] = [
 
 
 async def get_user_credits_and_plan(db, user_id: str) -> Dict[str, Any]:
-    """Reads live credits & plan from MongoDB with a 60s in-memory cache (0 LLM tokens)."""
+    """Reads live credits & plan via CreditService (same source as /api/v1/credits/me) with short cache."""
     uid = str(user_id)
     now = time.monotonic()
     cached = _CREDITS_PLAN_CACHE.get(uid)
@@ -374,35 +374,18 @@ async def get_user_credits_and_plan(db, user_id: str) -> Dict[str, Any]:
         return cached[1]
 
     credits_val = 0
-    plan_name = "Free"
+    plan_name = "FREE"
     try:
-        query_or: List[Dict[str, Any]] = [{"id": str(user_id)}]
-        if ObjectId.is_valid(str(user_id)):
-            query_or.insert(0, {"_id": ObjectId(str(user_id))})
-        user_doc, sub_doc = await asyncio.gather(
-            db["users"].find_one(
-                {"$or": query_or},
-                {"credits": 1, "ai_credits": 1, "plan": 1, "subscription_plan": 1},
-            ),
-            db["subscriptions"].find_one(
-                {"user_id": str(user_id), "status": {"$in": ["active", "trialing"]}},
-                {"plan_id": 1, "plan_name": 1},
-            ),
-        )
-        if user_doc:
-            raw_credits = user_doc.get("credits")
-            if raw_credits is None:
-                raw_credits = user_doc.get("ai_credits", 0)
-            credits_val = int(raw_credits or 0)
-            plan_name = str(user_doc.get("plan") or user_doc.get("subscription_plan") or "Free")
-
-        if sub_doc:
-            plan_name = str(sub_doc.get("plan_name") or sub_doc.get("plan_id") or plan_name)
+        from app.services.credit_service import CreditService
+        sub = await CreditService.get_or_create_subscription(db, uid)
+        if isinstance(sub, dict):
+            credits_val = int(sub.get("credits_remaining") or 0)
+            plan_name = str(sub.get("plan") or "FREE")
     except Exception:
         pass
 
     result = {"credits": credits_val, "plan": plan_name}
-    _CREDITS_PLAN_CACHE[uid] = (now + _CREDITS_PLAN_TTL, result)
+    _CREDITS_PLAN_CACHE[uid] = (now + 15.0, result)
     return result
 
 
@@ -487,22 +470,61 @@ async def try_tier1_instant_response(
             "data": {"tier": "tier1_zero_token"},
         }
 
+    # 0b. Strict Domain Guard (0 tokens): Refuse coding/programming/general off-topic immediately
+    allowed_code_terms = ("coupon code", "promo code", "discount code", "referral code", "qr code")
+    off_topic_keywords = (
+        "python", "पाइथन", "javascript", "typescript", "java ", "c++", "c#", "golang", "rust ",
+        "html", "css", "sql", "react", "angular", "vue", "node.js", "nodejs", "django", "flask",
+        "write code", "give me code", "code for", "coding", "programming", "कोड", "प्रोग्रामिंग",
+        "algorithm", "binary search", "linked list", "fibonacci", "factorial", "sorting",
+        "adding two numbers", "two numbers", "hello world", "debug", "compiler",
+        "cricket", "ipl ", "movie", "movies", "song", "songs", "recipe", "weather", "politics",
+        "homework", "essay on", "math problem", "solve equation", "history of india",
+    )
+    has_allowed_code = any(ac in q for ac in allowed_code_terms)
+    is_off_topic = (
+        not has_allowed_code
+        and any(ot in q for ot in off_topic_keywords)
+        and not any(bk in q for bk in ("website builder", "dhandagrow", "marketing", "business", "brand", "instagram", "reel", "post"))
+    )
+    if is_off_topic:
+        refusal = (
+            "Sorry, I can only help with DhandaGrow tools, credits, business growth, and marketing queries."
+            if is_en
+            else "Sorry, main sirf DhandaGrow tools, credits, business growth aur marketing related queries me hi madad kar sakta hoon."
+        )
+        return {
+            "success": True,
+            "action": "chat",
+            "message": refusal,
+            "data": {"tier": "tier1_off_topic_guard"},
+        }
+
     # Creative/strategy words mean user wants LLM generation/advice, not just a static guide
     creative_signals = (
         "idea", "ideas", "script", "caption", "hashtag", "strategy", "marketing plan", "campaign plan",
         "suggest", "advice", "tips", "likh", "banao for", "bana do", "generate",
         "diwali sale", "holi sale", "competitor", "audit", "swot", "why ",
+        "sales", "sale ", "boost", "badha", "grow", "growth", "increase", "leads",
+        "followers", "engagement", "marketing", "reach", "traffic", "promote", "promotion",
     )
     wants_creative = any(sig in q for sig in creative_signals)
 
     cost_words = (
         "kitne credit", "kitna credit", "kitne token", "kitna token", "credit lag", "token lag",
-        "cost", "price", "charge", "khtm honge", "khatam honge", "kharch", "kharcha",
+        "cost", "price", "pricing", "charge", "khtm honge", "khatam honge", "kharch", "kharcha",
         "paise", "katega", "kat te", "katte", "kitna lgega", "kitne lgenge", "fee"
+    )
+    explicit_cost_verbs = (
+        "credit lag", "token lag", "lagte", "lagenge", "lagega", "lgega", "lgenge",
+        "cost", "price", "charge", "khtm honge", "khatam honge", "kharch", "kharcha",
+        "paise", "katega", "kat te", "katte", "fee"
     )
     balance_words = (
         "mere credit", "my credit", "kitne bache", "kitna bacha", "credit bache", "credits bache",
-        "balance", "remaining credit", "available credit", "mera plan", "my plan", "current plan", "credits check"
+        "credits left", "credit left", "kitne left", "left hai", "bache hai", "bacha hai",
+        "mere pass", "mere paas", "balance", "remaining credit", "available credit",
+        "mera plan", "my plan", "current plan", "credits check"
     )
     process_words = (
         "process", "kaise banau", "kaise banae", "kaise banaye", "kaise bnega", "kaise banega",
@@ -520,11 +542,12 @@ async def try_tier1_instant_response(
             matched_guides = [last_g]
 
     asks_cost = any(w in q for w in cost_words)
+    has_explicit_cost_verb = any(w in q for w in explicit_cost_verbs)
     asks_balance = any(w in q for w in balance_words)
     asks_process = any(w in q for w in process_words)
 
     # 1. Live User Credits / Plan Balance (0 tokens)
-    if asks_balance and not asks_cost and not asks_process:
+    if asks_balance and not has_explicit_cost_verb and not asks_process:
         info = await get_user_credits_and_plan(db, user_id)
         credits_val = info["credits"]
         plan_val = info["plan"]
@@ -550,7 +573,7 @@ async def try_tier1_instant_response(
 
     # 2. Feature Credit / Token Cost Query ONLY (0 tokens, no process unless asked)
     if asks_cost and not wants_creative:
-        if matched_guides:
+        if matched_guides and matched_guides[0].get("pricing_key"):
             g = matched_guides[0]
             cost_str = _format_credit_label(g.get("pricing_key"))
             if asks_process:
@@ -561,11 +584,14 @@ async def try_tier1_instant_response(
                     else f"**{g['name']}:** {cost_str}\n\n{steps_md}"
                 )
             else:
-                msg = (
-                    f"**{g['name']}** costs **{cost_str}**."
-                    if is_en
-                    else f"**{g['name']}** me **{cost_str}** lagte hain."
-                )
+                if g.get("pricing_key") in UNPRICED_FEATURES or g.get("pricing_key") in NON_CREDIT_FEATURES:
+                    msg = f"**{g['name']}:** {cost_str}."
+                else:
+                    msg = (
+                        f"**{g['name']}** costs **{cost_str}**."
+                        if is_en
+                        else f"**{g['name']}** me **{cost_str}** lagte hain."
+                    )
             return {
                 "success": True,
                 "action": "chat",
