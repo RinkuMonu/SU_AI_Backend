@@ -431,7 +431,20 @@ Return ONLY a valid, parseable JSON object without markdown code blocks, followi
         - {"type": "chunk", "text": "..."}
         - {"type": "done", "navigate_to": ..., "action_label": ..., "session_id": ...}
         """
-        has_quota = await CreditService.check_uni_ai_two_query_quota(db, str(user_id))
+        has_attachment = bool(attachment and attachment.get("data"))
+
+        # 0. Run quota check + Tier 1 router in parallel (saves a full MongoDB round-trip)
+        if not has_attachment:
+            has_quota, tier1_res = await asyncio.gather(
+                CreditService.check_uni_ai_two_query_quota(db, str(user_id)),
+                try_tier1_instant_response(
+                    db, user_id, command, language="Hinglish", session_id=session_id
+                ),
+            )
+        else:
+            has_quota = await CreditService.check_uni_ai_two_query_quota(db, str(user_id))
+            tier1_res = None
+
         if not has_quota:
             msg = "Aapke AI credits khatam ho gaye hain (0 Credits left). UNI AI chat continue karne ke liye kripya plan upgrade karein ya credits top-up karein."
             yield {"type": "chunk", "text": msg}
@@ -443,30 +456,25 @@ Return ONLY a valid, parseable JSON object without markdown code blocks, followi
             }
             return
 
-        has_attachment = bool(attachment and attachment.get("data"))
-
-        # 0. Tier 1 Zero-Token Instant Router (skipped when user attaches a file)
-        if not has_attachment:
-            tier1_res = await try_tier1_instant_response(
-                db, user_id, command, language="Hinglish", session_id=session_id
+        if tier1_res is not None:
+            msg_text = tier1_res.get("message", "")
+            if msg_text:
+                tokens = re.findall(r"\S+\s*", msg_text)
+                for i in range(0, len(tokens), 3):
+                    piece = "".join(tokens[i:i + 3])
+                    yield {"type": "chunk", "text": piece}
+                    await asyncio.sleep(0.01)
+            saved_session_id, _ = await asyncio.gather(
+                self._save_chat_turn(db, user_id, session_id, command, tier1_res),
+                self._charge_uni_ai_turn(db, user_id),
             )
-            if tier1_res is not None:
-                await self._charge_uni_ai_turn(db, user_id)
-                msg_text = tier1_res.get("message", "")
-                if msg_text:
-                    tokens = re.findall(r"\S+\s*", msg_text)
-                    for i in range(0, len(tokens), 3):
-                        piece = "".join(tokens[i:i + 3])
-                        yield {"type": "chunk", "text": piece}
-                        await asyncio.sleep(0.01)
-                saved_session_id = await self._save_chat_turn(db, user_id, session_id, command, tier1_res)
-                yield {
-                    "type": "done",
-                    "navigate_to": tier1_res.get("navigate_to"),
-                    "action_label": tier1_res.get("action_label"),
-                    "session_id": saved_session_id,
-                }
-                return
+            yield {
+                "type": "done",
+                "navigate_to": tier1_res.get("navigate_to"),
+                "action_label": tier1_res.get("action_label"),
+                "session_id": saved_session_id,
+            }
+            return
 
         # 1. Tier 2: 60s cached user context + rolling summary + last 3 messages
         ctx, (session_summary, history) = await asyncio.gather(
