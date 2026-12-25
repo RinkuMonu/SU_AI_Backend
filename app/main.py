@@ -68,6 +68,21 @@ app = FastAPI(
 
 # Ensure directories exist and mount static assets
 os.makedirs("uploads", exist_ok=True)
+
+
+@app.middleware("http")
+async def _restore_shared_uploads_middleware(request: Request, call_next):
+    path = request.url.path or ""
+    if path.startswith("/uploads/"):
+        rel = path[len("/uploads/"):].lstrip("/")
+        if rel and ".." not in rel.split("/"):
+            local_target = os.path.join(os.getcwd(), "uploads", *rel.split("/"))
+            if not os.path.isfile(local_target):
+                from app.services.media_store import restore_media_from_db
+                await restore_media_from_db(rel)
+    return await call_next(request)
+
+
 app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
 os.makedirs("media", exist_ok=True)
 app.mount("/media", StaticFiles(directory="media"), name="media")
@@ -90,15 +105,13 @@ if os.path.exists("assets"):
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS_LIST,
-    # allow_origin_regex=r"https?://.*",
-    
     allow_origin_regex=(
-        r"^https?://([a-z0-9-]+\.)*"
+        r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|([a-z0-9-]+\.)*("
         + (
             (settings.FRONTEND_URL or "").replace("https://", "").replace("http://", "").split("/")[0].replace(".", r"\.")
-            if settings.FRONTEND_URL else r"(localhost|127\.0\.0\.1)"
+            if settings.FRONTEND_URL else r"localhost|127\.0\.0\.1"
         )
-        + r"(:\d+)?$"
+        + r"|ngrok-free\.dev|ngrok\.io|dhandagrow\.com))(:\d+)?$"
     ),
     allow_credentials=True,
     allow_methods=["*"],

@@ -215,7 +215,10 @@ Generate a structured, photorealistic {ar_label} video plan strictly focused on 
     if offer:
         prompt += f"- Promotional Offer: {offer}\n"
     if additional_instruction:
-        prompt += f"- User Instructions / Custom Prompt: {additional_instruction}\n"
+        prompt += (
+            f"- User Instructions / Custom Prompt (MANDATORY TO FOLLOW): {additional_instruction}\n"
+            "- FIDELITY RULE: Every scene's 'visual', 'veo_prompt', and master 'veo_video_prompt' MUST faithfully execute every setting, object, mood, color, action, and offer requested in the User Instructions above (translated into clear English if written in Hindi/Hinglish), plus add rich cinematic props, lighting, and camera polish.\n"
+        )
 
     prompt += f"""
 {mode_directives}

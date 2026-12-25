@@ -228,6 +228,12 @@ class VideoComposer:
         if not image_url_or_path:
             return self._find_fallback_image(product_name)
         
+        if "uploads/" in image_url_or_path:
+            from app.services.media_store import restore_media_from_db
+            restored = await restore_media_from_db(image_url_or_path)
+            if restored and os.path.exists(restored):
+                return restored
+
         clean_path = image_url_or_path.lstrip("/\\")
         if os.path.exists(clean_path):
             return clean_path
@@ -413,7 +419,7 @@ class VideoComposer:
         video_cursor = 0.0
 
         for i, sc in enumerate(scenes):
-            seg_img_raw = video_segments[i] if i < len(video_segments) else video_segments[0]
+            seg_img_raw = video_segments[i % len(video_segments)]
             local_img_path = await self._resolve_image_path(seg_img_raw, f"{job_id}_img_{i}", product_name=product_name)
             if not local_img_path or not os.path.exists(local_img_path):
                 local_img_path = await self._resolve_image_path(video_segments[0], f"{job_id}_img_0", product_name=product_name)
@@ -596,7 +602,8 @@ class VideoComposer:
             "-t", str(total_duration),
             "-r", str(fps),
             "-c:v", "libx264",
-            "-preset", "fast",
+            "-preset", "veryfast",
+            "-threads", "0",
             "-b:v", "3200k",
             "-maxrate", "4200k",
             "-bufsize", "6000k",
@@ -627,7 +634,8 @@ class VideoComposer:
                     "-t", str(total_duration),
                     "-r", str(fps),
                     "-c:v", "libx264",
-                    "-preset", "fast",
+                    "-preset", "veryfast",
+                    "-threads", "0",
                     "-b:v", "3200k",
                     "-pix_fmt", "yuv420p",
                     "-c:a", "aac",

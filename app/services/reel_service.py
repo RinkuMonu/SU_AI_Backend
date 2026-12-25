@@ -38,10 +38,19 @@ class ReelService:
         user_prompt_val = getattr(request, "prompt", None) or getattr(request, "custom_prompt", None)
         if gen_mode in ["prompt", "veo"] or user_prompt_val:
             gen_mode = "prompt"
+            brand_name_fallback = (brand or {}).get("business_name") or (brand or {}).get("brand_name")
+            brand_cat_fallback = (brand or {}).get("business_category")
             if not product.get("name") or product.get("name") in ["Product", "general"]:
-                product["name"] = request.product_name or (user_prompt_val[:45] if user_prompt_val else "AI Custom Reel")
-            product["description"] = user_prompt_val or product.get("description", "")
-            product["category"] = request.product_category or "AI Cinematic Reel"
+                product["name"] = (
+                    request.product_name
+                    or brand_name_fallback
+                    or (user_prompt_val[:45] if user_prompt_val else "AI Custom Reel")
+                )
+            if brand and brand.get("business_description") and len(user_prompt_val or "") < 60:
+                product["description"] = f"{user_prompt_val or ''}. Brand context: {brand.get('business_description')}".strip(". ")
+            else:
+                product["description"] = user_prompt_val or product.get("description", "")
+            product["category"] = request.product_category or brand_cat_fallback or "AI Cinematic Reel"
             product["prompt"] = user_prompt_val
             product["video_style"] = getattr(request, "video_style", "Cinematic 8K Photoreal")
 
@@ -301,8 +310,15 @@ class ReelService:
                     raise Exception("Image generation service is currently unavailable. Please provide a product image or try again later.")
 
             product_images = [primary_image] if primary_image else []
+            extra_candidates = []
             if product.get("images") and isinstance(product["images"], list):
-                product_images.extend([img for img in product["images"] if img and isinstance(img, str) and img != primary_image])
+                extra_candidates.extend(product["images"])
+            extra_candidates.extend(list(getattr(request, "product_images", None) or []))
+            extra_candidates.extend(list(getattr(request, "reference_images", None) or []))
+            for img in extra_candidates:
+                if img and isinstance(img, str) and img.strip() and img.strip() not in product_images:
+                    product_images.append(img.strip())
+            product_images = product_images[:5]
 
             # -------------------------------------------------------------
             # Stage B: OpenAI Intelligent Storyboard Planning
@@ -329,6 +345,26 @@ class ReelService:
                 use_brand_kit=use_bk,
                 aspect_ratio=req_aspect_ratio
             )
+
+            # Ensure every pinned image (up to 5) gets its own scene while preserving exact duration
+            if len(product_images) > 1 and script.scenes and len(script.scenes) < len(product_images):
+                from app.schemas.reel import ReelScene
+                from app.services.reel_script_service import _normalize_scene_durations
+                movements = ["lateral_dolly_right", "push_in", "macro_scan", "pull_out", "pedestal_tilt"]
+                while len(script.scenes) < len(product_images):
+                    idx = len(script.scenes)
+                    src = script.scenes[idx % len(script.scenes)]
+                    script.scenes.append(
+                        ReelScene(
+                            scene_number=idx + 1,
+                            duration_seconds=max(2, int(round((request.duration or 15) / len(product_images)))),
+                            visual=getattr(src, "visual", None) or f"Showcase highlight {idx + 1}",
+                            voiceover="",
+                            on_screen_text=getattr(src, "on_screen_text", None) or product_name,
+                            camera_movement=movements[idx % len(movements)],
+                        )
+                    )
+                _normalize_scene_durations(script, int(request.duration or 15))
             
             # Ensure viral hook components are present and locked to this product
             hook_text = script.hook or ""
@@ -370,52 +406,9 @@ class ReelService:
             })
             
             # -------------------------------------------------------------
-            # Stage C: Voiceover & Audio Configuration
+            # Stage C + D: Voiceover & AI Video Generation IN PARALLEL
             # -------------------------------------------------------------
-            audio_url = None
             voiceover_mode = (request.voiceover_mode or "ai").lower()
-
-            if voiceover_mode == "none":
-                logger.info(f"Reel job {job_id}: Voiceover disabled by user request.")
-            elif voiceover_mode == "uploaded" and (request.uploaded_audio_url or request.uploaded_audio_id):
-                audio_url = request.uploaded_audio_url or request.uploaded_audio_id
-                logger.info(f"Reel job {job_id}: Using user uploaded audio track: {audio_url}")
-            else:
-                # Generate AI TTS voiceover
-                full_voiceover = " ".join([scene.voiceover for scene in script.scenes if scene.voiceover])
-                if not full_voiceover.strip():
-                    full_voiceover = f"Check out {product_name}! {request.offer_text or request.offer or 'Available now.'}"
-
-                await self._update_job(job_id, {
-                    "status": "generating_voiceover",
-                    "progress": 40,
-                    "stage": "Generating voiceover narration"
-                })
-                try:
-                    audio_url = await self.voice_provider.generate_audio(
-                        text=full_voiceover,
-                        language=script.language or request.language or "Hinglish",
-                        voice=request.voice,
-                        speed=1.05 if (request.voice_tone or request.tone or "").lower() == "energetic" else 1.0
-                    )
-                except Exception as voice_err:
-                    logger.warning(f"Voice generation failed: {voice_err}. Falling back to mock audio.")
-                    from app.ai.providers.voice_provider import MockVoiceProvider
-                    audio_url = await MockVoiceProvider().generate_audio(
-                        text=full_voiceover,
-                        language=script.language or request.language or "Hinglish"
-                    )
-
-            # -------------------------------------------------------------
-            # Stage D: Video Generation with AI Engine or Dynamic Motion
-            # -------------------------------------------------------------
-            await self._update_job(job_id, {
-                "status": "rendering_video",
-                "progress": 55,
-                "stage": "Generating dynamic video scenes"
-            })
-
-            # Formulate the best video prompt from the user prompt or creative plan
             user_direct_prompt = getattr(request, "prompt", None) or getattr(request, "custom_prompt", None)
             v_style = getattr(request, "video_style", "")
             ar_desc = {
@@ -426,7 +419,15 @@ class ReelService:
             }.get(req_aspect_ratio, "9:16 vertical video")
 
             if user_direct_prompt:
-                veo_prompt = f"{user_direct_prompt}, {v_style}, {ar_desc}, photorealistic cinematic lighting, ultra high fidelity, smooth camera motion".strip(", ")
+                from app.ai.prompts.language_utils import is_hindi_or_hinglish
+                if is_hindi_or_hinglish(user_direct_prompt) and getattr(script, "veo_video_prompt", None):
+                    # GPT-4.1-mini translated the Hindi/Hinglish creative brief into visual English for Runway
+                    veo_prompt = f"{script.veo_video_prompt}, {ar_desc}".strip(", ")
+                elif getattr(script, "veo_video_prompt", None):
+                    # Keep user's exact prompt requirements front-and-center alongside GPT's enriched visual staging
+                    veo_prompt = f"{user_direct_prompt}. {script.veo_video_prompt}, {ar_desc}".strip(", ")
+                else:
+                    veo_prompt = f"{user_direct_prompt}, {v_style}, {ar_desc}, photorealistic cinematic lighting, ultra high fidelity, smooth camera motion".strip(", ")
             else:
                 veo_prompt = getattr(script, "veo_video_prompt", None)
             if not veo_prompt and script.scenes and getattr(script.scenes[0], "veo_prompt", None):
@@ -437,13 +438,57 @@ class ReelService:
                     f"professional studio lighting, smooth camera movement, highly detailed textures."
                 )
 
-            veo_video_url = None
-            veo_fallback_reason = None
             video_provider_setting = getattr(settings, "VIDEO_PROVIDER", "mock").lower()
             # In pure text_prompt mode without an uploaded image, let Runway generate natively via text_to_video
             runway_input_image = None if (video_provider_setting == "runway" and creation_mode == "text_prompt" and not raw_image) else primary_image
 
-            if video_provider_setting != "mock":
+            await self._update_job(job_id, {
+                "status": "rendering_video",
+                "progress": 45,
+                "stage": "Generating AI video & voiceover in parallel"
+            })
+
+            async def _run_voice_task():
+                if voiceover_mode == "none":
+                    logger.info(f"Reel job {job_id}: Voiceover disabled by user request.")
+                    return None
+                if voiceover_mode == "uploaded" and (request.uploaded_audio_url or request.uploaded_audio_id):
+                    u_audio = request.uploaded_audio_url or request.uploaded_audio_id
+                    logger.info(f"Reel job {job_id}: Using user uploaded audio track: {u_audio}")
+                    return u_audio
+
+                full_voiceover = " ".join([scene.voiceover for scene in script.scenes if scene.voiceover])
+                if not full_voiceover.strip():
+                    full_voiceover = f"Check out {product_name}! {request.offer_text or request.offer or 'Available now.'}"
+                try:
+                    return await self.voice_provider.generate_audio(
+                        text=full_voiceover,
+                        language=script.language or request.language or "Hinglish",
+                        voice=request.voice,
+                        speed=1.05 if (request.voice_tone or request.tone or "").lower() == "energetic" else 1.0
+                    )
+                except Exception as voice_err:
+                    logger.warning(f"Voice generation failed: {voice_err}. Falling back to mock audio.")
+                    from app.ai.providers.voice_provider import MockVoiceProvider
+                    return await MockVoiceProvider().generate_audio(
+                        text=full_voiceover,
+                        language=script.language or request.language or "Hinglish"
+                    )
+
+            veo_fallback_reason = None
+
+            async def _run_video_task():
+                nonlocal veo_fallback_reason
+                if video_provider_setting == "mock":
+                    logger.info("VIDEO_PROVIDER is set to 'mock'. Using dynamic cinematic scene composer.")
+                    await self._update_job(job_id, {
+                        "progress": 65,
+                        "stage": "Rendering cinematic dynamic scenes",
+                        "provider": "mock_fallback_composer",
+                        "provider_status": "mock_mode"
+                    })
+                    return None
+
                 try:
                     veo_submission = await self.video_provider.start_video_generation(
                         prompt=veo_prompt,
@@ -465,17 +510,18 @@ class ReelService:
                     async def _on_veo_progress(pct, stage_msg):
                         await self._update_job(job_id, {"progress": pct, "stage": stage_msg})
 
-                    veo_video_url = await self.video_provider.poll_operation(
+                    result_url = await self.video_provider.poll_operation(
                         operation_name=op_name,
-                        max_wait_seconds=240,
-                        poll_interval=5,
+                        max_wait_seconds=180,
+                        poll_interval=2,
                         on_progress=_on_veo_progress
                     )
 
                     await self._update_job(job_id, {
                         "provider_status": "completed"
                     })
-                    logger.info(f"Video engine successfully produced video: {veo_video_url}")
+                    logger.info(f"Video engine successfully produced video: {result_url}")
+                    return result_url
 
                 except (VeoQuotaError, VeoModelError, VeoError) as veo_err:
                     veo_fallback_reason = str(veo_err)
@@ -486,6 +532,7 @@ class ReelService:
                         "provider_error": veo_fallback_reason,
                         "stage": "Rendering cinematic dynamic scenes"
                     })
+                    return None
 
                 except Exception as unk_err:
                     veo_fallback_reason = str(unk_err)
@@ -496,23 +543,49 @@ class ReelService:
                         "provider_error": veo_fallback_reason,
                         "stage": "Rendering cinematic dynamic scenes"
                     })
-            else:
-                logger.info("VIDEO_PROVIDER is set to 'mock'. Using dynamic cinematic scene composer.")
-                await self._update_job(job_id, {
-                    "progress": 65,
-                    "stage": "Rendering cinematic dynamic scenes",
-                    "provider": "mock_fallback_composer",
-                    "provider_status": "mock_mode"
-                })
+                    return None
 
-            # Assemble visual segments for composition:
+            audio_url, veo_video_url = await asyncio.gather(_run_voice_task(), _run_video_task())
+
+            # Assemble visual segments for composition (all up to 5 pinned images included):
             if veo_video_url:
-                video_segments = [veo_video_url]
+                if len(product_images) > 1:
+                    hero_and_pinned = [veo_video_url]
+                    for idx, extra_img in enumerate(product_images[1:], start=1):
+                        extra_clip = None
+                        if video_provider_setting == "runway":
+                            try:
+                                extra_sc = script.scenes[idx] if (script.scenes and idx < len(script.scenes)) else None
+                                extra_prompt = (
+                                    (getattr(extra_sc, "veo_prompt", None) or getattr(extra_sc, "visual", None))
+                                    if extra_sc else None
+                                ) or veo_prompt
+                                extra_sub = await self.video_provider.start_video_generation(
+                                    prompt=extra_prompt,
+                                    image_url_or_path=extra_img,
+                                    duration_seconds=5,
+                                    aspect_ratio=req_aspect_ratio,
+                                    negative_prompt=getattr(script, "negative_constraints", None),
+                                )
+                                extra_clip = await self.video_provider.poll_operation(
+                                    operation_name=extra_sub.get("operation_name"),
+                                    max_wait_seconds=120,
+                                    poll_interval=2,
+                                )
+                            except Exception as extra_rw_err:
+                                logger.warning(f"Additional pinned image {idx} Runway animation fallback: {extra_rw_err}")
+                                extra_clip = None
+                        hero_and_pinned.append(extra_clip or extra_img)
+                    scene_total = max(len(script.scenes or []), len(hero_and_pinned))
+                    video_segments = [hero_and_pinned[i % len(hero_and_pinned)] for i in range(scene_total)]
+                else:
+                    video_segments = [veo_video_url]
             else:
                 await self._update_job(job_id, {"progress": 70, "stage": "Generating bespoke AI scene visuals"})
                 if not product_images:
-                    fallback_scenes = list(script.scenes or [])[:3]
-                    for s_idx, fsc in enumerate(fallback_scenes or [None]):
+                    fallback_scenes = list(script.scenes or [])[:3] or [None]
+
+                    async def _gen_scene_img(s_idx: int, fsc):
                         try:
                             sc_prompt = (
                                 (getattr(fsc, "veo_prompt", None) or getattr(fsc, "visual", None))
@@ -524,14 +597,59 @@ class ReelService:
                                 scene_idx=s_idx,
                                 seed=42 + s_idx,
                             )
-                            gen_url = gen_sc.get("image_url") if isinstance(gen_sc, dict) else None
-                            if gen_url:
-                                product_images.append(gen_url)
-                                if not primary_image:
-                                    primary_image = gen_url
-                                    original_image = original_image or gen_url
+                            return gen_sc.get("image_url") if isinstance(gen_sc, dict) else None
                         except Exception as fb_img_err:
                             logger.warning(f"Fallback scene image generation error: {fb_img_err}")
+                            return None
+
+                    gen_urls = await asyncio.gather(*[_gen_scene_img(i, fsc) for i, fsc in enumerate(fallback_scenes)])
+                    for gen_url in gen_urls:
+                        if gen_url:
+                            product_images.append(gen_url)
+                            if not primary_image:
+                                primary_image = gen_url
+                                original_image = original_image or gen_url
+
+                elif len(product_images) == 1:
+                    # Single pinned image fallback: generate 3 distinct AI-restaged scenes of the same product
+                    # instead of repeating the exact same still frame with zoom-in/zoom-out.
+                    try:
+                        from app.ai.services.post_generation import PostGenerationService
+                        loaded_pils = await PostGenerationService()._load_reference_images([product_images[0]])
+                        pin_pil = loaded_pils[0] if loaded_pils else None
+                    except Exception:
+                        pin_pil = None
+
+                    if pin_pil is not None:
+                        scene_directives = [
+                            "Dynamic lifestyle action scene featuring the exact product in real-world use, vibrant energy, natural motion blur in background",
+                            "Dramatic cinematic low-angle commercial studio scene with atmospheric lighting, glowing accents, and dynamic depth",
+                            "Premium hero finale showcase with festive sparkle, sleek architectural backdrop, high-contrast studio rim light",
+                        ]
+                        sc_list = list(script.scenes or [])
+
+                        async def _gen_restaged_scene(s_idx: int):
+                            try:
+                                sc_obj = sc_list[s_idx] if s_idx < len(sc_list) else None
+                                sc_vis = (getattr(sc_obj, "visual", None) or "") if sc_obj else ""
+                                directive = scene_directives[(s_idx - 1) % len(scene_directives)]
+                                sc_prompt = f"{veo_prompt}. {sc_vis}. {directive}".strip(". ")
+                                gen_sc = await image_gen.generate(
+                                    prompt=sc_prompt,
+                                    aspect_ratio=req_aspect_ratio,
+                                    scene_idx=s_idx,
+                                    seed=100 + s_idx,
+                                    pil_refs=[pin_pil],
+                                )
+                                return gen_sc.get("image_url") if isinstance(gen_sc, dict) else None
+                            except Exception as restage_err:
+                                logger.warning(f"Restaged fallback scene {s_idx} failed: {restage_err}")
+                                return None
+
+                        restaged_urls = await asyncio.gather(*[_gen_restaged_scene(i) for i in (1, 2, 3)])
+                        for r_url in restaged_urls:
+                            if r_url and r_url not in product_images:
+                                product_images.append(r_url)
 
                 if not product_images:
                     raise Exception("Could not generate visual assets for reel composition. Please try again or upload an image.")

@@ -24,6 +24,8 @@ class GenerateReelRequest(BaseModel):
     image_id: Optional[str] = None
     image_url: Optional[str] = None
     product_image_url: Optional[str] = None  # Legacy alias
+    product_images: Optional[List[str]] = Field(default_factory=list)
+    reference_images: Optional[List[str]] = None
     enhance_image: bool = False
     enhancement_prompt: Optional[str] = None
 
@@ -70,6 +72,7 @@ class GenerateReelRequest(BaseModel):
         default=False,
         description="Whether to use the authenticated user's saved Brand Kit"
     )
+    brand_kit_id: Optional[str] = None
 
     @model_validator(mode="before")
     @classmethod
@@ -82,7 +85,11 @@ class GenerateReelRequest(BaseModel):
             values["duration"] = int(values["duration_seconds"])
 
         # Sync image URLs
-        img = values.get("image_url") or values.get("product_image_url") or values.get("image_id")
+        ref_imgs = values.get("reference_images")
+        prod_imgs = values.get("product_images")
+        first_ref = ref_imgs[0] if isinstance(ref_imgs, list) and ref_imgs else None
+        first_prod = prod_imgs[0] if isinstance(prod_imgs, list) and prod_imgs else None
+        img = values.get("image_url") or values.get("product_image_url") or values.get("image_id") or first_prod or first_ref
         if img:
             values["image_url"] = img
             values["product_image_url"] = img
