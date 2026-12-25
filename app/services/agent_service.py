@@ -1,7 +1,13 @@
+import asyncio
+import base64
+import io
+import time
 import uuid
 import json
 import re
 import logging
+import zipfile
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from bson import ObjectId
 from typing import Dict, Any, Optional, List
@@ -10,8 +16,63 @@ from app.ai.factory import AIProviderFactory
 from app.services.business_service import BusinessService
 from app.services.brand_service import get_brand_kit
 from app.ai.services.post_generation import PostGenerationService
+from app.services.uni_knowledge import (
+    build_minirag_context,
+    get_user_credits_and_plan,
+    match_guides,
+    remember_last_guide,
+    try_tier1_instant_response,
+)
+from app.services.prompt_cache import (
+    get_cached_prompt_response,
+    save_cached_prompt_response,
+)
 
 logger = logging.getLogger(__name__)
+
+_USER_CTX_CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
+_USER_CTX_TTL = 60.0
+
+
+def _extract_document_text(attachment: Dict[str, Any], max_chars: int = 6000) -> str:
+    """Extracts readable text from uploaded PDF, DOCX, or plain-text/CSV/MD/JSON documents."""
+    name = str(attachment.get("name") or "").lower()
+    mime = str(attachment.get("mime_type") or "").lower()
+    raw_data = str(attachment.get("data") or "")
+    if not raw_data:
+        return ""
+
+    if raw_data.startswith("data:") and ";base64," in raw_data:
+        b64_part = raw_data.split(";base64,", 1)[1]
+        try:
+            raw_bytes = base64.b64decode(b64_part)
+        except Exception:
+            return ""
+    else:
+        return raw_data[:max_chars]
+
+    try:
+        if name.endswith(".pdf") or "pdf" in mime:
+            from pypdf import PdfReader
+            reader = PdfReader(io.BytesIO(raw_bytes))
+            pages = []
+            for page in reader.pages[:8]:
+                txt = page.extract_text() or ""
+                if txt.strip():
+                    pages.append(txt.strip())
+            return "\n".join(pages)[:max_chars]
+
+        if name.endswith(".docx") or "wordprocessingml" in mime:
+            with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+                xml_bytes = zf.read("word/document.xml")
+            root = ET.fromstring(xml_bytes)
+            texts = [el.text for el in root.iter() if el.tag.endswith("}t") and el.text]
+            return " ".join(texts)[:max_chars]
+
+        return raw_bytes.decode("utf-8", errors="replace")[:max_chars]
+    except Exception as exc:
+        logger.warning(f"Document extraction failed for {name}: {exc}")
+        return ""
 
 
 class AgentService:
@@ -25,51 +86,122 @@ class AgentService:
         from app.ai.factory import AIProviderFactory
         return AIProviderFactory.get_provider(preferred="openai", tier="fast")
 
+    async def _get_cached_user_context(self, db, user_id: str) -> Dict[str, Any]:
+        uid = str(user_id)
+        now = time.monotonic()
+        cached = _USER_CTX_CACHE.get(uid)
+        if cached and cached[0] > now:
+            return cached[1]
+
+        business, credits_info = await asyncio.gather(
+            BusinessService.get_business_by_owner(uid),
+            get_user_credits_and_plan(db, uid),
+        )
+        if business:
+            business_dict = business.model_dump()
+            language = getattr(business, "preferred_language", "Hinglish") or "Hinglish"
+        else:
+            language = "Hinglish"
+            business_dict = {
+                "name": "My Brand",
+                "category": "Retail & E-commerce",
+                "description": "General business and marketing",
+            }
+        ctx = {
+            "business_dict": business_dict,
+            "language": language,
+            "credits_info": credits_info,
+        }
+        _USER_CTX_CACHE[uid] = (now + _USER_CTX_TTL, ctx)
+        return ctx
+
+    async def _get_recent_history(
+        self, db, user_id: str, session_id: Optional[str], limit: int = 3
+    ) -> tuple[str, List[dict]]:
+        if not session_id or not ObjectId.is_valid(session_id):
+            return "", []
+        doc = await db["uni_ai_sessions"].find_one(
+            {"_id": ObjectId(session_id), "user_id": str(user_id)},
+            {"_id": 0, "summary": 1, "messages": {"$slice": -limit}},
+        )
+        if not doc:
+            return "", []
+        return str(doc.get("summary") or ""), (doc.get("messages") or [])
+
+    async def _update_session_summary_bg(
+        self, db, session_id: str, prev_summary: str, command: str, reply: str
+    ) -> None:
+        """Updates rolling 2-3 line conversation summary in MongoDB asynchronously (0ms user wait)."""
+        try:
+            if not session_id or not ObjectId.is_valid(session_id):
+                return
+            provider = self._get_ai_provider()
+            prompt = (
+                f"Existing Summary: {prev_summary or 'None'}\n"
+                f"Latest User: {command[:220]}\n"
+                f"Latest Assistant: {reply[:260]}\n\n"
+                "Update into a concise 2-3 sentence summary preserving key business facts, user goals, product/offer details, and tool decisions."
+            )
+            res = await provider.generate_text(
+                prompt=prompt,
+                system_prompt="Summarize chat memory concisely in 2-3 sentences. No filler.",
+                max_tokens=90,
+                temperature=0.2,
+            )
+            new_summary = (res.get("text", "") if isinstance(res, dict) else str(res)).strip()
+            if new_summary:
+                await db["uni_ai_sessions"].update_one(
+                    {"_id": ObjectId(session_id)},
+                    {"$set": {"summary": new_summary}},
+                )
+        except Exception as e:
+            logger.debug(f"Background summary update skipped: {e}")
+
     async def _parse_intent_and_respond(
         self,
         command: str,
         business_info: dict,
         language: str,
-        history: Optional[List[dict]] = None
+        history: Optional[List[dict]] = None,
+        rag_context: str = "",
     ) -> Dict[str, Any]:
         history_text = ""
         if history:
-            recent = history[-8:]
+            recent = history[-6:]
             history_text = "\nPrevious Conversation:\n" + "\n".join(
-                f"{'User' if m.get('role') == 'user' else 'Assistant'}: {str(m.get('content', ''))[:300]}"
+                f"{'User' if m.get('role') == 'user' else 'Assistant'}: {str(m.get('content', ''))[:240]}"
                 for m in recent
             ) + "\n"
 
-        prompt = f"""You are 'UNI AI Assistant', an intelligent, conversational, and energetic AI marketing co-pilot designed specifically for Indian businesses, entrepreneurs, and creators.
+        rag_block = f"\nPlatform & Account Context (Use exact routes and credit costs from here):\n{rag_context}\n" if rag_context else ""
+
+        prompt = f"""You are 'UNI AI Assistant', a strictly domain-specific AI Business Growth & Marketing Co-pilot built exclusively for DhandaGrow (Indian businesses, MSMEs, D2C brands, entrepreneurs, and creators).
 You natively speak Hindi, Hinglish, and English naturally, politely, and effectively.
+
+STRICT DOMAIN BOUNDARY (CRITICAL):
+- You MUST ONLY answer requests related to: business growth, digital/social media marketing, branding, content/post/reel creation, festival campaigns, competitor analysis, website/SEO audits, social trends/hashtags, product marketing, sales/lead generation, and DhandaGrow platform features.
+- If the user asks ANYTHING outside this domain (such as general coding/programming, movies, sports, politics, homework, medical/legal advice, or unrelated general trivia), DO NOT answer the off-topic question. Instead, set "action" to "chat", set "navigate_to" to null, and politely inform the user in {language} that you are exclusively a DhandaGrow Business & Marketing Assistant, and offer to help with their business growth, marketing, posts, reels, or brand strategy.
 
 Business Context:
 - Brand Name: {business_info.get('name', 'My Brand')}
-- Industry: {business_info.get('category', 'Retail & Lifestyle')}
+- Industry: {business_info.get('category', 'Retail & E-commerce')}
 - Details: {business_info.get('description', '')}
 - Preferred Language: {language}
-{history_text}
+{rag_block}{history_text}
 User Message / Request:
 "{command}"
 
-Analyze the user's intent:
-1. "create_post": If the user wants to generate/create a social media post, image, banner, graphic, flyer, poster, or photo.
-2. "create_reel": If the user wants to generate/create a reel, short video, TikTok, or video script.
-3. "generate_festival_campaign": If the user specifically asks for a festival marketing campaign (e.g. Diwali, Holi, Eid, Navratri).
-4. "competitor_analysis": If the user asks for competitor analysis, rival comparison, market positioning, or SWOT analysis.
-5. "website_analysis": If the user asks for a website audit, landing page review, SEO analysis, or conversion optimization.
-6. "trend_analysis": If the user asks for social media trends, viral hooks, hashtag strategy, or trend forecasting.
-7. "product_marketing": If the user asks for product marketing copy, buyer personas, USPs, or launch angles.
-8. "brand_strategy": If the user asks for brand guidelines, brand voice, color psychology, or content pillars.
-9. "chat": For ALL other requests — including general marketing advice, brainstorming, questions, greetings, or feedback.
+IMPORTANT BEHAVIOR RULES:
+- DO NOT execute or generate heavy assets (no post images, no reel storyboards, no festival campaign packages). Always set "action" to "chat".
+- If the user asks to create/make a post, reel, festival photo, photoshoot, website, or PPT, briefly guide them or give the requested idea/info AND set "navigate_to" + "action_label" to the exact matching DhandaGrow page route from Platform & Account Context so they can open that tool directly.
+- Answer ONLY what the user asked, directly and concisely, in {language}. No greetings, no filler, no unsolicited tips.
 
 Return ONLY a valid, parseable JSON object without markdown code blocks, following this exact schema:
 {{
-  "action": "create_post" | "create_reel" | "generate_festival_campaign" | "competitor_analysis" | "website_analysis" | "trend_analysis" | "product_marketing" | "brand_strategy" | "chat",
-  "topic": "Extracted topic, product, or theme",
-  "tone": "Extracted tone (e.g., energetic, festive, luxury, modern, professional)",
-  "platform": "instagram" | "facebook" | "linkedin",
-  "conversational_response": "A warm, natural, and highly engaging response written in {language} (Hindi/Hinglish). If generating an asset or intelligence report, introduce what was prepared enthusiastically. If chat, provide insightful advice."
+  "action": "chat",
+  "navigate_to": "/route-from-context-if-helpful-else-null",
+  "action_label": "Short button label like Open Create Reel or null",
+  "conversational_response": "Direct, strictly to-the-point answer in {language} ONLY for what the user asked. If off-topic, politely decline and redirect to DhandaGrow business/marketing help."
 }}
 """
         raw_text = ""
@@ -78,7 +210,8 @@ Return ONLY a valid, parseable JSON object without markdown code blocks, followi
             logger.info("Calling OpenAI GPT-4.1 Mini for UNI AI intent and response...")
             res = await provider.generate_text(
                 prompt=prompt,
-                system_prompt="You are 'UNI AI Assistant', an intelligent, conversational, and energetic AI marketing co-pilot. Return ONLY valid JSON."
+                system_prompt="You are 'UNI AI Assistant', a strictly domain-specific AI Business Growth & Marketing Co-pilot for DhandaGrow. Answer ONLY what the user asked, directly and concisely, with zero extra filler. Politely decline and redirect off-topic queries. Return ONLY valid JSON.",
+                max_tokens=200,
             )
             raw_text = res.get("text", "").strip() if isinstance(res, dict) else str(res).strip()
             logger.info("OpenAI UNI AI generation succeeded")
@@ -210,232 +343,258 @@ Return ONLY a valid, parseable JSON object without markdown code blocks, followi
     async def parse_and_execute(
         self, db, user_id: str, command: str, session_id: Optional[str] = None
     ) -> Dict[str, Any]:
-        history: List[dict] = []
-        if session_id and ObjectId.is_valid(session_id):
-            existing_sess = await self.get_session_by_id(db, user_id, session_id)
-            if existing_sess:
-                history = existing_sess.get("messages") or []
+        # 0. Tier 1 Zero-Token Instant Router BEFORE any heavy DB/session/business lookups
+        tier1_res = await try_tier1_instant_response(db, user_id, command, language="Hinglish")
+        if tier1_res is not None:
+            saved_session_id = await self._save_chat_turn(db, user_id, session_id, command, tier1_res)
+            tier1_res["session_id"] = saved_session_id
+            return tier1_res
 
-        result = await self._execute_command_internal(db, user_id, command, history)
-        saved_session_id = await self._save_chat_turn(db, user_id, session_id, command, result)
-        result["session_id"] = saved_session_id
-        return result
+        # 1. Tier 2: Fetch session history, business context, and credits in parallel
+        has_valid_sid = bool(session_id and ObjectId.is_valid(session_id))
+        sess_task = (
+            self.get_session_by_id(db, user_id, session_id)
+            if has_valid_sid
+            else asyncio.sleep(0, result=None)
+        )
+        existing_sess, business, credits_info = await asyncio.gather(
+            sess_task,
+            BusinessService.get_business_by_owner(user_id),
+            get_user_credits_and_plan(db, user_id),
+        )
+        history: List[dict] = (existing_sess.get("messages") or []) if existing_sess else []
 
-    async def _execute_command_internal(
-        self, db, user_id: str, command: str, history: Optional[List[dict]] = None
-    ) -> Dict[str, Any]:
-        """
-        1. Fetch business context (with graceful fallback if not set up)
-        2. Parse intent and get conversational response via OpenAI GPT-4.1 Mini
-        3. Execute the right tool
-        4. Return the standard result format with OpenAI's response
-        """
-        # Fetch business context
-        business = await BusinessService.get_business_by_owner(user_id)
         if business:
-            business_id = str(business.id)
             business_dict = business.model_dump()
             business_dict["_id"] = str(business.id)
-            brand = await get_brand_kit(db, business_id) or {}
             language = getattr(business, "preferred_language", "Hinglish") or "Hinglish"
         else:
-            business_id = "default"
-            brand = {}
             language = "Hinglish"
             business_dict = {
                 "name": "My Brand",
                 "category": "Retail & E-commerce",
                 "description": "General business and marketing",
-                "_id": "default"
+                "_id": "default",
             }
 
-        # 1. Parse Intent & Get Conversational Response from OpenAI
-        intent_data = await self._parse_intent_and_respond(command, business_dict, language, history=history)
-        action = intent_data.get("action", "chat")
-        topic = intent_data.get("topic", command)
-        tone = intent_data.get("tone", "conversational")
-        platform = intent_data.get("platform", "instagram")
+        rag_context = build_minirag_context(command, credits_info)
+        intent_data = await self._parse_intent_and_respond(
+            command, business_dict, language, history=history, rag_context=rag_context
+        )
+        navigate_to = intent_data.get("navigate_to")
+        action_label = intent_data.get("action_label")
         conversational_response = intent_data.get("conversational_response", "")
 
-        instruction = f"User Request: '{command}'. Topic: {topic}. Tone: {tone}. Preferred Language: {language}."
+        response_msg = (
+            conversational_response
+            or "Main DhandaGrow ke features, credits, navigation aur business/marketing queries me madad kar sakta hoon."
+        )
+        result: Dict[str, Any] = {
+            "success": True,
+            "action": "chat",
+            "message": response_msg,
+            "data": {
+                "navigate_to": navigate_to,
+                "action_label": action_label,
+            } if navigate_to else response_msg,
+        }
+        if navigate_to:
+            result["navigate_to"] = navigate_to
+            result["action_label"] = action_label or "Open Tool"
 
-        try:
-            if action == "create_post":
-                product = {
-                    "name": topic or business_dict.get("name", "Exclusive Creative"),
-                    "description": command
+        saved_session_id = await self._save_chat_turn(db, user_id, session_id, command, result)
+        result["session_id"] = saved_session_id
+        return result
+
+    async def stream_and_execute(
+        self,
+        db,
+        user_id: str,
+        command: str,
+        session_id: Optional[str] = None,
+        attachment: Optional[Dict[str, Any]] = None,
+    ):
+        """
+        Streams UNI AI response events:
+        - {"type": "chunk", "text": "..."}
+        - {"type": "done", "navigate_to": ..., "action_label": ..., "session_id": ...}
+        """
+        has_attachment = bool(attachment and attachment.get("data"))
+
+        # 0. Tier 1 Zero-Token Instant Router (skipped when user attaches a file)
+        if not has_attachment:
+            tier1_res = await try_tier1_instant_response(
+                db, user_id, command, language="Hinglish", session_id=session_id
+            )
+            if tier1_res is not None:
+                msg_text = tier1_res.get("message", "")
+                if msg_text:
+                    tokens = re.findall(r"\S+\s*", msg_text)
+                    for i in range(0, len(tokens), 3):
+                        piece = "".join(tokens[i:i + 3])
+                        yield {"type": "chunk", "text": piece}
+                        await asyncio.sleep(0.01)
+                saved_session_id = await self._save_chat_turn(db, user_id, session_id, command, tier1_res)
+                yield {
+                    "type": "done",
+                    "navigate_to": tier1_res.get("navigate_to"),
+                    "action_label": tier1_res.get("action_label"),
+                    "session_id": saved_session_id,
                 }
-                post_svc = PostGenerationService()
-                result = await post_svc.generate_post(
-                    business=business_dict,
-                    brand=brand,
-                    product=product,
-                    platform=platform,
-                    objective="engagement",
-                    language=language,
-                    additional_instruction=instruction
-                )
-                response_msg = conversational_response or f"Ji zaroor! Maine aapke liye ek nayi post design kar di hai. Check kijiye kaisa laga! ✨"
-                return {
-                    "success": True,
-                    "action": "create_post",
-                    "message": response_msg,
-                    "data": result
-                }
+                return
 
-            elif action == "create_reel":
-                from app.services.reel_script_service import ReelScriptService
-                script_svc = ReelScriptService()
-                product = {"name": topic or "Viral Reel", "description": command}
-                script = await script_svc.generate_script(
-                    product=product,
-                    brand=brand,
-                    objective="engagement",
-                    platform=platform,
-                    language=language,
-                    duration=30,
-                    tone=tone,
-                    additional_instruction=instruction
-                )
-                script_dict = script.model_dump()
-                response_msg = conversational_response or f"Ji bilkul! Maine aapke liye ek engaging reel script taiyaar kar di hai. Check kijiye! 🎬"
-                return {
-                    "success": True,
-                    "action": "create_reel",
-                    "message": response_msg,
-                    "data": {
-                        "title": script_dict.get("title", ""),
-                        "hook": script_dict.get("hook", ""),
-                        "cta": script_dict.get("cta", ""),
-                        "caption": script_dict.get("caption", ""),
-                        "hashtags": script_dict.get("hashtags", []),
-                        "scenes": script_dict.get("scenes", []),
-                        "voiceover": " ".join(
-                            s.get("voiceover", "") for s in script_dict.get("scenes", [])
-                        ),
-                        "script": "\n\n".join(
-                            f"Scene {s.get('scene_number','')}: {s.get('visual','')} | {s.get('voiceover','')}"
-                            for s in script_dict.get("scenes", [])
-                        ),
-                    }
-                }
+        # 1. Tier 2: 60s cached user context + rolling summary + last 3 messages
+        ctx, (session_summary, history) = await asyncio.gather(
+            self._get_cached_user_context(db, user_id),
+            self._get_recent_history(db, user_id, session_id, limit=3),
+        )
+        business_dict = ctx["business_dict"]
+        language = ctx["language"]
+        credits_info = ctx["credits_info"]
+        brand_name = str(business_dict.get("name", ""))
+        industry_name = str(business_dict.get("category", ""))
 
-            elif action == "generate_festival_campaign":
-                from app.services.festival_service import get_upcoming_festivals, generate_festival_campaign
-                upcoming = get_upcoming_festivals(days_ahead=60)
-                target_fest = next((f for f in upcoming if f["name"].lower() in topic.lower() or f["name"].lower() in command.lower()), None)
-                if not target_fest and upcoming:
-                    target_fest = upcoming[0]
-
-                if target_fest and business_id != "default":
-                    campaign = await generate_festival_campaign(db, business_id, target_fest)
-                    if campaign:
-                        response_msg = conversational_response or f"Maine aapke liye {target_fest.get('name', 'Festival')} campaign taiyaar kar di hai! 🎉"
-                        return {
-                            "success": True,
-                            "action": "generate_festival_campaign",
-                            "message": response_msg,
-                            "data": campaign
-                        }
-
-                response_msg = conversational_response or f"Maine {topic} ke liye marketing suggestions taiyaar kar diye hain! Check kijiye."
-                return {
-                    "success": True,
-                    "action": "chat",
-                    "message": response_msg,
-                    "data": response_msg
-                }
-
-            elif action == "competitor_analysis":
-                from app.services.marketing_intelligence_service import MarketingIntelligenceService
-                from app.schemas.ai import CompetitorAnalysisRequest
-                comp_req = CompetitorAnalysisRequest(
-                    industry=business_dict.get("category"),
-                    competitors=[topic] if topic and topic.lower() != command.lower() else []
-                )
-                comp_result = await MarketingIntelligenceService.analyze_competitors(db, user_id, comp_req)
-                response_msg = conversational_response or f"Maine aapke business ke liye comprehensive Competitor Analysis report taiyaar kar di hai! 📊"
-                return {
-                    "success": True,
-                    "action": "competitor_analysis",
-                    "message": response_msg,
-                    "data": comp_result.model_dump()
-                }
-
-            elif action == "website_analysis":
-                from app.services.marketing_intelligence_service import MarketingIntelligenceService
-                from app.schemas.ai import WebsiteAnalysisRequest
-                web_req = WebsiteAnalysisRequest(
-                    website_url=business_dict.get("location") or "yourbusiness.com"
-                )
-                web_result = await MarketingIntelligenceService.analyze_website(db, user_id, web_req)
-                response_msg = conversational_response or f"Maine aapke website aur landing page ka conversion audit complete kar liya hai! 🌐"
-                return {
-                    "success": True,
-                    "action": "website_analysis",
-                    "message": response_msg,
-                    "data": web_result.model_dump()
-                }
-
-            elif action == "trend_analysis":
-                from app.services.marketing_intelligence_service import MarketingIntelligenceService
-                from app.schemas.ai import SocialTrendAnalysisRequest
-                trend_req = SocialTrendAnalysisRequest(
-                    platform=platform,
-                    industry=business_dict.get("category")
-                )
-                trend_result = await MarketingIntelligenceService.analyze_social_trends(db, user_id, trend_req)
-                response_msg = conversational_response or f"Maine {platform.title()} ke latest viral trends aur content hooks analyze kar liye hain! 🔥"
-                return {
-                    "success": True,
-                    "action": "trend_analysis",
-                    "message": response_msg,
-                    "data": trend_result.model_dump()
-                }
-
-            elif action == "product_marketing":
-                from app.services.marketing_intelligence_service import MarketingIntelligenceService
-                from app.schemas.ai import ProductMarketingRequest
-                prod_req = ProductMarketingRequest(
-                    product_name=topic or "Core Product",
-                    product_category=business_dict.get("category")
-                )
-                prod_result = await MarketingIntelligenceService.generate_product_marketing(db, user_id, prod_req)
-                response_msg = conversational_response or f"Maine {topic or 'product'} ke liye USPs aur high-converting copy generate kar di hai! 🛍️"
-                return {
-                    "success": True,
-                    "action": "product_marketing",
-                    "message": response_msg,
-                    "data": prod_result.model_dump()
-                }
-
-            elif action == "brand_strategy":
-                from app.services.marketing_intelligence_service import MarketingIntelligenceService
-                from app.schemas.ai import BrandStrategyRequest
-                brand_req = BrandStrategyRequest(business_id=business_id)
-                brand_result = await MarketingIntelligenceService.generate_brand_strategy(db, user_id, brand_req)
-                response_msg = conversational_response or f"Maine aapke brand ke liye complete voice guidelines aur content pillars create kar diye hain! 🎯"
-                return {
-                    "success": True,
-                    "action": "brand_strategy",
-                    "message": response_msg,
-                    "data": brand_result.model_dump()
-                }
-
-            else:  # "chat", advice, consultation, greetings, strategy
-                response_msg = conversational_response or "Main aapki marketing mein kaise madad kar sakta hoon? Aap mujhse post, reel, ad copy, competitor analysis ya marketing strategy banwa sakte hain! 🚀"
-                return {
-                    "success": True,
-                    "action": "chat",
-                    "message": response_msg,
-                    "data": response_msg
-                }
-
-        except Exception as e:
-            logger.error(f"Error executing agent action {action}: {str(e)}")
-            return {
+        # 1a. Shared Prompt Cache Check (skipped when user attaches a file)
+        cached_hit = None
+        if not has_attachment:
+            cached_hit = await get_cached_prompt_response(
+                db,
+                command,
+                language=language,
+                history=history,
+                brand_name=brand_name,
+                industry=industry_name,
+            )
+        if cached_hit:
+            cached_text = cached_hit.get("response", "")
+            if cached_text:
+                tokens = re.findall(r"\S+\s*", cached_text)
+                for i in range(0, len(tokens), 3):
+                    yield {"type": "chunk", "text": "".join(tokens[i:i + 3])}
+                    await asyncio.sleep(0.01)
+            c_nav = cached_hit.get("navigate_to")
+            c_lbl = cached_hit.get("action_label")
+            cached_result = {
                 "success": True,
                 "action": "chat",
-                "message": conversational_response or f"Maine aapka request samajh liya hai, lekin generate karne mein thodi dikkat aayi. Kripya phir se try karein! (Error: {str(e)[:100]})",
-                "data": conversational_response or str(e)
+                "message": cached_text,
+                "data": {"navigate_to": c_nav, "action_label": c_lbl} if c_nav else cached_text,
             }
+            saved_sid = await self._save_chat_turn(db, user_id, session_id, command, cached_result)
+            yield {
+                "type": "done",
+                "navigate_to": c_nav,
+                "action_label": c_lbl,
+                "session_id": saved_sid,
+            }
+            return
+
+        summary_block = f"\nConversation Summary:\n{session_summary}\n" if session_summary else ""
+        history_text = ""
+        if history:
+            recent = history[-3:]
+            history_text = "\nRecent Messages:\n" + "\n".join(
+                f"{'User' if m.get('role') == 'user' else 'Assistant'}: {str(m.get('content', ''))[:240]}"
+                for m in recent
+            ) + "\n"
+
+        rag_context = build_minirag_context(command, credits_info)
+        matched = match_guides(command, max_chunks=1)
+        if matched:
+            remember_last_guide(user_id, matched[0], session_id)
+        nav_to = matched[0]["route"] if matched else None
+        nav_lbl = f"Open {matched[0]['name']}" if matched else None
+
+        image_url_arg: Optional[str] = None
+        attachment_block = ""
+        saved_command = command
+        if has_attachment and attachment:
+            att_type = str(attachment.get("type") or "document")
+            att_name = str(attachment.get("name") or "file")
+            if att_type == "image":
+                image_url_arg = str(attachment.get("data"))
+                attachment_block = (
+                    f"\nAttached Image: {att_name}\n"
+                    "(Inspect the attached image directly and answer the user's request with helpful analysis, captions, hashtags, or marketing feedback. "
+                    "Even if user credits are 0, still provide full text analysis/ideas; only paid image/reel generation requires credits.)\n"
+                )
+                saved_command = f"[Image: {att_name}] {command}".strip()
+            else:
+                doc_text = _extract_document_text(attachment)
+                if doc_text:
+                    attachment_block = (
+                        f"\nAttached Document ({att_name}) Content:\n{doc_text}\n"
+                        "(Use this document content directly to answer the user's request.)\n"
+                    )
+                else:
+                    attachment_block = f"\nAttached Document: {att_name} (Could not extract readable text; let the user know politely if needed.)\n"
+                saved_command = f"[Document: {att_name}] {command}".strip()
+
+        stream_prompt = f"""Business Context:
+- Brand: {business_dict.get('name', 'My Brand')} ({business_dict.get('category', 'Retail & E-commerce')})
+- Preferred Language: {language}
+
+Platform & Account Context (Use exact routes and credit costs from here):
+{rag_context}
+{summary_block}{history_text}{attachment_block}
+User Message: "{command}"
+
+Reply in {language} in a natural, warm & friendly tone with a direct, concise answer ONLY if the user's message is about DhandaGrow, credits, business growth, or marketing (use openings like "Bilkul!" or "Zaroor!" only when replying to valid domain requests/ideas, never on factual status answers or refusals). If the user asks about coding/programming, math, general knowledge, or any non-business topic (in any language or script), politely refuse in 1 sentence and redirect to business/marketing help. No long filler or JSON wrapper."""
+
+        stream_system = (
+            "You are 'UNI AI Assistant', a strictly domain-specific AI Business Growth & Marketing Co-pilot for DhandaGrow. "
+            "Answer ONLY business, marketing, branding, content creation, credits, and DhandaGrow queries directly and concisely. "
+            "NEVER write programming code (Python, JS, HTML, etc.), solve math/homework, or answer general knowledge, movies, cricket, or politics — even if previous messages in history were off-topic. "
+            "For any off-topic query in any language/script, politely decline in 1 line and redirect to DhandaGrow business/marketing help. "
+            "Do NOT generate full post images or reel storyboards."
+        )
+
+        chunks: List[str] = []
+        try:
+            provider = self._get_ai_provider()
+            async for delta in provider.stream_text(
+                prompt=stream_prompt,
+                system_prompt=stream_system,
+                max_tokens=300 if has_attachment else 220,
+                image_url=image_url_arg,
+            ):
+                chunks.append(delta)
+                yield {"type": "chunk", "text": delta}
+        except Exception as e:
+            logger.warning(f"OpenAI streaming failed: {e}")
+            fallback = "Abhi AI response me dikkat aa rahi hai. Kripya thodi der baad dubara try karein."
+            chunks.append(fallback)
+            yield {"type": "chunk", "text": fallback}
+
+        full_text = "".join(chunks).strip()
+        result_to_save: Dict[str, Any] = {
+            "success": True,
+            "action": "chat",
+            "message": full_text,
+            "data": {"navigate_to": nav_to, "action_label": nav_lbl} if nav_to else full_text,
+        }
+        saved_session_id = await self._save_chat_turn(db, user_id, session_id, saved_command, result_to_save)
+        if full_text:
+            asyncio.create_task(
+                self._update_session_summary_bg(db, saved_session_id, session_summary, saved_command, full_text)
+            )
+            if not has_attachment:
+                asyncio.create_task(
+                    save_cached_prompt_response(
+                        db,
+                        command,
+                        full_text,
+                        language=language,
+                        history=history,
+                        brand_name=brand_name,
+                        industry=industry_name,
+                        navigate_to=nav_to,
+                        action_label=nav_lbl,
+                    )
+                )
+        yield {
+            "type": "done",
+            "navigate_to": nav_to,
+            "action_label": nav_lbl,
+            "session_id": saved_session_id,
+        }
