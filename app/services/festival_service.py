@@ -556,16 +556,14 @@ async def generate_festival_asset_video(
     business_category: str = "Retail",
 ) -> dict:
     """
-    Generates a real 9:16 AI video for a festival reel using Runway Dev API,
-    then composes voiceover + festive music + captions via VideoComposer when possible.
+    Generates a real 9:16 AI video for a festival reel using Runway Dev API when enabled,
+    and falls back to VideoComposer (FFmpeg + voiceover + festive music + captions) using
+    the festival visual asset so a real MP4 is always produced.
     """
-    if not _runway_enabled():
-        return {"video_url": None, "image_url": reel_content.get("image_url") or get_festival_image_url(fest_name)}
-
     import os
     import subprocess
     import asyncio
-    from app.ai.providers.runway_provider import RunwayVideoProvider
+    from app.services.facebook_service import _resolve_local_upload_path
 
     scenes_raw = reel_content.get("scenes") or []
     first_visual = ""
@@ -579,11 +577,20 @@ async def generate_festival_asset_video(
         f"Warm authentic festive Indian lighting, vibrant celebration, photorealistic 8k camera movement."
     ).strip()
 
-    runway = RunwayVideoProvider()
-    vid_res = await runway.generate_video(prompt=visual_prompt, duration=5, aspect_ratio="9:16")
-    raw_video_url = vid_res.get("video_url")
-    if not raw_video_url:
-        return {"video_url": None, "image_url": reel_content.get("image_url") or get_festival_image_url(fest_name)}
+    raw_video_url = None
+    vid_res: dict = {}
+    if _runway_enabled():
+        try:
+            from app.ai.providers.runway_provider import RunwayVideoProvider
+            runway = RunwayVideoProvider()
+            vid_res = await runway.generate_video(prompt=visual_prompt, duration=5, aspect_ratio="9:16")
+            raw_video_url = vid_res.get("video_url")
+        except Exception as rw_err:
+            logger.warning(f"Runway festival video generation failed, falling back to VideoComposer: {rw_err}")
+
+    fallback_img = reel_content.get("image_url") or get_festival_image_url(fest_name)
+    local_img_path = _resolve_local_upload_path(fallback_img)
+    visual_input = raw_video_url or (str(local_img_path) if local_img_path else fallback_img)
 
     final_video_url = raw_video_url
     try:
@@ -642,7 +649,7 @@ async def generate_festival_asset_video(
             "cta": reel_content.get("cta") or f"Shop {business_name}",
         }
         composed_url = await VideoComposer().compose_reel(
-            video_segments=[raw_video_url],
+            video_segments=[visual_input],
             audio_url=audio_url,
             script=script_payload,
             product_name=business_name,
@@ -652,17 +659,21 @@ async def generate_festival_asset_video(
         )
         if composed_url:
             final_video_url = composed_url
-            raw_disk = raw_video_url.lstrip("/\\")
-            if raw_video_url != composed_url and os.path.exists(raw_disk):
-                try:
-                    os.remove(raw_disk)
-                except Exception:
-                    pass
+            if raw_video_url:
+                raw_disk = raw_video_url.lstrip("/\\")
+                if raw_video_url != composed_url and os.path.exists(raw_disk):
+                    try:
+                        os.remove(raw_disk)
+                    except Exception:
+                        pass
     except Exception as comp_err:
-        logger.warning(f"Festival reel composition fallback to raw Runway video: {comp_err}")
+        logger.warning(f"Festival reel composition fallback failed: {comp_err}")
+
+    if not final_video_url:
+        return {"video_url": None, "image_url": fallback_img}
 
     # Extract cover frame thumbnail if available
-    thumb_url = reel_content.get("image_url") or get_festival_image_url(fest_name)
+    thumb_url = fallback_img
     try:
         import imageio_ffmpeg
         vid_disk = final_video_url.lstrip("/\\")
@@ -682,7 +693,12 @@ async def generate_festival_asset_video(
     except Exception:
         pass
 
-    return {"video_url": final_video_url, "image_url": thumb_url, "video_provider": "runway", "model": vid_res.get("model")}
+    return {
+        "video_url": final_video_url,
+        "image_url": thumb_url,
+        "video_provider": "runway" if raw_video_url else "composer",
+        "model": vid_res.get("model") if raw_video_url else "ffmpeg-composer",
+    }
 
 
 async def _attach_runway_media(

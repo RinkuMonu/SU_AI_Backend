@@ -407,16 +407,29 @@ async def facebook_disconnect(
     user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     oid = ObjectId(user_id) if ObjectId.is_valid(user_id) else user_id
 
-    # 1. Clear businesses collection
-    business_query = {"$or": [{"ownerId": user_id}, {"owner_id": user_id}, {"user_id": user_id}, {"userId": user_id}]}
+    # 1. Clear businesses collection (match both string and ObjectId owner/user keys)
+    business_query_or = [
+        {"ownerId": user_id},
+        {"owner_id": user_id},
+        {"user_id": user_id},
+        {"userId": user_id},
+    ]
     if ObjectId.is_valid(user_id):
-        business_query["$or"].append({"_id": ObjectId(user_id)})
-    await db["businesses"].update_one(
-        business_query,
+        business_query_or.extend([
+            {"_id": oid},
+            {"ownerId": oid},
+            {"owner_id": oid},
+            {"user_id": oid},
+            {"userId": oid},
+        ])
+    await db["businesses"].update_many(
+        {"$or": business_query_or},
         {
             "$unset": {
                 "fb_access_token": "",
                 "fb_access_token_encrypted": "",
+                "fb_page_access_token": "",
+                "fb_user_access_token": "",
                 "fb_page_id": "",
                 "fb_page_name": "",
                 "fb_pages": "",
@@ -432,6 +445,9 @@ async def facebook_disconnect(
         {
             "$unset": {
                 "facebook_access_token": "",
+                "fb_page_access_token": "",
+                "fb_page_id": "",
+                "fb_page_name": "",
             },
             "$set": {"facebook_connected": False},
         },
@@ -439,11 +455,14 @@ async def facebook_disconnect(
 
     # 3. Update facebook_connections and sync onboarding status
     now_dis = datetime.now(timezone.utc)
-    await db["facebook_connections"].update_one(
-        {"user_id": user_id, "platform": "facebook"},
+    conn_query = {"$or": [{"user_id": user_id}, {"user_id": oid}]} if ObjectId.is_valid(user_id) else {"user_id": user_id}
+    await db["facebook_connections"].update_many(
+        conn_query,
         {"$set": {
             "connected": False,
+            "access_token": None,
             "encrypted_access_token": None,
+            "encrypted_user_access_token": None,
             "updated_at": now_dis,
         }}
     )

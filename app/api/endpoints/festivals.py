@@ -1,5 +1,5 @@
-from fastapi import APIRouter, Depends, Body
-from app.core.security import get_current_user
+from fastapi import APIRouter, Depends, Body, HTTPException
+from app.core.security import get_current_user, require_publish_permission
 from app.core.database import get_database
 from app.services.festival_service import (
     get_upcoming_festivals,
@@ -439,39 +439,133 @@ async def schedule_content(campaign_id: str, payload: dict = Body(default={}), c
     return {"success": True, "message": f"Content scheduled ({len(queue_items)} asset(s) queued)."}
 
 
-@router.post("/{campaign_id}/publish")
+@router.post("/{campaign_id}/publish", dependencies=[Depends(require_publish_permission)])
 async def publish_content(campaign_id: str, payload: dict = Body(default={}), current_user=Depends(get_current_user), db=Depends(get_database)):
-    """Marks campaign published and saves assets into the user's Content Library."""
+    """Saves festival assets to Content Library and publishes them live to Facebook/Instagram."""
+    from app.services.social_service import SocialService
+    from app.services.instagram_service import InstagramService
+    from app.services.festival_service import generate_festival_asset_video
+
     campaign, business_id = await _find_user_campaign(campaign_id, current_user, db)
     if not campaign:
-        return {"success": False, "message": "Campaign not found."}
+        raise HTTPException(status_code=404, detail="Campaign not found.")
 
-    user_id = str(current_user.get("id") or current_user.get("_id") or "")
+    owner_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id") or "")
+    actor_id = str(current_user.get("id") or current_user.get("_id") or "")
+    payload = payload or {}
+    target_type = payload.get("asset_type")
+    requested_platforms = payload.get("platforms")
+    if not requested_platforms and payload.get("platform"):
+        requested_platforms = [payload.get("platform")]
+
+    all_assets = list(campaign.get("assets") or [])
+    assets = [
+        a for a in all_assets
+        if not target_type or a.get("type") == target_type
+    ]
+    if not assets:
+        raise HTTPException(status_code=404, detail="No matching festival asset found to publish.")
+
+    business = await db["businesses"].find_one({"_id": ObjectId(business_id)}) if ObjectId.is_valid(business_id) else None
+    biz_name = (business or {}).get("name", "Our Business")
+    biz_cat = (business or {}).get("category", "Retail")
+
     now = datetime.now(timezone.utc)
-    for asset in campaign.get("assets", []):
+    published_platforms: list[str] = []
+    errors: list[str] = []
+
+    for asset in assets:
         c = asset.get("content") or {}
-        await db["contents"].insert_one({
-            "user_id": user_id,
+        asset_type = asset.get("type", "post")
+        if asset_type == "reel" and not c.get("video_url"):
+            vid_info = await generate_festival_asset_video(
+                fest_name=campaign.get("festival_name", "Diwali"),
+                reel_content=c,
+                business_name=biz_name,
+                business_category=biz_cat,
+            )
+            if vid_info.get("video_url"):
+                c["video_url"] = vid_info["video_url"]
+                c["video_provider"] = vid_info.get("video_provider", "composer")
+                await db["festival_campaigns"].update_one(
+                    {"_id": ObjectId(campaign_id)},
+                    {"$set": {"assets": all_assets, "updated_at": now}},
+                )
+            else:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Could not generate reel video. Please try clicking 'Generate AI Video' first.",
+                )
+        platforms = requested_platforms or [asset.get("platform", "instagram")]
+        hashtags = c.get("hashtags", [])
+        if isinstance(hashtags, list):
+            tag_str = " ".join([h if str(h).startswith("#") else f"#{h}" for h in hashtags])
+        else:
+            tag_str = str(hashtags or "")
+        caption_text = c.get("caption") or c.get("body") or ""
+        full_caption = f"{caption_text}\n\n{tag_str}".strip() if tag_str else caption_text.strip()
+
+        insert_res = await db["contents"].insert_one({
+            "user_id": owner_id,
+            "created_by": actor_id,
             "business_id": business_id,
-            "type": asset.get("type", "post"),
-            "content_type": asset.get("type", "post"),
-            "platform": asset.get("platform", "instagram"),
+            "type": asset_type,
+            "content_type": asset_type,
+            "platform": platforms[0],
             "title": c.get("title") or c.get("headline") or f"{campaign.get('festival_name')} Post",
-            "caption": c.get("caption") or c.get("body") or "",
+            "caption": caption_text,
             "media_url": c.get("video_url") or c.get("image_url"),
             "image_url": c.get("image_url"),
             "video_url": c.get("video_url"),
-            "hashtags": c.get("hashtags", []),
+            "hashtags": hashtags,
             "source": "festival_engine",
-            "status": "published",
+            "status": "draft",
             "created_at": now,
         })
+        content_id = str(insert_res.inserted_id)
+
+        for plat in platforms:
+            plat_lower = str(plat).lower()
+            try:
+                if plat_lower == "facebook":
+                    await SocialService.publish_to_facebook(db, business_id, content_id)
+                    published_platforms.append("Facebook")
+                elif plat_lower == "instagram":
+                    if asset_type == "reel" and c.get("video_url"):
+                        await InstagramService.publish_reel(
+                            db=db,
+                            user_id=owner_id,
+                            video_url=c["video_url"],
+                            caption=full_caption,
+                            content_id=content_id,
+                        )
+                    else:
+                        await SocialService.publish_to_instagram(db, business_id, content_id)
+                    published_platforms.append("Instagram")
+            except HTTPException as he:
+                errors.append(f"{plat_lower.title()}: {he.detail}")
+            except Exception as exc:
+                errors.append(f"{plat_lower.title()}: {str(exc)}")
+
+    if not published_platforms:
+        raise HTTPException(
+            status_code=400,
+            detail=errors[0] if errors else "Failed to publish festival content to social platforms.",
+        )
 
     await db["festival_campaigns"].update_one(
         {"_id": ObjectId(campaign_id)},
         {"$set": {"status": "approved", "published_at": now, "updated_at": now}},
     )
-    return {"success": True, "message": "Campaign saved to Content Library & marked ready for social publishing!"}
+    msg = f"Published to {', '.join(dict.fromkeys(published_platforms))}!"
+    if errors:
+        msg += f" ({'; '.join(errors)})"
+    return {
+        "success": True,
+        "published_platforms": list(dict.fromkeys(published_platforms)),
+        "errors": errors,
+        "message": msg,
+    }
 
 
 @router.post("/{campaign_id}/save-draft")

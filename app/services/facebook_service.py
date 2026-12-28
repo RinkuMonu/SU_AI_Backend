@@ -17,9 +17,12 @@ Handles:
 - Direct access token retrieval endpoints
 """
 import logging
+import mimetypes
 import secrets
+from pathlib import Path
 from typing import Optional, Dict, Any, List
 from datetime import datetime, timezone, timedelta
+from urllib.parse import urlparse
 import httpx
 from fastapi import HTTPException
 from bson import ObjectId
@@ -28,6 +31,30 @@ from app.core.config import settings
 from app.services.instagram_service import encrypt_token, decrypt_token, safe_decrypt_token
 
 logger = logging.getLogger(__name__)
+_BACKEND_ROOT = Path(__file__).resolve().parents[2]
+_UPLOADS_ROOT = (_BACKEND_ROOT / "uploads").resolve()
+_FRONTEND_IMAGES_ROOT = (_BACKEND_ROOT.parent / "SU_AI_Frontend" / "public" / "images").resolve()
+
+
+def _resolve_local_upload_path(media_url: Optional[str]) -> Optional[Path]:
+    """Resolve an `/uploads/...` or `/images/...` URL/path to a safe local file path if present on disk."""
+    if not media_url or not isinstance(media_url, str):
+        return None
+    raw = media_url.strip()
+    rel_path = urlparse(raw).path if raw.startswith(("http://", "https://")) else raw
+
+    if rel_path.startswith("/uploads/"):
+        candidate = (_BACKEND_ROOT / rel_path.lstrip("/")).resolve()
+        root = _UPLOADS_ROOT
+    elif rel_path.startswith("/images/"):
+        candidate = (_FRONTEND_IMAGES_ROOT.parent / rel_path.lstrip("/")).resolve()
+        root = _FRONTEND_IMAGES_ROOT
+    else:
+        return None
+
+    if not candidate.is_relative_to(root) or not candidate.is_file():
+        return None
+    return candidate
 
 GRAPH_API_BASE = "https://graph.facebook.com"
 
@@ -55,13 +82,6 @@ class FacebookService:
         """
         backend_url = getattr(settings, "BACKEND_URL", "").rstrip("/")
         configured = getattr(settings, "FACEBOOK_REDIRECT_URI", "").strip()
-        # If in live production (api.dhandagrow.com), avoid stale ngrok or localtunnel from .env
-        if backend_url and "ngrok" not in backend_url and "localhost" not in backend_url and "127.0.0.1" not in backend_url:
-            if not configured or "ngrok" in configured or "localhost" in configured or "loca.lt" in configured:
-                return f"{backend_url}/api/facebook/callback"
-
-        if backend_url and ("ngrok" in backend_url or "localhost" in backend_url):
-            return f"{backend_url}/api/facebook/callback"
         if configured:
             return configured
         if backend_url:
@@ -738,6 +758,7 @@ class FacebookService:
         image_url: Optional[str] = None,
         content_id: Optional[str] = None,
         business_id: Optional[str] = None,
+        video_url: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Publish a post (text or photo) to the connected Facebook Page.
@@ -847,7 +868,7 @@ class FacebookService:
 
         api_version = getattr(settings, "FACEBOOK_API_VERSION", "v19.0")
 
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=120.0 if video_url else 30.0) as client:
             # 1. Automatically resolve real Page Access Token from /me/accounts if token is user token or page token missing
             user_token_candidate = safe_decrypt_token(
                 (business and (business.get("fb_user_access_token") or business.get("fb_user_access_token_encrypted")))
@@ -905,46 +926,109 @@ class FacebookService:
                     logger.warning(f"Could not auto-fetch Page token from accounts: {acc_e}")
 
             try:
-                is_valid_image = bool(
-                    effective_image_url and
-                    (effective_image_url.startswith("http://") or effective_image_url.startswith("https://")) and
-                    not ("localhost" in effective_image_url or "127.0.0.1" in effective_image_url)
-                )
-
                 post_id = None
-                if is_valid_image:
-                    photo_url = f"{GRAPH_API_BASE}/{api_version}/{fb_page_id}/photos"
-                    photo_payload = {
-                        "url": effective_image_url,
-                        "caption": caption or "",
-                        "access_token": fb_page_token,
-                    }
-                    res = await client.post(photo_url, params=photo_payload)
-                    if res.status_code == 200:
+                is_video_post = False
+
+                if video_url:
+                    is_video_post = True
+                    local_video = _resolve_local_upload_path(video_url)
+                    if local_video:
+                        video_endpoint = f"https://graph-video.facebook.com/{api_version}/{fb_page_id}/videos"
+                        mime_type = mimetypes.guess_type(local_video.name)[0] or "video/mp4"
+                        with local_video.open("rb") as vf:
+                            res = await client.post(
+                                video_endpoint,
+                                data={
+                                    "description": caption or "",
+                                    "access_token": fb_page_token,
+                                },
+                                files={"source": (local_video.name, vf, mime_type)},
+                            )
+                        res.raise_for_status()
+                        post_id = res.json().get("id")
+                    else:
+                        public_video_url = (
+                            video_url
+                            if video_url.startswith(("http://", "https://"))
+                            else settings.get_public_url(video_url)
+                        )
+                        is_public_video = bool(
+                            public_video_url
+                            and public_video_url.startswith(("http://", "https://"))
+                            and not ("localhost" in public_video_url or "127.0.0.1" in public_video_url)
+                        )
+                        if not is_public_video:
+                            raise HTTPException(
+                                status_code=400,
+                                detail="Video file not found locally and URL is not publicly accessible for Facebook upload.",
+                            )
+                        video_endpoint = f"{GRAPH_API_BASE}/{api_version}/{fb_page_id}/videos"
+                        res = await client.post(
+                            video_endpoint,
+                            data={
+                                "file_url": public_video_url,
+                                "description": caption or "",
+                                "access_token": fb_page_token,
+                            },
+                        )
+                        res.raise_for_status()
+                        post_id = res.json().get("id")
+                else:
+                    local_image = _resolve_local_upload_path(image_url) or _resolve_local_upload_path(effective_image_url)
+                    is_valid_image = bool(
+                        effective_image_url and
+                        (effective_image_url.startswith("http://") or effective_image_url.startswith("https://")) and
+                        not ("localhost" in effective_image_url or "127.0.0.1" in effective_image_url)
+                    )
+
+                    if local_image:
+                        photo_url = f"{GRAPH_API_BASE}/{api_version}/{fb_page_id}/photos"
+                        mime_type = mimetypes.guess_type(local_image.name)[0] or "image/jpeg"
+                        with local_image.open("rb") as img_file:
+                            res = await client.post(
+                                photo_url,
+                                data={
+                                    "caption": caption or "",
+                                    "access_token": fb_page_token,
+                                },
+                                files={"source": (local_image.name, img_file, mime_type)},
+                            )
+                        res.raise_for_status()
                         data = res.json()
                         post_id = data.get("post_id") or data.get("id")
-                    else:
-                        # Fallback to feed post if photo endpoint returns non-200
-                        feed_url = f"{GRAPH_API_BASE}/{api_version}/{fb_page_id}/feed"
-                        res_feed = await client.post(feed_url, params={
-                            "message": f"{caption}\n\n{effective_image_url}" if caption else effective_image_url,
+                    elif is_valid_image:
+                        photo_url = f"{GRAPH_API_BASE}/{api_version}/{fb_page_id}/photos"
+                        photo_payload = {
+                            "url": effective_image_url,
+                            "caption": caption or "",
                             "access_token": fb_page_token,
-                        })
-                        if res_feed.status_code == 200:
-                            data = res_feed.json()
-                            post_id = data.get("id")
+                        }
+                        res = await client.post(photo_url, params=photo_payload)
+                        if res.status_code == 200:
+                            data = res.json()
+                            post_id = data.get("post_id") or data.get("id")
                         else:
-                            res.raise_for_status()
-                else:
-                    feed_url = f"{GRAPH_API_BASE}/{api_version}/{fb_page_id}/feed"
-                    feed_payload = {
-                        "message": caption or "",
-                        "access_token": fb_page_token,
-                    }
-                    res = await client.post(feed_url, params=feed_payload)
-                    res.raise_for_status()
-                    data = res.json()
-                    post_id = data.get("id")
+                            # Fallback to feed post if photo endpoint returns non-200
+                            feed_url = f"{GRAPH_API_BASE}/{api_version}/{fb_page_id}/feed"
+                            res_feed = await client.post(feed_url, params={
+                                "message": f"{caption}\n\n{effective_image_url}" if caption else effective_image_url,
+                                "access_token": fb_page_token,
+                            })
+                            if res_feed.status_code == 200:
+                                data = res_feed.json()
+                                post_id = data.get("id")
+                            else:
+                                res.raise_for_status()
+                    else:
+                        feed_url = f"{GRAPH_API_BASE}/{api_version}/{fb_page_id}/feed"
+                        feed_payload = {
+                            "message": caption or "",
+                            "access_token": fb_page_token,
+                        }
+                        res = await client.post(feed_url, params=feed_payload)
+                        res.raise_for_status()
+                        data = res.json()
+                        post_id = data.get("id")
 
                 # Update content doc if content_id provided
                 if content_id and ObjectId.is_valid(content_id):
@@ -958,10 +1042,15 @@ class FacebookService:
                         }}
                     )
 
+                post_url = (
+                    f"https://www.facebook.com/{fb_page_id}/videos/{post_id}"
+                    if is_video_post
+                    else f"https://www.facebook.com/{fb_page_id}/posts/{post_id}"
+                )
                 return {
                     "success": True,
                     "post_id": post_id,
-                    "url": f"https://www.facebook.com/{fb_page_id}/posts/{post_id}",
+                    "url": post_url,
                     "published_live": True,
                 }
 

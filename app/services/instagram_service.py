@@ -1032,11 +1032,12 @@ class InstagramService:
         """Disconnect Instagram for a user across businesses, users, and instagram_connections."""
         now = datetime.now(timezone.utc)
         # 1. Clear instagram_connections
-        await db["instagram_connections"].update_one(
-            {"user_id": user_id, "platform": "instagram"},
+        await db["instagram_connections"].update_many(
+            {"user_id": user_id},
             {"$set": {
                 "connected": False,
                 "encrypted_access_token": None,
+                "ig_access_token": None,
                 "updated_at": now,
             }}
         )

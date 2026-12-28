@@ -34,11 +34,10 @@ class SocialService:
             raise HTTPException(status_code=404, detail="Content or Reel not found")
 
         image_url = (
-            content.get("thumbnail_url")
-            or content.get("image_url")
+            content.get("image_url")
             or content.get("media_url")
             or content.get("imageUrl")
-            or content.get("video_url")
+            or content.get("thumbnail_url")
         )
 
         caption = content.get("caption", "")
@@ -100,12 +99,12 @@ class SocialService:
         if not content:
             raise HTTPException(status_code=404, detail="Content or Reel not found")
             
+        video_url = content.get("video_url")
         image_url = (
-            content.get("thumbnail_url")
-            or content.get("image_url")
+            content.get("image_url")
             or content.get("media_url")
             or content.get("imageUrl")
-            or content.get("video_url")
+            or content.get("thumbnail_url")
         )
 
         caption = content.get("caption", "")
@@ -134,6 +133,7 @@ class SocialService:
             caption=full_caption,
             image_url=image_url,
             content_id=content_id,
+            video_url=video_url,
         )
 
         now_utc = datetime.now(timezone.utc)
