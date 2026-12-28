@@ -90,8 +90,9 @@ class VideoComposer:
     ) -> str:
         scenes = script.scenes if hasattr(script, "scenes") else script.get("scenes", [])
         total_duration = script.duration_seconds if hasattr(script, "duration_seconds") else script.get("duration_seconds", 15)
-        hook_text = getattr(script, "hook", "") or "🔥 TRENDING NOW"
-        cta_text = getattr(script, "cta", "") or "👉 TAP LINK IN BIO TO SHOP"
+        hook_text = getattr(script, "hook", "") or (script.get("hook", "") if isinstance(script, dict) else "")
+        hook_head = getattr(script, "hook_headline", "") or (script.get("hook_headline", "") if isinstance(script, dict) else "")
+        cta_text = getattr(script, "cta", "") or (script.get("cta", "") if isinstance(script, dict) else "")
 
         brand_colors = brand_colors or {}
         primary_ass = self._hex_to_ass(brand_colors.get("primary"), "&H0000FFFF")
@@ -148,15 +149,10 @@ class VideoComposer:
             start_str = self._format_ass_time(start_time)
             end_str = self._format_ass_time(end_time)
 
-            if i == 0:
-                badge = f"🔥 {self._clean_text(hook_text)[:30].upper()}" if hook_text else "🔥 TRENDING NOW"
-                ass_lines.append(f"Dialogue: 0,{start_str},{end_str},TopHook,,0,0,0,,{badge}")
-            elif i == 1:
-                ass_lines.append(f"Dialogue: 0,{start_str},{end_str},TopHook,,0,0,0,,⚡ PREMIUM QUALITY")
-            elif i == 2:
-                ass_lines.append(f"Dialogue: 0,{start_str},{end_str},TopHook,,0,0,0,,✨ SIGNATURE STYLE")
-            elif i >= 3:
-                ass_lines.append(f"Dialogue: 0,{start_str},{end_str},TopHook,,0,0,0,,💥 LIMITED EDITION")
+            if i == 0 and (hook_head or hook_text):
+                badge_src = self._clean_text(hook_head or hook_text)[:34].upper()
+                if badge_src:
+                    ass_lines.append(f"Dialogue: 0,{start_str},{end_str},TopHook,,0,0,0,,{badge_src}")
 
             raw_title = scene.get("on_screen_text", "") if isinstance(scene, dict) else getattr(scene, "on_screen_text", "")
             if not raw_title:
@@ -170,9 +166,10 @@ class VideoComposer:
                 wrapped_voice = self._wrap_text(raw_voice, max_chars=voice_chars)
                 ass_lines.append(f"Dialogue: 2,{start_str},{end_str},VoiceCaption,,0,0,0,,{wrapped_voice}")
 
-            if i == num_scenes - 1:
-                cta_badge = f"👉 {self._clean_text(cta_text)[:36].upper()}"
-                ass_lines.append(f"Dialogue: 3,{start_str},{end_str},BottomCTA,,0,0,0,,{cta_badge}")
+            if i == num_scenes - 1 and cta_text:
+                cta_badge = self._clean_text(cta_text)[:38].upper()
+                if cta_badge:
+                    ass_lines.append(f"Dialogue: 3,{start_str},{end_str},BottomCTA,,0,0,0,,{cta_badge}")
 
             current_time += duration
 
@@ -224,37 +221,149 @@ class VideoComposer:
         img.save(target_path, format="JPEG", quality=90)
         return target_path
 
-    async def _resolve_image_path(self, image_url_or_path: str, temp_prefix: str, product_name: str = "general") -> str:
+    async def _resolve_image_path(
+        self,
+        image_url_or_path: str,
+        temp_prefix: str,
+        product_name: str = "general",
+        allow_fallback: bool = True,
+    ) -> Optional[str]:
         if not image_url_or_path:
-            return self._find_fallback_image(product_name)
-        
-        if "uploads/" in image_url_or_path:
+            return self._find_fallback_image(product_name) if allow_fallback else None
+
+        # Normalize localhost/127.0.0.1 URLs directly to relative disk paths first (prevents self-HTTP deadlocks)
+        raw_val = image_url_or_path.strip()
+        if raw_val.startswith(("http://localhost", "https://localhost", "http://127.0.0.1", "https://127.0.0.1")):
+            raw_val = re.sub(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?", "", raw_val)
+
+        if "uploads/" in raw_val:
             from app.services.media_store import restore_media_from_db
-            restored = await restore_media_from_db(image_url_or_path)
+            restored = await restore_media_from_db(raw_val)
             if restored and os.path.exists(restored):
                 return restored
 
-        clean_path = image_url_or_path.lstrip("/\\")
+        clean_path = raw_val.lstrip("/\\")
         if os.path.exists(clean_path):
             return clean_path
-        if os.path.exists(image_url_or_path):
-            return image_url_or_path
+        if os.path.exists(raw_val):
+            return raw_val
 
-        if image_url_or_path.startswith("http"):
-            ext = ".mp4" if ".mp4" in image_url_or_path.lower() else ".jpg"
+        if raw_val.startswith("data:image/"):
+            try:
+                import base64 as _b64
+                b64_part = raw_val.split(",", 1)[1]
+                out_p = os.path.join(self.temp_dir, f"{temp_prefix}.png")
+                with open(out_p, "wb") as _f:
+                    _f.write(_b64.b64decode(b64_part))
+                return out_p
+            except Exception:
+                pass
+
+        if raw_val.startswith("http"):
+            ext = ".mp4" if ".mp4" in raw_val.lower() else ".jpg"
             local_path = os.path.join(self.temp_dir, f"{temp_prefix}{ext}")
-            ok = await self._download_file(image_url_or_path, local_path)
+            ok = await self._download_file(raw_val, local_path)
             if ok and os.path.exists(local_path):
                 return local_path
-            return self._find_fallback_image(product_name)
+            return self._find_fallback_image(product_name) if allow_fallback else None
 
-        base_name = os.path.basename(image_url_or_path)
-        for d in ["media/videos", "media", "uploads/reels", "uploads/enhanced", "uploads/products", "uploads"]:
+        base_name = os.path.basename(raw_val)
+        for d in ["media/videos", "media", "uploads/logos", "uploads/brands", "uploads/reels", "uploads/enhanced", "uploads/products", "uploads"]:
             cand = os.path.join(d, base_name)
             if os.path.exists(cand):
                 return cand
 
-        return self._find_fallback_image(product_name)
+        return self._find_fallback_image(product_name) if allow_fallback else None
+
+    def _build_brand_badge_overlay(
+        self,
+        *,
+        job_id: str,
+        logo_path: Optional[str],
+        brand_name: Optional[str],
+        brand_colors: Optional[Dict[str, str]],
+        target_w: int,
+    ) -> Optional[str]:
+        """Builds a crisp semi-transparent top-corner PNG pill displaying Brand Logo + Brand Name."""
+        clean_name = (brand_name or "").strip()
+        if not logo_path and not clean_name:
+            return None
+        try:
+            from PIL import ImageDraw, ImageFont
+
+            scale = max(0.75, target_w / 1080.0)
+            logo_sz = int(round(64 * scale)) if logo_path else 0
+            pad_x = int(round(20 * scale))
+            pad_y = int(round(14 * scale))
+            gap = int(round(14 * scale)) if (logo_path and clean_name) else 0
+            font_sz = int(round(28 * scale))
+
+            font = None
+            for f_cand in [
+                "C:/Windows/Fonts/segoeui.ttf",
+                "C:/Windows/Fonts/arialbd.ttf",
+                "C:/Windows/Fonts/arial.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            ]:
+                if os.path.exists(f_cand):
+                    try:
+                        font = ImageFont.truetype(f_cand, font_sz)
+                        break
+                    except Exception:
+                        pass
+            if font is None:
+                font = ImageFont.load_default()
+
+            label = clean_name[:26]
+            dummy = Image.new("RGBA", (10, 10), (0, 0, 0, 0))
+            ddraw = ImageDraw.Draw(dummy)
+            if label:
+                tb = ddraw.textbbox((0, 0), label, font=font)
+                text_w = max(0, tb[2] - tb[0])
+                text_h = max(0, tb[3] - tb[1])
+            else:
+                text_w, text_h = 0, 0
+
+            pill_w = max(80, pad_x * 2 + logo_sz + gap + text_w)
+            pill_h = max(logo_sz + pad_y * 2, text_h + pad_y * 2 + 6)
+            badge = Image.new("RGBA", (pill_w, pill_h), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(badge)
+
+            primary_hex = (brand_colors or {}).get("primary") or "#7C3AED"
+            h_col = primary_hex.lstrip("#")
+            if len(h_col) == 6:
+                accent_rgb = (int(h_col[0:2], 16), int(h_col[2:4], 16), int(h_col[4:6], 16), 210)
+            else:
+                accent_rgb = (124, 58, 237, 210)
+
+            draw.rounded_rectangle(
+                [0, 0, pill_w - 1, pill_h - 1],
+                radius=pill_h // 2,
+                fill=(12, 14, 28, 185),
+                outline=accent_rgb,
+                width=max(2, int(round(2 * scale))),
+            )
+
+            cursor_x = pad_x
+            if logo_path and os.path.exists(logo_path):
+                with Image.open(logo_path) as raw_logo:
+                    lg = raw_logo.convert("RGBA")
+                    lg.thumbnail((logo_sz, logo_sz), Image.Resampling.LANCZOS)
+                    lw, lh = lg.size
+                    ly = (pill_h - lh) // 2
+                    badge.paste(lg, (cursor_x, ly), lg)
+                cursor_x += logo_sz + gap
+
+            if label:
+                ty = (pill_h - text_h) // 2 - 2
+                draw.text((cursor_x, max(4, ty)), label, font=font, fill=(255, 255, 255, 245))
+
+            out_badge = os.path.join(self.temp_dir, f"{job_id}_brand_badge.png")
+            badge.save(out_badge, "PNG")
+            return out_badge
+        except Exception as err:
+            logger.warning(f"Brand badge build skipped: {err}")
+            return logo_path
 
     def _create_macro_detail_crop(self, src_img_path: str, target_path: str) -> str:
         """
@@ -361,10 +470,13 @@ class VideoComposer:
         script: Any = None,
         product_name: str = "product",
         music_style: str = "cinematic",
-        captions_enabled: bool = True,
+        captions_enabled: bool = False,
         voiceover_mode: str = "ai",
         font_family: str = None,
         aspect_ratio: str = "9:16",
+        scene_audio_tracks: Optional[List[Dict[str, Any]]] = None,
+        brand_name: Optional[str] = None,
+        include_logo: bool = True,
         **kwargs
     ) -> str:
         if not HAS_FFMPEG:
@@ -381,11 +493,14 @@ class VideoComposer:
         ratio_map = {
             "1:1": (1080, 1080),
             "4:5": (1080, 1350),
-            "16:9": (1280, 720),
-            "9:16": (720, 1280),
+            "16:9": (1920, 1080),
+            "9:16": (1080, 1920),
         }
-        target_w, target_h = ratio_map.get((aspect_ratio or "9:16").strip(), (720, 1280))
-        buf_w, buf_h = target_w * 2, target_h * 2
+        target_w, target_h = ratio_map.get((aspect_ratio or "9:16").strip(), (1080, 1920))
+        buf_w = int(round(target_w * 1.28))
+        buf_h = int(round(target_h * 1.28))
+        buf_w -= buf_w % 2
+        buf_h -= buf_h % 2
 
         scenes = []
         if script and hasattr(script, "scenes") and script.scenes:
@@ -416,7 +531,13 @@ class VideoComposer:
 
         scene_video_files = []
         total_duration = 0.0
-        video_cursor = 0.0
+        video_cursors: dict[str, float] = {}
+
+        scene_tasks = []
+        render_sem = asyncio.Semaphore(3)
+        unique_seg_count = len(set(video_segments))
+        direct_video_scenes: List[Dict[str, Any]] = []
+        all_direct_video = True
 
         for i, sc in enumerate(scenes):
             seg_img_raw = video_segments[i % len(video_segments)]
@@ -428,61 +549,59 @@ class VideoComposer:
             total_duration += duration
             frames = int(duration * fps)
 
-            # Determine motion for this scene
+            # Determine motion & transition for this scene
             sc_motion = sc.get("camera_movement", None) if isinstance(sc, dict) else getattr(sc, "camera_movement", None)
             if not sc_motion or sc_motion.strip().lower() in ["none", "static"]:
                 sc_motion = default_motions[i % len(default_motions)]
+            sc_trans = (sc.get("transition", "fade") if isinstance(sc, dict) else getattr(sc, "transition", "fade")) or "fade"
 
             # If Scene 2 represents macro/detail and we only have 1 input image, synthesize macro detail crop
             if (
                 local_img_path
                 and not local_img_path.lower().endswith((".mp4", ".mov", ".webm", ".mkv"))
                 and (i == 2 or "macro" in sc_motion or "texture" in sc_motion)
-                and len(set(video_segments)) <= 1
+                and unique_seg_count <= 1
             ):
                 macro_crop_path = os.path.join(self.temp_dir, f"{job_id}_macro_crop_{i}.jpg")
                 local_img_path = self._create_macro_detail_crop(local_img_path, macro_crop_path)
                 sc_motion = "macro_scan"
 
             camera_filter = self._get_camera_motion_filter(sc_motion, frames, fps, target_w, target_h)
-
-            scene_out_path = os.path.join(self.temp_dir, f"{job_id}_scene_{i}.mp4")
-            scene_video_files.append(scene_out_path)
-
             is_video = bool(local_img_path) and local_img_path.lower().endswith((".mp4", ".mov", ".webm", ".mkv"))
-            fade_in_d = min(0.35, duration * 0.15)
+            fade_in_d = min(0.30, duration * 0.14)
             fade_out_st = max(0.0, duration - fade_in_d)
+            fade_color = ":c=white" if "flash" in sc_trans.lower() else ""
 
             if is_video:
-                # Continuous playback across scenes using -stream_loop -1 + advancing -ss offset
-                seek_offset = video_cursor if len(set(video_segments)) <= 1 else 0.0
-                video_cursor += float(duration)
-                vf = (
-                    f"[0:v]scale={target_w}:{target_h}:force_original_aspect_ratio=increase,crop={target_w}:{target_h},setsar=1,"
-                    "eq=contrast=1.06:brightness=0.01:saturation=1.08,unsharp=5:5:0.6:5:5:0.0,vignette=PI/4,"
-                    f"fade=t=in:st=0:d={fade_in_d},fade=t=out:st={fade_out_st}:d={fade_in_d}[v]"
+                prev_cursor = video_cursors.get(local_img_path, 0.0)
+                is_reused_clip = prev_cursor > 0.0
+                seek_offset = min(prev_cursor, 3.0) if is_reused_clip else 0.0
+                video_cursors[local_img_path] = prev_cursor + float(duration)
+                crop_step = (
+                    "crop=iw*0.86:ih*0.86:(iw-ow)/2:(ih-oh)/2,"
+                    if is_reused_clip else ""
                 )
-                cmd_scene = [
-                    ffmpeg_exe, "-y",
-                    "-stream_loop", "-1",
-                    "-ss", f"{seek_offset:.2f}",
-                    "-i", local_img_path,
-                    "-filter_complex", vf,
-                    "-map", "[v]",
-                    "-t", str(duration),
-                    "-r", str(fps),
-                    "-c:v", "libx264",
-                    "-preset", "veryfast",
-                    "-pix_fmt", "yuv420p",
-                    scene_out_path
-                ]
+                vf_body = (
+                    f"{crop_step}scale={target_w}:{target_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+                    f"crop={target_w}:{target_h},setsar=1,"
+                    "eq=contrast=1.03:brightness=0.01:saturation=1.04,unsharp=3:3:0.35:3:3:0.0,"
+                    f"fade=t=in:st=0:d={fade_in_d}{fade_color},fade=t=out:st={fade_out_st}:d={fade_in_d}"
+                )
+                direct_video_scenes.append({
+                    "path": local_img_path,
+                    "seek": seek_offset,
+                    "duration": float(duration),
+                    "vf_body": vf_body,
+                })
             else:
-                # Still image input: Full-bleed target aspect ratio canvas with high-res subpixel camera motion
+                all_direct_video = False
+                scene_out_path = os.path.join(self.temp_dir, f"{job_id}_scene_{i}.mp4")
+                scene_video_files.append(scene_out_path)
                 vf = (
                     f"[0:v]scale={buf_w}:{buf_h}:force_original_aspect_ratio=increase,crop={buf_w}:{buf_h},setsar=1[buf];"
                     f"[buf]{camera_filter}[mot];"
-                    "[mot]eq=contrast=1.06:brightness=0.01:saturation=1.08,unsharp=5:5:0.6:5:5:0.0,vignette=PI/4,"
-                    f"fade=t=in:st=0:d={fade_in_d},fade=t=out:st={fade_out_st}:d={fade_in_d},setsar=1[v]"
+                    "[mot]eq=contrast=1.05:brightness=0.01:saturation=1.06,unsharp=5:5:0.5:5:5:0.0,vignette=PI/4,"
+                    f"fade=t=in:st=0:d={fade_in_d}{fade_color},fade=t=out:st={fade_out_st}:d={fade_in_d},setsar=1[v]"
                 )
                 cmd_scene = [
                     ffmpeg_exe, "-y",
@@ -493,18 +612,55 @@ class VideoComposer:
                     "-t", str(duration),
                     "-r", str(fps),
                     "-c:v", "libx264",
-                    "-preset", "veryfast",
+                    "-preset", "ultrafast",
+                    "-crf", "18",
+                    "-threads", "0",
                     "-pix_fmt", "yuv420p",
                     scene_out_path
                 ]
 
-            def run_scene_render(cmd=cmd_scene):
-                return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                async def _render_one(idx_s: int = i, cmd_s=cmd_scene):
+                    async with render_sem:
+                        proc = await asyncio.to_thread(lambda: subprocess.run(cmd_s, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+                        if proc.returncode != 0:
+                            logger.error(f"FFmpeg scene {idx_s} failed: {proc.stderr.decode('utf-8', errors='ignore')}")
+                            raise Exception(f"Failed to compose reel scene {idx_s}")
 
-            proc = await asyncio.to_thread(run_scene_render)
-            if proc.returncode != 0:
-                logger.error(f"FFmpeg scene {i} failed: {proc.stderr.decode('utf-8', errors='ignore')}")
-                raise Exception(f"Failed to compose reel scene {i}")
+                scene_tasks.append(_render_one())
+
+        if all_direct_video and direct_video_scenes:
+            pass  # Single-pass FFmpeg directly reads raw AI clips into final render below
+        else:
+            for d_i, d_sc in enumerate(direct_video_scenes):
+                scene_out_path = os.path.join(self.temp_dir, f"{job_id}_scene_v_{d_i}.mp4")
+                scene_video_files.append(scene_out_path)
+                cmd_scene = [
+                    ffmpeg_exe, "-y",
+                    "-stream_loop", "-1",
+                    "-ss", f"{d_sc['seek']:.2f}",
+                    "-i", d_sc["path"],
+                    "-filter_complex", f"[0:v]{d_sc['vf_body']}[v]",
+                    "-map", "[v]",
+                    "-t", str(d_sc["duration"]),
+                    "-r", str(fps),
+                    "-c:v", "libx264",
+                    "-preset", "ultrafast",
+                    "-crf", "18",
+                    "-threads", "0",
+                    "-pix_fmt", "yuv420p",
+                    scene_out_path,
+                ]
+
+                async def _render_vid(idx_s: int = d_i, cmd_s=cmd_scene):
+                    async with render_sem:
+                        proc = await asyncio.to_thread(lambda: subprocess.run(cmd_s, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+                        if proc.returncode != 0:
+                            raise Exception(f"Failed to compose reel video scene {idx_s}")
+
+                scene_tasks.append(_render_vid())
+
+            if scene_tasks:
+                await asyncio.gather(*scene_tasks)
 
         # Subtitles generation if captions are enabled
         ass_path = None
@@ -516,53 +672,91 @@ class VideoComposer:
         output_path = os.path.join(self.output_dir, out_filename)
 
         inputs = []
-        for p in scene_video_files:
-            inputs.extend(["-i", p])
-
-        # Voiceover audio
-        local_audio = None
-        if audio_url and voiceover_mode != "none":
-            local_audio = audio_url.lstrip("/")
-            if not os.path.exists(local_audio):
-                local_audio = None
-
-        has_voice = local_audio is not None and os.path.exists(local_audio)
-        if has_voice:
-            inputs.extend(["-i", local_audio])
-            voice_input_idx = len(scene_video_files)
+        single_pass_video = all_direct_video and bool(direct_video_scenes)
+        if single_pass_video:
+            for d_sc in direct_video_scenes:
+                inputs.extend(["-stream_loop", "-1", "-ss", f"{d_sc['seek']:.2f}", "-t", f"{d_sc['duration']:.2f}", "-i", d_sc["path"]])
+            n_scenes = len(direct_video_scenes)
         else:
-            inputs.extend(["-f", "lavfi", "-t", str(total_duration), "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"])
-            voice_input_idx = len(scene_video_files)
+            for p in scene_video_files:
+                inputs.extend(["-i", p])
+            n_scenes = len(scene_video_files)
+
+        # Multi-character / storyteller per-scene voice tracks (with single-track fallback)
+        valid_scene_tracks: List[Dict[str, Any]] = []
+        if voiceover_mode != "none" and scene_audio_tracks:
+            for tr in scene_audio_tracks:
+                raw_p = tr.get("audio_path")
+                if not raw_p:
+                    continue
+                loc_p = str(raw_p).lstrip("/\\")
+                if os.path.exists(loc_p) and os.path.getsize(loc_p) > 200:
+                    valid_scene_tracks.append({**tr, "local_path": loc_p})
+
+        voice_input_indices: List[int] = []
+        local_audio = None
+        if valid_scene_tracks:
+            for tr in valid_scene_tracks:
+                inputs.extend(["-i", tr["local_path"]])
+                voice_input_indices.append(n_scenes + len(voice_input_indices))
+            has_voice = True
+            next_input_idx = n_scenes + len(voice_input_indices)
+        else:
+            if audio_url and voiceover_mode != "none":
+                local_audio = audio_url.lstrip("/\\")
+                if not os.path.exists(local_audio):
+                    local_audio = None
+            has_voice = local_audio is not None and os.path.exists(local_audio)
+            if has_voice:
+                inputs.extend(["-i", local_audio])
+            else:
+                inputs.extend(["-f", "lavfi", "-t", str(total_duration), "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"])
+            voice_input_idx = n_scenes
+            next_input_idx = voice_input_idx + 1
 
         # Background music
         selected_bgm = self._get_bgm_for_style(music_style)
         has_bgm = selected_bgm is not None and os.path.exists(selected_bgm)
         if has_bgm:
             inputs.extend(["-stream_loop", "-1", "-i", selected_bgm])
-            bgm_input_idx = voice_input_idx + 1
+            bgm_input_idx = next_input_idx
+            next_input_idx += 1
 
-        # Brand logo input if available
+        # Brand logo + brand name badge overlay (never fall back to a random stock image)
         local_logo = None
-        if logo_url:
-            local_logo = await self._resolve_image_path(logo_url, f"{job_id}_logo", product_name="brand_logo")
+        if logo_url and include_logo:
+            local_logo = await self._resolve_image_path(
+                logo_url,
+                f"{job_id}_logo",
+                product_name="brand_logo",
+                allow_fallback=False,
+            )
             if not local_logo or not os.path.exists(local_logo):
                 local_logo = None
 
-        has_logo = local_logo is not None and os.path.exists(local_logo)
+        brand_overlay_path = self._build_brand_badge_overlay(
+            job_id=job_id,
+            logo_path=local_logo,
+            brand_name=brand_name,
+            brand_colors=brand_colors,
+            target_w=target_w,
+        )
+        has_logo = brand_overlay_path is not None and os.path.exists(brand_overlay_path)
         if has_logo:
-            inputs.extend(["-i", local_logo])
-            logo_input_idx = (bgm_input_idx + 1) if has_bgm else (voice_input_idx + 1)
+            inputs.extend(["-i", brand_overlay_path])
+            logo_input_idx = next_input_idx
 
         # Video concatenation and audio mixing
-        n_scenes = len(scene_video_files)
-        sar_normalizers = ";".join([f"[{j}:v]setsar=1[v{j}]" for j in range(n_scenes)])
+        if single_pass_video:
+            sar_normalizers = ";".join([f"[{j}:v]{d_sc['vf_body']},fps={fps}[v{j}]" for j, d_sc in enumerate(direct_video_scenes)])
+        else:
+            sar_normalizers = ";".join([f"[{j}:v]setsar=1[v{j}]" for j in range(n_scenes)])
         concat_inputs = "".join([f"[v{j}]" for j in range(n_scenes)])
 
         if has_logo:
             concat_v = (
                 f"{sar_normalizers};{concat_inputs}concat=n={n_scenes}:v=1:a=0[concat_base];"
-                f"[{logo_input_idx}:v]scale=140:-1[logo_scaled];"
-                f"[concat_base][logo_scaled]overlay=main_w-overlay_w-36:36[raw_v]"
+                f"[concat_base][{logo_input_idx}:v]overlay=main_w-overlay_w-32:36[raw_v]"
             )
         else:
             concat_v = f"{sar_normalizers};{concat_inputs}concat=n={n_scenes}:v=1:a=0[raw_v]"
@@ -574,8 +768,54 @@ class VideoComposer:
         else:
             video_filter = f"{concat_v};[raw_v]copy[v]"
 
-        # Dynamic Audio Ducking: pad audio to exact total_duration so narration + BGM never cut off early
-        if has_bgm and has_voice:
+        # Dynamic Audio Ducking: synchronize per-character/storyteller tracks without amix volume drop
+        if valid_scene_tracks:
+            track_filters = []
+            track_labels = []
+            for k, (tr, inp_i) in enumerate(zip(valid_scene_tracks, voice_input_indices)):
+                sc_dur = max(1.0, float(tr.get("scene_duration") or 4.0))
+                act_dur = float(tr.get("actual_audio_duration") or 0.0)
+                ls_offset = max(0.0, float(tr.get("lipsync_offset_sec") or 0.0))
+                start_ms = max(0, int(round((float(tr.get("start_time") or 0.0) + ls_offset) * 1000)))
+                eff_dur = max(1.0, sc_dur - ls_offset)
+                fit_tempo = 1.0
+                if act_dur > eff_dur and eff_dur > 1.2:
+                    # Keep tempo gentle (max 1.12x) so voices stay 100% natural, never rushed
+                    fit_tempo = min(1.12, max(1.0, act_dur / max(1.0, eff_dur - 0.05)))
+                tempo_part = f",atempo={fit_tempo:.3f}" if fit_tempo > 1.02 else ""
+                delay_part = f",adelay={start_ms}|{start_ms}" if start_ms > 0 else ""
+                lbl = f"va{k}"
+                track_filters.append(
+                    f"[{inp_i}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo"
+                    f"{tempo_part},atrim=0:{eff_dur:.2f},highpass=f=85,equalizer=f=3000:t=q:w=1.2:g=2.0,"
+                    f"acompressor=threshold=-20dB:ratio=2.5:attack=10:release=120,volume=1.35"
+                    f"{delay_part}[{lbl}]"
+                )
+                track_labels.append(f"[{lbl}]")
+
+            n_tracks = len(track_labels)
+            if n_tracks == 1:
+                mix_expr = f"{track_labels[0]}apad=whole_dur={total_duration},atrim=0:{total_duration},asplit=2[v_audio][v_ctrl]"
+            else:
+                # FFmpeg 4.2.2 amix scales inputs by 1/N; restore exact full speech energy before ducking & mixing
+                mix_expr = (
+                    f"{''.join(track_labels)}amix=inputs={n_tracks}:duration=longest:dropout_transition=0,"
+                    f"volume={float(n_tracks):.2f},"
+                    f"apad=whole_dur={total_duration},atrim=0:{total_duration},asplit=2[v_audio][v_ctrl]"
+                )
+            voice_chain = ";".join(track_filters) + ";" + mix_expr
+            if has_bgm:
+                audio_filter = (
+                    f"{voice_chain};"
+                    f"[{bgm_input_idx}:a]volume=0.26[bgm_pre];"
+                    f"[bgm_pre][v_ctrl]sidechaincompress=threshold=0.025:ratio=6:attack=15:release=320:makeup=1.0[bgm_ducked];"
+                    f"[v_audio]volume=1.15[v_out];"
+                    # Final amix=inputs=2 also halves amplitude in FFmpeg 4.2.2 -> restore 2.0x + safety limiter
+                    f"[v_out][bgm_ducked]amix=inputs=2:duration=first:dropout_transition=2,volume=2.0,alimiter=limit=0.95,atrim=0:{total_duration}[a]"
+                )
+            else:
+                audio_filter = f"{voice_chain};[v_audio]volume=1.25,alimiter=limit=0.95[a];[v_ctrl]anullsink"
+        elif has_bgm and has_voice:
             audio_filter = (
                 f"[{voice_input_idx}:a]apad=whole_dur={total_duration},atrim=0:{total_duration},asplit=2[v_audio][v_ctrl];"
                 f"[{bgm_input_idx}:a]volume=0.35[bgm_pre];"
@@ -585,11 +825,11 @@ class VideoComposer:
             )
         elif has_bgm and not has_voice:
             audio_filter = (
-                f"[{bgm_input_idx}:a]volume=0.90,"
-                f"afade=t=in:ss=0:d=0.8,afade=t=out:st={max(0, total_duration - 1.2)}:d=1.2,atrim=0:{total_duration}[a]"
+                f"[{bgm_input_idx}:a]volume=0.88,"
+                f"afade=t=in:ss=0:d=0.8,afade=t=out:st={max(0, total_duration - 1.2)}:d=1.2,alimiter=limit=0.95,atrim=0:{total_duration}[a]"
             )
         else:
-            audio_filter = f"[{voice_input_idx}:a]apad=whole_dur={total_duration},atrim=0:{total_duration},volume=1.5[a]"
+            audio_filter = f"[{voice_input_idx}:a]apad=whole_dur={total_duration},atrim=0:{total_duration},volume=1.5,alimiter=limit=0.95[a]"
 
         filter_complex = f"{video_filter};{audio_filter}"
 
@@ -602,7 +842,7 @@ class VideoComposer:
             "-t", str(total_duration),
             "-r", str(fps),
             "-c:v", "libx264",
-            "-preset", "veryfast",
+            "-preset", "superfast",
             "-threads", "0",
             "-b:v", "3200k",
             "-maxrate", "4200k",
@@ -634,7 +874,7 @@ class VideoComposer:
                     "-t", str(total_duration),
                     "-r", str(fps),
                     "-c:v", "libx264",
-                    "-preset", "veryfast",
+                    "-preset", "superfast",
                     "-threads", "0",
                     "-b:v", "3200k",
                     "-pix_fmt", "yuv420p",
@@ -656,11 +896,12 @@ class VideoComposer:
             except Exception:
                 pass
 
-        if local_logo and local_logo.startswith(self.temp_dir) and os.path.exists(local_logo):
-            try:
-                os.remove(local_logo)
-            except Exception:
-                pass
+        for tmp_p in (local_logo, brand_overlay_path):
+            if tmp_p and str(tmp_p).startswith(self.temp_dir) and os.path.exists(tmp_p):
+                try:
+                    os.remove(tmp_p)
+                except Exception:
+                    pass
 
         if ass_path and os.path.exists(ass_path):
             try:

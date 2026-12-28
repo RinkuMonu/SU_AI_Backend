@@ -45,7 +45,7 @@ class RunwayVideoProvider:
 
     BASE_URL = "https://api.dev.runwayml.com/v1"
     MAX_DATA_URI_BYTES = 2_800_000  # Keep raw bytes <= 2.8MB so base64 stays safely < 5MB
-
+    _RATIO_CACHE : Dict[tuple,str] = {}
     def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None):
         self.api_key = (
             api_key
@@ -53,13 +53,18 @@ class RunwayVideoProvider:
             or os.getenv("RUNWAYML_API_SECRET", "")
         ).strip()
         self.api_version = (getattr(settings, "RUNWAY_API_VERSION", None) or "2024-11-06").strip()
+
         default_model = (
             getattr(settings, "RUNWAY_VIDEO_MODEL", None)
             or os.getenv("RUNWAY_VIDEO_MODEL", "gemini_omni_flash_1.2")
             or "gemini_omni_flash_1.2"
         ).strip()
         self.model = self._normalize_model(model, default_model)
-
+        self.video_quality = (
+            getattr(settings, "RUNWAY_VIDEO_QUALITY", None)
+            or os.getenv("RUNWAY_VIDEO_QUALITY", "360p")
+            or "360p"
+        ).strip().lower()
     @staticmethod
     def _normalize_model(requested: Optional[str], default_model: str) -> str:
         cand = (requested or "").strip()
@@ -94,8 +99,30 @@ class RunwayVideoProvider:
     def _aspect_to_ratio(self, aspect_ratio: str, has_image: bool) -> str:
         ar = (aspect_ratio or "9:16").strip()
         low_model = self.model.lower()
+        is_360p = self.video_quality == "360p"
+        is_480p = self.video_quality == "480p"
+
         if has_image and low_model in _KLING_AUTO_RATIOS:
-            return "auto_720p"
+            return "auto_480p" if (is_360p or is_480p) else "auto_720p"
+
+        if is_360p:
+            if ar in ("9:16", "4:5", "360:640", "480:848", "480:854", "720:1280", "1080:1920"):
+                return "360:640"
+            if ar in ("16:9", "640:360", "848:480", "854:480", "1280:720", "1920:1080"):
+                return "640:360"
+            if ar in ("1:1", "360:360", "480:480", "640:640", "960:960", "1080:1080"):
+                return "480:480"
+            return "360:640"
+
+        if is_480p and low_model == "grok_imagine_1_5_lite":
+            if ar in ("9:16", "4:5", "480:848", "480:854", "720:1280", "1080:1920"):
+                return "480:848"
+            if ar in ("16:9", "848:480", "854:480", "1280:720", "1920:1080"):
+                return "848:480"
+            if ar in ("1:1", "480:480", "640:640", "960:960", "1080:1080"):
+                return "640:640"
+            return "480:848"
+
         if ar in ("9:16", "4:5", "720:1280", "1080:1920"):
             return "720:1280"
         if ar in ("16:9", "1280:720", "1920:1080"):
@@ -103,7 +130,7 @@ class RunwayVideoProvider:
         if ar in ("1:1", "960:960", "1080:1080"):
             return "960:960"
         return "720:1280"
-
+    
     def _encode_pil_to_data_uri(self, raw_bytes: bytes) -> Optional[str]:
         try:
             with Image.open(io.BytesIO(raw_bytes)) as img:
@@ -201,7 +228,7 @@ class RunwayVideoProvider:
         aspect_ratio: str = "9:16",
         negative_prompt: Optional[str] = None,
     ) -> Dict[str, Any]:
-        dur = self._normalize_duration(min(int(duration_seconds or 5), 8))
+        dur = self._normalize_duration(min(max(int(duration_seconds or 5), 4), 10))
         img_uri = await self._resolve_prompt_image(image_url_or_path)
 
         clean_prompt = (prompt or "Cinematic commercial product showcase").strip()
@@ -209,11 +236,54 @@ class RunwayVideoProvider:
             clean_prompt = f"{clean_prompt}. Avoid: {negative_prompt}".strip()
         clean_prompt = clean_prompt[:1000]
 
+        def _pick_valid_ratio_from_error(err_body: str, target_ar: str) -> Optional[str]:
+            """Parses Runway 400 validation issues for allowed `ratio` strings and picks closest match."""
+            try:
+                import json as _json
+                parsed = _json.loads(err_body)
+                issues = parsed.get("issues") or []
+                for issue in issues:
+                    path = issue.get("path") or []
+                    msg = str(issue.get("message") or "")
+                    if "ratio" in path or "expected one of" in msg.lower():
+                        choices = [c for c in re.findall(r'"([^"]+)"', msg) if ":" in c or "auto" in c]
+                        if not choices:
+                            continue
+                        ar_norm = (target_ar or "9:16").strip()
+                        want_square = ar_norm == "1:1"
+                        want_landscape = ar_norm == "16:9"
+                        scored = []
+                        for ch in choices:
+                            if ":" not in ch:
+                                continue
+                            parts = ch.split(":", 1)
+                            if not (parts[0].isdigit() and parts[1].isdigit()):
+                                continue
+                            w, h = int(parts[0]), int(parts[1])
+                            if want_square and w == h:
+                                pref = 0 if (self.video_quality == "360p" and w in (360, 480)) else (0 if w in (480, 640) else 1)
+                                scored.append((pref, w, ch))
+                            elif want_landscape and w > h:
+                                pref = 0 if (self.video_quality == "360p" and h == 360) else (0 if h == 480 else 1)
+                                scored.append((pref, h, ch))
+                            elif (not want_square and not want_landscape) and h > w:
+                                pref = 0 if (self.video_quality == "360p" and w == 360) else (0 if w == 480 else 1)
+                                scored.append((pref, w, ch))
+                        if scored:
+                            scored.sort(key=lambda x: (x[0], x[1]))
+                            return scored[0][2]
+                        return choices[0]
+            except Exception:
+                pass
+            return None
+
         async def _submit_runway(model_name: str, use_dur: int, use_img_uri: Optional[str]):
             use_dur = max(4, min(use_dur, 10))
-            if use_img_uri:
+            has_img = bool(use_img_uri)
+            cache_key = (model_name, aspect_ratio, has_img, self.video_quality)
+            if has_img:
                 ep = f"{self.BASE_URL}/image_to_video"
-                r_val = self._aspect_to_ratio(aspect_ratio, has_image=True)
+                r_val = self._RATIO_CACHE.get(cache_key) or self._aspect_to_ratio(aspect_ratio, has_image=True)
                 pl: Dict[str, Any] = {
                     "model": model_name,
                     "promptImage": use_img_uri,
@@ -222,13 +292,19 @@ class RunwayVideoProvider:
                     "duration": use_dur,
                 }
                 resp = await self._post_with_retry(ep, pl)
-                if resp.status_code == 400 and r_val == "960:960":
-                    pl["ratio"] = "720:1280"
-                    resp = await self._post_with_retry(ep, pl)
+                if resp.status_code == 400 and ("ratio" in resp.text or "invalid_value" in resp.text):
+                    healed_ratio = _pick_valid_ratio_from_error(resp.text, aspect_ratio)
+                    if healed_ratio and healed_ratio != pl["ratio"]:
+                        logger.info(f"Auto-healed Runway ratio {pl['ratio']} -> {healed_ratio}")
+                        self._RATIO_CACHE[cache_key] = healed_ratio
+                        pl["ratio"] = healed_ratio
+                        resp = await self._post_with_retry(ep, pl)
+                elif resp.status_code in (200, 201):
+                    self._RATIO_CACHE[cache_key] = pl["ratio"]
                 return resp, ep, model_name
             else:
                 ep = f"{self.BASE_URL}/text_to_video"
-                r_val = self._aspect_to_ratio(aspect_ratio, has_image=False)
+                r_val = self._RATIO_CACHE.get(cache_key) or self._aspect_to_ratio(aspect_ratio, has_image=False)
                 pl = {
                     "model": model_name,
                     "promptText": clean_prompt,
@@ -236,9 +312,15 @@ class RunwayVideoProvider:
                     "duration": use_dur,
                 }
                 resp = await self._post_with_retry(ep, pl)
-                if resp.status_code == 400 and r_val == "960:960":
-                    pl["ratio"] = "720:1280"
-                    resp = await self._post_with_retry(ep, pl)
+                if resp.status_code == 400 and ("ratio" in resp.text or "invalid_value" in resp.text):
+                    healed_ratio = _pick_valid_ratio_from_error(resp.text, aspect_ratio)
+                    if healed_ratio and healed_ratio != pl["ratio"]:
+                        logger.info(f"Auto-healed Runway ratio {pl['ratio']} -> {healed_ratio}")
+                        self._RATIO_CACHE[cache_key] = healed_ratio
+                        pl["ratio"] = healed_ratio
+                        resp = await self._post_with_retry(ep, pl)
+                elif resp.status_code in (200, 201):
+                    self._RATIO_CACHE[cache_key] = pl["ratio"]
                 return resp, ep, model_name
 
         active_model = self.model
@@ -251,8 +333,9 @@ class RunwayVideoProvider:
             res, endpoint, used_model = await _submit_runway(active_model, dur, None)
 
         # If rejected due to credit limit at higher duration/model, try shortest 5s clip on lightweight model once
-        if res.status_code == 400 and "credit" in res.text.lower() and (dur > 5 or active_model != "gen4_turbo"):
-            for alt_model in ("kling_4_flash", "gen4_turbo"):
+        if res.status_code == 400 and "credit" in res.text.lower() and (dur > 5 or active_model not in ("gemini_omni_flash_1.2", "grok_imagine_1_5_lite", "gen4_turbo")):
+            t2v_alts = ("gemini_omni_flash_1.2", "kling_4_flash", "gen4_turbo") if img_uri else ("gemini_omni_flash_1.2", "kling_4_flash")
+            for alt_model in t2v_alts:
                 res_alt, ep_alt, m_alt = await _submit_runway(alt_model, 5, img_uri)
                 if res_alt.status_code in (200, 201):
                     res, endpoint, used_model = res_alt, ep_alt, m_alt
@@ -278,46 +361,46 @@ class RunwayVideoProvider:
         self,
         operation_name: str,
         max_wait_seconds: int = 240,
-        poll_interval: int = 2,
+        poll_interval: int = 1,
         on_progress: Optional[Callable] = None,
         output_dir: str = os.path.join("uploads", "temp"),
     ) -> str:
         elapsed = 0
         task_url = f"{self.BASE_URL}/tasks/{operation_name}"
 
-        while elapsed < max_wait_seconds:
-            async with httpx.AsyncClient(timeout=20.0) as client:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            while elapsed < max_wait_seconds:
                 res = await client.get(task_url, headers=self._headers())
 
-            if res.status_code == 429:
+                if res.status_code == 429:
+                    await asyncio.sleep(poll_interval)
+                    elapsed += poll_interval
+                    continue
+                if res.status_code != 200:
+                    raise VeoError(f"Runway poll error ({res.status_code}): {res.text}")
+
+                data = res.json()
+                status = (data.get("status") or "").upper()
+
+                if on_progress:
+                    raw_prog = float(data.get("progress") or 0)
+                    pct = min(82, 65 + int(raw_prog * 15))
+                    res_prog = on_progress(pct, f"Runway AI rendering video ({status.lower()})...")
+                    if inspect.isawaitable(res_prog):
+                        await res_prog
+
+                if status == "SUCCEEDED":
+                    outputs = data.get("output") or []
+                    if not outputs:
+                        raise VeoError("Runway task succeeded but output URL is empty.")
+                    return await self._download_local_mp4(outputs[0], operation_name, out_dir=output_dir)
+
+                if status in ("FAILED", "CANCELLED"):
+                    err = data.get("failure") or data.get("failureCode") or "Runway generation failed"
+                    raise VeoError(err)
+
                 await asyncio.sleep(poll_interval)
                 elapsed += poll_interval
-                continue
-            if res.status_code != 200:
-                raise VeoError(f"Runway poll error ({res.status_code}): {res.text}")
-
-            data = res.json()
-            status = (data.get("status") or "").upper()
-
-            if on_progress:
-                raw_prog = float(data.get("progress") or 0)
-                pct = min(82, 65 + int(raw_prog * 15))
-                res_prog = on_progress(pct, f"Runway AI rendering video ({status.lower()})...")
-                if inspect.isawaitable(res_prog):
-                    await res_prog
-
-            if status == "SUCCEEDED":
-                outputs = data.get("output") or []
-                if not outputs:
-                    raise VeoError("Runway task succeeded but output URL is empty.")
-                return await self._download_local_mp4(outputs[0], operation_name, out_dir=output_dir)
-
-            if status in ("FAILED", "CANCELLED"):
-                err = data.get("failure") or data.get("failureCode") or "Runway generation failed"
-                raise VeoError(err)
-
-            await asyncio.sleep(poll_interval)
-            elapsed += poll_interval
 
         raise VeoError(f"Runway task {operation_name} timed out after {max_wait_seconds}s")
 

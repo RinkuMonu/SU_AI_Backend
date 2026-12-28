@@ -257,8 +257,113 @@ class ReelScriptService:
         generation_mode: str = "product",
         festival_theme: str = "none",
         use_brand_kit: bool = False,
-        aspect_ratio: str = "9:16"
+        aspect_ratio: str = "9:16",
+        cost_mode: str = "balanced",
+        has_uploaded_images: bool = False,
+        uploaded_image_count: int = 0,
+        voiceover_enabled: bool = True,
+        music_enabled: bool = True,
     ) -> ReelScript:
+        # Use modular VideoDirector for universal multi-industry & hybrid scene planning
+        try:
+            from app.ai.video_engine import VideoDirector
+
+            director = VideoDirector()
+            plan = await director.create_production_plan(
+                product=product,
+                brand=brand,
+                objective=objective,
+                platform=platform,
+                duration=int(duration or 15),
+                language=language,
+                tone=tone,
+                offer=offer,
+                additional_instruction=additional_instruction,
+                generation_mode=generation_mode,
+                festival_theme=festival_theme,
+                use_brand_kit=use_brand_kit,
+                aspect_ratio=aspect_ratio,
+                cost_mode=cost_mode if cost_mode in ("economy", "balanced", "premium") else "balanced",
+                has_uploaded_images=has_uploaded_images,
+                uploaded_image_count=uploaded_image_count,
+                voiceover_enabled=voiceover_enabled,
+                music_enabled=music_enabled,
+            )
+
+            mapped_scenes = [
+                ReelScene(
+                    scene_number=sc.scene_number,
+                    duration_seconds=sc.duration_seconds,
+                    narrative_role=sc.narrative_role,
+                    scene_classification=sc.scene_classification,
+                    generation_method=sc.generation_method,
+                    speaking_category=sc.speaking_category,
+                    has_human_character=sc.has_human_character,
+                    should_speak=sc.should_speak,
+                    lipsync_required=sc.lipsync_required,
+                    use_product_reference_for_video=sc.use_product_reference_for_video,
+                    visual=sc.visual,
+                    voiceover=sc.voiceover,
+                    tts_text=sc.tts_text,
+                    speaker_id=sc.speaker_id,
+                    speaker_name=sc.speaker_name,
+                    speaker_role=sc.speaker_role,
+                    speaker_gender=sc.speaker_gender,
+                    voice_style=sc.voice_style,
+                    on_screen_text=sc.on_screen_text,
+                    transition=sc.transition,
+                    camera_movement=sc.camera_movement,
+                    subject_movement=sc.subject_movement,
+                    environment=sc.environment,
+                    lighting_environment=sc.lighting,
+                    composition=sc.composition,
+                    product_placement=sc.product_placement,
+                    audio_cue=sc.audio_cue,
+                    main_subject=product.get("name") or plan.title,
+                    product_identity=plan.brief.product_consistency_lock or product.get("name"),
+                    veo_prompt=sc.ai_video_prompt or sc.visual,
+                    image_prompt=sc.image_prompt or sc.visual,
+                    negative_prompt=sc.negative_prompt or plan.negative_constraints,
+                )
+                for sc in plan.scenes
+            ]
+
+            script = ReelScript(
+                title=plan.title,
+                objective=objective,
+                advertising_objective=plan.brief.intent_type,
+                visual_concept=plan.brief.emotional_hook,
+                style_direction=plan.brief.visual_style,
+                target_audience=plan.brief.target_audience,
+                primary_product=product.get("name") or plan.title,
+                product_category=plan.brief.industry,
+                generation_mode=generation_mode,
+                festival_theme=festival_theme,
+                veo_video_prompt=plan.master_ai_video_prompt,
+                negative_constraints=plan.negative_constraints,
+                hook=plan.hook,
+                hook_headline=plan.hook_headline,
+                hook_highlight=plan.hook_highlight,
+                trending_audio=plan.trending_audio,
+                creator_name=plan.creator_name,
+                duration_seconds=plan.total_duration,
+                language=language,
+                tone=tone,
+                scenes=mapped_scenes,
+                cta=plan.cta,
+                caption=plan.caption,
+                hashtags=plan.hashtags,
+                cost_mode=plan.cost_mode,
+                creative_plan=plan.model_dump(),
+            )
+            script = validate_and_sanitize_storyboard(
+                script, product, festival_theme, generation_mode=generation_mode, aspect_ratio=aspect_ratio
+            )
+            script = _normalize_scene_durations(script, int(duration or 15))
+            return script
+        except Exception as dir_err:
+            logger.warning(f"VideoDirector fallback to legacy script prompt: {dir_err}")
+
         prompt = get_reel_script_prompt(
             product=product,
             brand=brand,

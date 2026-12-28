@@ -38,6 +38,7 @@ class GenerateReelRequest(BaseModel):
     generation_mode: Optional[str] = "product"  # "product" (default) or "creative"
     custom_prompt: Optional[str] = None
     video_style: Optional[str] = None
+    cost_mode: Optional[str] = None  # "economy", "balanced", "premium"
 
     # Audio & Narration
     voiceover_mode: str = "ai"  # "none", "ai", "uploaded"
@@ -47,7 +48,7 @@ class GenerateReelRequest(BaseModel):
     uploaded_audio_id: Optional[str] = None
     uploaded_audio_url: Optional[str] = None
     music_style: Optional[str] = "cinematic"  # "none", "soft", "corporate", "cinematic", "upbeat", "festive", "elegant", "energetic"
-    captions_enabled: bool = True
+    captions_enabled: bool = False
 
     # Marketing Campaign & Offer
     campaign_objective: Optional[str] = "product_showcase"  # "flash_sale", "product_launch", "festival_special", "brand_story", etc.
@@ -73,6 +74,16 @@ class GenerateReelRequest(BaseModel):
         description="Whether to use the authenticated user's saved Brand Kit"
     )
     brand_kit_id: Optional[str] = None
+    brand_name: Optional[str] = None
+    brand_category: Optional[str] = None
+    brand_description: Optional[str] = None
+    brand_tagline: Optional[str] = None
+    brand_colors: Optional[Dict[str, Any]] = None
+    brand_font: Optional[str] = None
+    brand_tone: Optional[str] = None
+    logo_url: Optional[str] = None
+    include_logo: bool = True
+    render_mode: Optional[str] = None
 
     @model_validator(mode="before")
     @classmethod
@@ -185,16 +196,36 @@ class GenerateReelRequest(BaseModel):
 class ReelScene(BaseModel):
     scene_number: int = 1
     duration_seconds: int = 5
+    narrative_role: Optional[str] = "story"
+    scene_classification: Optional[str] = "FFMPEG_ANIMATION"  # AI_VIDEO | FFMPEG_ANIMATION | AI_IMAGE_TO_VIDEO
+    generation_method: Optional[str] = "image_motion"  # ai_video | image_motion | promo_graphic | brand_endcard
+    speaking_category: Optional[str] = "NO_HUMAN_NARRATION"  # HUMAN_SPEAKING | HUMAN_NON_SPEAKING | NO_HUMAN_NARRATION
+    has_human_character: bool = False
+    should_speak: bool = False
+    lipsync_required: bool = False
+    use_product_reference_for_video: bool = False
     visual: str = ""
     voiceover: str = ""
+    tts_text: Optional[str] = None
+    speaker_id: Optional[str] = "narrator"
+    speaker_name: Optional[str] = "Storyteller"
+    speaker_role: Optional[str] = "narrator"  # "character" | "narrator"
+    speaker_gender: Optional[str] = "female"  # "female" | "male" | "neutral"
+    voice_style: Optional[str] = "warm_storyteller"
     on_screen_text: Optional[str] = ""
     transition: Optional[str] = "fade"
     camera_movement: Optional[str] = "slow push-in"
+    subject_movement: Optional[str] = ""
+    environment: Optional[str] = ""
     lighting_environment: Optional[str] = "cinematic studio lighting"
+    composition: Optional[str] = ""
+    product_placement: Optional[str] = ""
     product_interaction: Optional[str] = "product showcased in authentic setting"
+    audio_cue: Optional[str] = ""
     main_subject: Optional[str] = None
     product_identity: Optional[str] = None
     veo_prompt: Optional[str] = None
+    image_prompt: Optional[str] = None
     negative_prompt: Optional[str] = None
 
 
@@ -226,6 +257,8 @@ class ReelScript(BaseModel):
     cta: Optional[str] = ""
     caption: Optional[str] = ""
     hashtags: Optional[List[str]] = []
+    cost_mode: Optional[str] = "balanced"
+    creative_plan: Optional[Dict[str, Any]] = None
 
 
 class ReelGenerationResponse(BaseModel):
@@ -280,6 +313,11 @@ class ReelJobStatus(BaseModel):
     use_brand_kit: Optional[bool] = False
     brand_kit_applied: Optional[bool] = False
     brand: Optional[Dict[str, Any]] = None
+    cost_mode: Optional[str] = None
+    creative_plan: Optional[Dict[str, Any]] = None
+    execution_validation: Optional[Dict[str, Any]] = None
+    pipeline_step: Optional[str] = None
+    completed_steps: Optional[List[str]] = None
 
 
 class EnhanceImageRequest(BaseModel):
