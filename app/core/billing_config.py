@@ -27,6 +27,7 @@ FEATURE_PRICING = {
     "website-builder": 2,
     "ai_website_builder": 2,
     "uni_ai": 3,
+    "uni_ai_chat": 1,
     "ai_advertisement_maker": 3,
     "content_create": 3,
     "ai_content": 3,

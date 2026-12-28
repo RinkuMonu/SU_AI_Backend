@@ -163,11 +163,21 @@ class OpenAIProvider(AIProvider):
         model_name = kwargs.get("model") or self.text_model
         temperature = kwargs.get("temperature", 0.7)
         max_tokens = kwargs.get("max_tokens", 350)
+        image_url = kwargs.get("image_url")
 
         messages = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": prompt})
+        if image_url:
+            messages.append({
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": image_url, "detail": "auto"}},
+                ],
+            })
+        else:
+            messages.append({"role": "user", "content": prompt})
 
         call_kwargs: Dict[str, Any] = {
             "model": model_name,

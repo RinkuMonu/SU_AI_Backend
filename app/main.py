@@ -39,6 +39,7 @@ from app.api.endpoints.influencer_marketplace import router as influencer_market
 from app.api.endpoints.leads import router as leads_router
 from app.api.endpoints.photoshoot import router as photoshoot_router
 from app.api.endpoints.chats import router as chats_router
+from app.api.endpoints.team import router as team_router
 from app.ai.providers.openai_provider import OpenAIServiceError
 try:
     from tools.ppt_maker.api.routes import router as ppt_router
@@ -199,6 +200,7 @@ app.include_router(reviews.router, prefix="/api/v1/reviews", tags=["Reviews"])
 app.include_router(credits_router)
 app.include_router(festivals_router, prefix="/api/v1")
 app.include_router(agent_router, prefix="/api/v1")
+app.include_router(team_router, prefix="/api/v1")
 app.include_router(fashion_router)
 app.include_router(instagram_legacy_router, prefix="/api/instagram", include_in_schema=False)
 app.include_router(instagram_router, prefix="/api/v1/instagram")
