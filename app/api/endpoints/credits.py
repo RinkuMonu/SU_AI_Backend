@@ -23,6 +23,20 @@ async def get_my_credits(
 ):
     # This automatically provisions the FREE plan for existing users who don't have one
     uid = str(current_user.id if hasattr(current_user, "id") else (current_user.get("id") or current_user.get("_id")))
+    if current_user.get("is_team_member"):
+        owner_id = str(current_user.get("workspace_owner_id") or uid)
+        sub = await CreditService.get_or_create_subscription(db, owner_id)
+        owner_rem = int(sub.get("credits_remaining") or 0)
+        alloc = int(current_user.get("team_allocated_credits") or 0)
+        used = int(current_user.get("team_used_credits") or 0)
+        rem = min(max(0, alloc - used), owner_rem)
+        return {
+            "plan": sub.get("plan", "FREE"),
+            "credits_total": alloc,
+            "credits_remaining": rem,
+            "credits_used": used,
+        }
+
     sub = await CreditService.get_or_create_subscription(db, uid)
     
     total = sub.get("credits_total", 50)

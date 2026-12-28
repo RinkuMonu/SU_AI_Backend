@@ -8,7 +8,7 @@ from fastapi.responses import RedirectResponse, PlainTextResponse
 import urllib.parse
 from bson import ObjectId
 
-from app.core.security import get_current_user, get_current_user_optional
+from app.core.security import get_current_user, get_current_user_optional, require_workspace_owner, require_publish_permission
 from app.core.database import get_database
 from app.core.config import settings
 from app.services.facebook_service import FacebookService, FACEBOOK_LOGIN_PERMISSIONS
@@ -398,7 +398,7 @@ async def facebook_status(
 
     return FacebookStatusResponse(connected=False, configured=is_conf)
 
-@router.post("/disconnect", response_model=FacebookDisconnectResponse)
+@router.post("/disconnect", response_model=FacebookDisconnectResponse, dependencies=[Depends(require_workspace_owner)])
 async def facebook_disconnect(
     current_user=Depends(get_current_user),
     db=Depends(get_database),
@@ -580,7 +580,7 @@ async def facebook_quick_connect(
         pages=demo_pages["pages"],
     )
 
-@router.post("/post", response_model=FacebookPublishResponse)
+@router.post("/post", response_model=FacebookPublishResponse, dependencies=[Depends(require_publish_permission)])
 async def facebook_publish_post(
     request: FacebookPublishRequest,
     current_user=Depends(get_current_user),

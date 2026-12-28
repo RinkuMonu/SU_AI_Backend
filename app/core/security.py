@@ -189,7 +189,15 @@ async def get_current_user(
                 headers={"WWW-Authenticate": "Bearer", "X-Session-Status": "LOGGED_OUT_BY_ANOTHER_DEVICE"}
             )
 
-    business = await db["businesses"].find_one({"$or": [{"ownerId": str(user_doc["_id"])}, {"owner_id": str(user_doc["_id"])}, {"user_id": str(user_doc["_id"])}, {"userId": str(user_doc["_id"])}]})
+    user_phone = user_doc.get("phone_number")
+    uid_str = str(user_doc["_id"])
+
+    from app.services.team_service import TeamService
+    membership = await TeamService.get_active_or_pending_membership(db, uid_str, user_phone)
+    is_team_member = bool(membership)
+    workspace_owner_id = str(membership["owner_user_id"]) if membership else uid_str
+
+    business = await db["businesses"].find_one({"$or": [{"ownerId": workspace_owner_id}, {"owner_id": workspace_owner_id}, {"user_id": workspace_owner_id}, {"userId": workspace_owner_id}]})
 
     def normalize_role(role: Optional[str], account_type: Optional[str] = None) -> Optional[str]:
         if not role:
@@ -205,19 +213,26 @@ async def get_current_user(
             return "admin"
         return r
 
-    user_phone = user_doc.get("phone_number")
     raw_role = user_doc.get("role")
     raw_account_type = user_doc.get("accountType")
     user_role = normalize_role(raw_role, raw_account_type)
     if not user_role and raw_role:
         user_role = raw_role
+    if is_team_member and user_role not in ["businessman", "admin"]:
+        user_role = "businessman"
 
     phone_verified = user_doc.get("phone_verified", False)
     if not user_phone or user_role in ["businessman", "influencer", "admin"]:
         phone_verified = True
 
     return CurrentUser({
-        "id": str(user_doc["_id"]),
+        "id": uid_str,
+        "workspace_owner_id": workspace_owner_id,
+        "is_team_member": is_team_member,
+        "team_role": membership.get("role", "employee") if membership else "owner",
+        "can_publish": bool(membership.get("can_publish", False)) if membership else True,
+        "team_allocated_credits": int(membership.get("allocated_credits") or 0) if membership else 0,
+        "team_used_credits": int(membership.get("used_credits") or 0) if membership else 0,
         "name": user_doc.get("name") or user_doc.get("fullName", "Unknown"),
         "fullName": user_doc.get("fullName") or user_doc.get("name", "Unknown"),
         "phone_number": user_phone,
@@ -227,12 +242,12 @@ async def get_current_user(
         "accountType": raw_account_type or ("business" if user_role == "businessman" else "personal"),
         "email_verified": user_doc.get("email_verified", user_doc.get("emailVerified", True)),
         "emailVerified": user_doc.get("emailVerified", user_doc.get("email_verified", True)),
-        "onboardingCompleted": user_doc.get("onboardingCompleted", False),
+        "onboardingCompleted": True if is_team_member else user_doc.get("onboardingCompleted", False),
         "onboarding_completed_at": user_doc.get("onboarding_completed_at"),
         "online_presence": user_doc.get("online_presence") or (business.get("online_presence") if business else None),
         "business_type": user_doc.get("business_type") or (business.get("business_type") if business else None),
         "onboarding_step": user_doc.get("onboarding_step", 1),
-        "onboarding_status": user_doc.get("onboarding_status") or ("completed" if user_doc.get("onboardingCompleted") else ("in_progress" if (user_doc.get("online_presence") or user_doc.get("onboarding_step", 1) > 1) else "not_started")),
+        "onboarding_status": "completed" if is_team_member else (user_doc.get("onboarding_status") or ("completed" if user_doc.get("onboardingCompleted") else ("in_progress" if (user_doc.get("online_presence") or user_doc.get("onboarding_step", 1) > 1) else "not_started"))),
         "is_pending": is_pending,
         "business_id": str(business["_id"]) if business else None
     })
@@ -242,6 +257,24 @@ async def require_admin(current_user: CurrentUser = Depends(get_current_user)) -
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Not enough permissions"
+        )
+    return current_user
+
+
+async def require_workspace_owner(current_user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
+    if current_user.get("is_team_member"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the Business Owner can perform this action."
+        )
+    return current_user
+
+
+async def require_publish_permission(current_user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
+    if current_user.get("is_team_member") and not current_user.get("can_publish"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Draft-Only mode: Ask your Business Owner to enable publishing permission."
         )
     return current_user
 
@@ -288,7 +321,15 @@ async def get_current_user_optional(
         active_sid = user_doc.get("active_session_id")
         if active_sid and (not token_sid or str(token_sid) != str(active_sid)):
             return None
-        business = await db["businesses"].find_one({"$or": [{"ownerId": str(user_doc["_id"])}, {"owner_id": str(user_doc["_id"])}, {"user_id": str(user_doc["_id"])}, {"userId": str(user_doc["_id"])}]})
+        user_phone = user_doc.get("phone_number")
+        uid_str = str(user_doc["_id"])
+
+        from app.services.team_service import TeamService
+        membership = await TeamService.get_active_or_pending_membership(db, uid_str, user_phone)
+        is_team_member = bool(membership)
+        workspace_owner_id = str(membership["owner_user_id"]) if membership else uid_str
+
+        business = await db["businesses"].find_one({"$or": [{"ownerId": workspace_owner_id}, {"owner_id": workspace_owner_id}, {"user_id": workspace_owner_id}, {"userId": workspace_owner_id}]})
 
         def normalize_role(role: Optional[str], account_type: Optional[str] = None) -> Optional[str]:
             if not role:

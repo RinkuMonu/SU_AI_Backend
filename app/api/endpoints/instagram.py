@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from fastapi.responses import RedirectResponse, PlainTextResponse
 from bson import ObjectId
 
-from app.core.security import get_current_user, get_current_user_optional
+from app.core.security import get_current_user, get_current_user_optional, require_workspace_owner, require_publish_permission
 import urllib.parse
 from app.core.database import get_database
 from app.core.config import settings
@@ -487,7 +487,7 @@ async def instagram_status(
     return InstagramStatusResponse(connected=False, configured=configured, message=cfg_msg)
 
 
-@router.post("/disconnect", response_model=InstagramDisconnectResponse)
+@router.post("/disconnect", response_model=InstagramDisconnectResponse, dependencies=[Depends(require_workspace_owner)])
 async def instagram_disconnect(
     current_user=Depends(get_current_user),
     db=Depends(get_database),
@@ -569,7 +569,7 @@ async def instagram_profile(
 # Publishing — Image Post
 # ──────────────────────────────────────────────
 
-@router.post("/post", response_model=InstagramPublishResponse)
+@router.post("/post", response_model=InstagramPublishResponse, dependencies=[Depends(require_publish_permission)])
 async def instagram_post(
     request: InstagramPostRequest,
     current_user=Depends(get_current_user),
@@ -628,7 +628,7 @@ async def instagram_post(
 # Publishing — Reel
 # ──────────────────────────────────────────────
 
-@router.post("/reel", response_model=InstagramPublishResponse)
+@router.post("/reel", response_model=InstagramPublishResponse, dependencies=[Depends(require_publish_permission)])
 async def instagram_reel(
     request: InstagramReelRequest,
     current_user=Depends(get_current_user),
@@ -975,7 +975,7 @@ async def send_message(
 # Scheduling (integrates with existing post_queue)
 # ──────────────────────────────────────────────
 
-@router.post("/schedule")
+@router.post("/schedule", dependencies=[Depends(require_publish_permission)])
 async def schedule_instagram_post(
     request: InstagramScheduleRequest,
     current_user=Depends(get_current_user),

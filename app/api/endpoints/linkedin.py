@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import RedirectResponse
 
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_workspace_owner, require_publish_permission
 from app.core.database import get_database
 from app.core.config import settings
 from app.services.linkedin_service import (
@@ -156,7 +156,7 @@ async def linkedin_status(
     }
 
 
-@router.post("/disconnect", operation_id="linkedin_disconnect_account")
+@router.post("/disconnect", operation_id="linkedin_disconnect_account", dependencies=[Depends(require_workspace_owner)])
 async def linkedin_disconnect(
     current_user=Depends(get_current_user),
     db=Depends(get_database),
@@ -201,7 +201,7 @@ class LinkedInPublishResponse(BaseModel):
     data: Optional[Dict[str, Any]] = None
 
 
-@router.post("/post", response_model=LinkedInPublishResponse, operation_id="linkedin_publish_text_post")
+@router.post("/post", response_model=LinkedInPublishResponse, operation_id="linkedin_publish_text_post", dependencies=[Depends(require_publish_permission)])
 async def linkedin_publish_post(
     request: LinkedInPublishRequest,
     current_user=Depends(get_current_user),

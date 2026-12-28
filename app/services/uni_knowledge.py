@@ -377,10 +377,17 @@ async def get_user_credits_and_plan(db, user_id: str) -> Dict[str, Any]:
     plan_name = "FREE"
     try:
         from app.services.credit_service import CreditService
-        sub = await CreditService.get_or_create_subscription(db, uid)
+        owner_id, member_doc = await CreditService._resolve_credit_actor(db, uid)
+        sub = await CreditService.get_or_create_subscription(db, owner_id)
         if isinstance(sub, dict):
-            credits_val = int(sub.get("credits_remaining") or 0)
+            owner_rem = int(sub.get("credits_remaining") or 0)
             plan_name = str(sub.get("plan") or "FREE")
+            if member_doc:
+                alloc = int(member_doc.get("allocated_credits") or 0)
+                used = int(member_doc.get("used_credits") or 0)
+                credits_val = min(max(0, alloc - used), owner_rem)
+            else:
+                credits_val = owner_rem
     except Exception:
         pass
 

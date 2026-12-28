@@ -95,8 +95,9 @@ class AgentService:
         if cached and cached[0] > now:
             return cached[1]
 
+        owner_id, _ = await CreditService._resolve_credit_actor(db, uid)
         business, credits_info = await asyncio.gather(
-            BusinessService.get_business_by_owner(uid),
+            BusinessService.get_business_by_owner(owner_id),
             get_user_credits_and_plan(db, uid),
         )
         if business:

@@ -38,6 +38,15 @@ router = APIRouter(
 )
 
 
+def _ensure_workspace_owner(current_user: CurrentUser) -> str:
+    if current_user.get("is_team_member"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Employees have view-only access to Brand Kit.",
+        )
+    return str(current_user["id"])
+
+
 @router.get("/onboarding-status", response_model=BrandKitStatusResponse, operation_id="brand_get_onboarding_status")
 async def get_brand_onboarding_status(
     current_user: CurrentUser = Depends(get_current_user),
@@ -62,7 +71,7 @@ async def save_draft(
     Saves a partial Brand Kit draft without marking it completed.
     Accepts partial inputs and persists state as 'in_progress'.
     """
-    owner_id = str(current_user["id"])
+    owner_id = _ensure_workspace_owner(current_user)
     submission_dict = data.model_dump(exclude_unset=True)
     brand = await save_brand_kit_submission(db, owner_id, submission_dict, is_draft=True, is_complete_action=False)
     return BrandKitActionResponse(
@@ -87,7 +96,7 @@ async def complete_brand_kit(
     Validates all required Brand Kit fields and marks the Brand Kit completed.
     Returns 422 with field-level errors if any required field is missing.
     """
-    owner_id = str(current_user["id"])
+    owner_id = _ensure_workspace_owner(current_user)
     submission_dict = data.model_dump(exclude_unset=True)
     brand = await save_brand_kit_submission(db, owner_id, submission_dict, is_draft=False, is_complete_action=True)
     from app.services.notification_helper import notify_user
@@ -122,7 +131,7 @@ async def create_or_save_brand(
     Supports partial saves without blocking on optional fields.
     If all fields are completed and is_draft is False, marks as completed; otherwise saves in_progress.
     """
-    owner_id = str(current_user["id"])
+    owner_id = _ensure_workspace_owner(current_user)
     submission_dict = data.model_dump(exclude_unset=True)
     is_draft = getattr(data, "is_draft", False)
     brand = await save_brand_kit_submission(db, owner_id, submission_dict, is_draft=is_draft, is_complete_action=False)
@@ -157,7 +166,7 @@ async def list_my_brand_kits(
     """
     Lists all Brand Kits created by the authenticated user (newest updated first).
     """
-    owner_id = str(current_user["id"])
+    owner_id = str(current_user.get("workspace_owner_id") or current_user["id"])
     brands = await get_brand_kits_by_owner(db, owner_id)
     return {
         "success": True,
@@ -174,7 +183,7 @@ async def get_my_brand_kit(
     """
     Retrieves the Brand Kit for the authenticated user.
     """
-    owner_id = str(current_user["id"])
+    owner_id = str(current_user.get("workspace_owner_id") or current_user["id"])
     brand = await get_brand_kit_by_owner(db, owner_id)
     return {
         "success": True,
@@ -193,7 +202,7 @@ async def update_my_brand(
     Updates the existing Brand Kit for the authenticated user.
     Preserves existing saved data for omitted fields and recalculates completion.
     """
-    owner_id = str(current_user["id"])
+    owner_id = _ensure_workspace_owner(current_user)
     update_dict = data.model_dump(exclude_unset=True)
     brand = await save_brand_kit_submission(db, owner_id, update_dict, is_draft=False, is_complete_action=False)
     from app.services.notification_helper import notify_user

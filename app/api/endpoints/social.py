@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Body, status
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_workspace_owner, require_publish_permission
 from app.core.database import get_database
 from app.services.social_service import SocialService
 from app.services.social_connectivity_service import (
@@ -68,7 +68,7 @@ async def get_create_account_urls():
     return CreateAccountUrlsResponse()
 
 
-@router.post("/disconnect/{platform}", response_model=SocialDisconnectResponse, operation_id="social_disconnect_platform")
+@router.post("/disconnect/{platform}", response_model=SocialDisconnectResponse, operation_id="social_disconnect_platform", dependencies=[Depends(require_workspace_owner)])
 async def disconnect_platform(
     platform: str,
     current_user=Depends(get_current_user),
@@ -114,7 +114,7 @@ async def skip_social_onboarding(
 # Social Publishing Endpoints (Preserved Functionality)
 # ─────────────────────────────────────────────────────────────
 
-@router.post("/publish-instagram/{content_id}")
+@router.post("/publish-instagram/{content_id}", dependencies=[Depends(require_publish_permission)])
 async def publish_instagram(
     content_id: str,
     current_user=Depends(get_current_user),
@@ -142,7 +142,7 @@ async def publish_instagram(
     return {"success": True, "message": "Successfully published to Instagram", "data": result}
 
 
-@router.post("/publish-facebook/{content_id}")
+@router.post("/publish-facebook/{content_id}", dependencies=[Depends(require_publish_permission)])
 async def publish_facebook(
     content_id: str,
     current_user=Depends(get_current_user),
@@ -170,7 +170,7 @@ async def publish_facebook(
     return {"success": True, "message": "Successfully published to Facebook", "data": result}
 
 
-@router.post("/publish-linkedin/{content_id}")
+@router.post("/publish-linkedin/{content_id}", dependencies=[Depends(require_publish_permission)])
 async def publish_linkedin(
     content_id: str,
     current_user=Depends(get_current_user),
@@ -198,7 +198,7 @@ async def publish_linkedin(
     return {"success": True, "message": "Successfully published to LinkedIn", "data": result}
 
 
-@router.post("/publish-facebook")
+@router.post("/publish-facebook", dependencies=[Depends(require_publish_permission)])
 async def publish_facebook_direct(
     req: dict = Body(default={}),
     current_user = Depends(get_current_user),
@@ -222,7 +222,7 @@ async def publish_facebook_direct(
     return {"success": True, "message": "Successfully published to Facebook", "data": result}
 
 
-@router.post("/publish-instagram")
+@router.post("/publish-instagram", dependencies=[Depends(require_publish_permission)])
 async def publish_instagram_direct(
     req: dict = Body(default={}),
     current_user = Depends(get_current_user),
@@ -245,7 +245,7 @@ async def publish_instagram_direct(
     return {"success": True, "message": "Successfully published to Instagram", "data": result}
 
 
-@router.post("/publish-linkedin")
+@router.post("/publish-linkedin", dependencies=[Depends(require_publish_permission)])
 async def publish_linkedin_direct(
     req: dict = Body(default={}),
     current_user = Depends(get_current_user),
