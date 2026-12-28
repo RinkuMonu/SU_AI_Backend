@@ -1,5 +1,6 @@
 import asyncio
 import json
+import random
 import re
 import uuid
 import logging
@@ -14,6 +15,10 @@ from app.core.database import get_database
 from app.models.website_builder import WebsiteProject, WebsiteBuilderSession
 from app.services.business_service import BusinessService
 from app.services.brand_service import get_brand_kit
+from app.services.website_chat_assistant import (
+    WebsiteChatAssistant,
+    _STEP_FALLBACK_VARIANTS,
+)
 from app.services.website_design_system import (
     detect_site_language,
     get_language_pack,
@@ -978,6 +983,7 @@ Return ONLY valid JSON:
             {"$set": {"status": "archived"}}
         )
 
+        greeting_pool = _STEP_FALLBACK_VARIANTS["initial_greeting"]["en"]
         session = WebsiteBuilderSession(
             user_id=user_id,
             current_step=1,
@@ -987,10 +993,7 @@ Return ONLY valid JSON:
             messages=[{
                 "id": str(uuid.uuid4()),
                 "role": "ai",
-                "content": (
-                    "Hi! What type of business do you run, "
-                    "and what products or services do you offer?"
-                ),
+                "content": random.choice(greeting_pool),
                 "type": "text"
             }]
         )
@@ -1353,11 +1356,71 @@ Return ONLY valid JSON:
             "business_details"
         )
 
+        # Conversational guard: handle greetings, help questions, or thank-yous warmly at ANY step
+        # without misclassifying them as business names/categories or repeating identical static lines.
+        if not action:
+            conv_kind = WebsiteChatAssistant.classify_conversational_intent(
+                message,
+                step,
+                session.collected_data,
+            )
+            has_new_facts = bool(
+                extracted.get("Business Name")
+                or extracted.get("Products/Services")
+                or (extracted.get("Business Category") and step == "business_details")
+            )
+            if conv_kind in ("greeting", "thanks_ack", "pause_listen") or (conv_kind == "question_help" and not has_new_facts):
+                friendly_ans = await WebsiteChatAssistant.answer_conversational(
+                    session=session,
+                    user_message=message,
+                    conv_kind=conv_kind,
+                    step=step,
+                    sub_step=session.collected_data.get("sub_step", "category"),
+                    lang=lang,
+                )
+                keep_options = None
+                if step == "design_choice":
+                    keep_options = WebsiteBuilderService._get_design_options(lang)
+                elif step == "confirmation":
+                    keep_options = (
+                        [
+                            {"label": "🚀 Website Bana Do", "action": "generate"},
+                            {"label": "📝 Details Add Karein", "action": "add_page_content"},
+                            {"label": "Details Badlein", "action": "edit_details"},
+                        ]
+                        if lang == "hinglish"
+                        else [
+                            {"label": "🚀 वेबसाइट बनाएं", "action": "generate"},
+                            {"label": "📝 पेज विवरण जोड़ें", "action": "add_page_content"},
+                            {"label": "विवरण बदलें", "action": "edit_details"},
+                        ]
+                        if lang == "hi"
+                        else [
+                            {"label": "🚀 Build the Website", "action": "generate"},
+                            {"label": "📝 Add Specific Page Details", "action": "add_page_content"},
+                            {"label": "Edit Details", "action": "edit_details"},
+                        ]
+                    )
+                WebsiteBuilderService.add_ai_message(session, friendly_ans, options=keep_options)
+                await WebsiteBuilderService.save_session(session)
+                return type("Result", (), {
+                    "message": session.messages[-1]["content"],
+                    "quick_actions": session.messages[-1].get("options", []),
+                    "session": session
+                })
+
         # STEP 1
         if step == "business_details":
             if WebsiteBuilderService.is_greeting(message):
                 greet_msg = WebsiteBuilderService.get_localized_text("initial_greeting", lang)
-                await WebsiteBuilderService.reply(session, greet_msg)
+                await WebsiteBuilderService.reply(
+                    session,
+                    greet_msg,
+                    step_key="initial_greeting",
+                    step_goal="Greet the user warmly and ask what business they run and what products/services they offer",
+                    user_message=message,
+                    personalize=True,
+                )
                 await WebsiteBuilderService.save_session(session)
                 return type("Result", (), {
                     "message": session.messages[-1]["content"],
@@ -1389,7 +1452,14 @@ Return ONLY valid JSON:
                                 lang,
                                 category=cat_in_prod
                             )
-                            await WebsiteBuilderService.reply(session, ask_prod_msg)
+                            await WebsiteBuilderService.reply(
+                                session,
+                                ask_prod_msg,
+                                step_key="got_category_ask_products",
+                                step_goal=f"Warmly acknowledge their {cat_in_prod} business and ask what specific products or services they offer",
+                                user_message=message,
+                                personalize=True,
+                            )
                             await WebsiteBuilderService.save_session(session)
                             return type("Result", (), {
                                 "message": session.messages[-1]["content"],
@@ -1441,7 +1511,14 @@ Return ONLY valid JSON:
                 else:
                     ask_name_msg = WebsiteBuilderService.get_localized_text("ask_name", lang)
 
-                await WebsiteBuilderService.reply(session, ask_name_msg)
+                await WebsiteBuilderService.reply(
+                    session,
+                    ask_name_msg,
+                    step_key="ask_name",
+                    step_goal="Warmly acknowledge the products/services they shared and ask for their business or shop name",
+                    user_message=message,
+                    personalize=True,
+                )
                 await WebsiteBuilderService.save_session(session)
                 return type("Result", (), {
                     "message": session.messages[-1]["content"],
@@ -1458,7 +1535,14 @@ Return ONLY valid JSON:
 
                 if not category or category in ["Hii", "Hi", "Hello", "Hey"]:
                     ask_cat_msg = WebsiteBuilderService.get_localized_text("ask_category", lang)
-                    await WebsiteBuilderService.reply(session, ask_cat_msg)
+                    await WebsiteBuilderService.reply(
+                        session,
+                        ask_cat_msg,
+                        step_key="ask_category",
+                        step_goal="Politely help the user share their business category/type with relatable examples",
+                        user_message=message,
+                        personalize=True,
+                    )
                 else:
                     session.collected_data["Business Category"] = category
                     products = extracted.get("Products/Services") or session.collected_data.get("Products/Services")
@@ -1471,7 +1555,14 @@ Return ONLY valid JSON:
                             lang,
                             category=category
                         )
-                        await WebsiteBuilderService.reply(session, ask_prod_msg)
+                        await WebsiteBuilderService.reply(
+                            session,
+                            ask_prod_msg,
+                            step_key="got_category_ask_products",
+                            step_goal=f"Enthusiastically acknowledge their {category} business and ask what products or services they offer",
+                            user_message=message,
+                            personalize=True,
+                        )
                     elif known_name:
                         session.collected_data["Products/Services"] = products
                         session.collected_data["Business Name"] = known_name
@@ -1480,14 +1571,29 @@ Return ONLY valid JSON:
                         if session.collected_data.get("wants_fast_build"):
                             return await WebsiteBuilderService.generate_website(session, user_id)
                         meet_msg = WebsiteBuilderService.get_localized_text("nice_to_meet", lang, name=known_name)
-                        await WebsiteBuilderService.reply(session, meet_msg, options=WebsiteBuilderService._get_design_options(lang))
+                        await WebsiteBuilderService.reply(
+                            session,
+                            meet_msg,
+                            options=WebsiteBuilderService._get_design_options(lang),
+                            step_key="nice_to_meet",
+                            step_goal=f"Greet {known_name} warmly and ask if they want 3 design recommendations or direct build",
+                            user_message=message,
+                            personalize=True,
+                        )
                     else:
                         session.collected_data["Products/Services"] = products
                         session.collected_data["onboarding_step"] = "business_name"
                         session.current_step = 2
 
                         ask_name_msg = WebsiteBuilderService.get_localized_text("ask_name", lang)
-                        await WebsiteBuilderService.reply(session, ask_name_msg)
+                        await WebsiteBuilderService.reply(
+                            session,
+                            ask_name_msg,
+                            step_key="ask_name",
+                            step_goal=f"Acknowledge their {category} details warmly and ask what name they want on the website",
+                            user_message=message,
+                            personalize=True,
+                        )
 
         # STEP 2
         elif step == "business_name":
@@ -1542,7 +1648,14 @@ Return ONLY valid JSON:
 
             if not name:
                 retry_name_msg = WebsiteBuilderService.get_localized_text("ask_name_retry", lang)
-                await WebsiteBuilderService.reply(session, retry_name_msg)
+                await WebsiteBuilderService.reply(
+                    session,
+                    retry_name_msg,
+                    step_key="ask_name_retry",
+                    step_goal="Gently ask the user for just their business or shop name to display on the website",
+                    user_message=message,
+                    personalize=True,
+                )
             else:
                 session.collected_data["Business Name"] = name
 
@@ -1574,17 +1687,62 @@ Return ONLY valid JSON:
                 session.current_step = 3
 
                 meet_msg = WebsiteBuilderService.get_localized_text("nice_to_meet", lang, name=name)
-                await WebsiteBuilderService.reply(session, meet_msg, options=WebsiteBuilderService._get_design_options(lang))
+                await WebsiteBuilderService.reply(
+                    session,
+                    meet_msg,
+                    options=WebsiteBuilderService._get_design_options(lang),
+                    step_key="nice_to_meet",
+                    step_goal=f"Greet {name} warmly and ask if they'd like 3 tailored design options or to build directly",
+                    user_message=message,
+                    personalize=True,
+                )
 
         # STEP 3
         elif step == "design_choice":
+            msg_low = message.lower().strip()
             wants_recommend = (
                 action == "recommend"
-                or any(w in message.lower() for w in ["recommend", "design", "designs", "template", "templates", "dikhao", "options", "suggestions"])
+                or any(w in msg_low for w in ["recommend", "design", "designs", "template", "templates", "dikhao", "options", "suggestions"])
             )
 
             if wants_recommend:
                 return await WebsiteBuilderService.generate_recommendations(session)
+
+            has_negation_or_pause = bool(
+                re.search(r"\b(?:no|not|nahi|nhi|na|mat|ruk|ruko|wait|stop|hold|suno|change|badal|edit)\b", msg_low)
+            )
+            wants_direct_build = (
+                action in ["build_directly", "generate"]
+                or (
+                    not has_negation_or_pause
+                    and any(w in msg_low for w in [
+                        "direct", "build", "banao", "bana do", "seedha", "create website",
+                        "generate", "yes", "haan", "ok", "start", "shuru"
+                    ])
+                )
+            )
+
+            if not wants_direct_build:
+                # User wants to talk, clarify, or update details instead of immediately generating!
+                b_name_cur = session.collected_data.get("Business Name", "your business")
+                await WebsiteBuilderService.reply(
+                    session,
+                    f"Bilkul, main sun raha hoon! Batayein {b_name_cur} ke baare mein aapko kya update karna hai — ya jab ready hon tab design option choose kar sakte hain.",
+                    options=WebsiteBuilderService._get_design_options(lang),
+                    step_key="design_choice_clarify",
+                    step_goal=(
+                        f"Politely listen to what the user wants to adjust or discuss about '{b_name_cur}', "
+                        "confirm any updated details if they mentioned them, and keep design options handy without building prematurely"
+                    ),
+                    user_message=message,
+                    personalize=True,
+                )
+                await WebsiteBuilderService.save_session(session)
+                return type("Result", (), {
+                    "message": session.messages[-1]["content"],
+                    "quick_actions": session.messages[-1].get("options", []),
+                    "session": session
+                })
 
             b_name_local = session.collected_data.get("Business Name", "My Business")
             b_cat_local = session.collected_data.get("Business Category", "Business")
@@ -1784,16 +1942,31 @@ Return ONLY valid JSON:
                         current_state=current_site_data
                     )
                     reply_msg = edit_res.get("message") or "I have updated the website according to your instruction."
-                    await WebsiteBuilderService.reply(session, reply_msg)
+                    await WebsiteBuilderService.reply(
+                        session,
+                        reply_msg,
+                        user_message=message,
+                        step_key="post_gen_edit",
+                        step_goal="Confirm the website update warmly and invite further tweaks",
+                        personalize=False,
+                    )
                 else:
                     await WebsiteBuilderService.reply(
                         session,
-                        "Your website is ready. You can ask me to change its images, text, colors, layout or sections."
+                        "Your website is ready! Feel free to ask me anytime to update its images, colors, layout, fonts, or text.",
+                        user_message=message,
+                        step_key="generated_ready",
+                        step_goal="Let the user know their site is ready and welcome any customization requests",
+                        personalize=True,
                     )
             else:
                 await WebsiteBuilderService.reply(
                     session,
-                    "Your website is ready. You can ask me to change its images, text, colors, layout or sections."
+                    "Your website is ready! Tell me if you'd like to adjust the colors, sections, images, or text.",
+                    user_message=message,
+                    step_key="generated_ready",
+                    step_goal="Let the user know their site is ready and invite edits",
+                    personalize=True,
                 )
 
         await WebsiteBuilderService.save_session(session)
@@ -1805,10 +1978,38 @@ Return ONLY valid JSON:
         })
 
     @staticmethod
-    async def reply(session, message, options=None, data=None):
+    async def reply(
+        session,
+        message,
+        options=None,
+        data=None,
+        *,
+        step_key: str = "general",
+        step_goal: str = "",
+        user_message: str = "",
+        personalize: bool = False,
+    ):
+        lang = getattr(session, "language", None) or "en"
+        final_msg = message
+        if not user_message:
+            user_turns = [m.get("content", "") for m in (getattr(session, "messages", []) or []) if m.get("role") == "user"]
+            if user_turns:
+                user_message = str(user_turns[-1])
+
+        if user_message or personalize:
+            final_msg = await WebsiteChatAssistant.craft_reply(
+                session=session,
+                user_message=user_message,
+                base_reply=message,
+                step_key=step_key,
+                step_goal=step_goal or f"Respond politely in {lang} conveying: {message}",
+                lang=lang,
+                use_llm=personalize,
+            )
+
         WebsiteBuilderService.add_ai_message(
             session,
-            message,
+            final_msg,
             options=options,
             data=data
         )
@@ -2724,8 +2925,35 @@ Rules:
         lang = WebsiteBuilderService.detect_language_mode(instruction, getattr(session, "language", "en"))
         session.language = lang
 
+        # Handle friendly conversational questions / greetings / thanks during post-gen chat
+        # without trying to mutate the website JSON unnecessarily.
         lower_category = (category or "").lower()
         lower_instruction = instruction.lower()
+        edit_action_keywords = (
+            "color", "colour", "rang", "font", "button", "btn", "logo", "image", "photo",
+            "section", "page", "text", "headline", "title", "add", "remove", "delete",
+            "change", "update", "edit", "replace", "badal", "badlo", "hatao", "jodo",
+            "dark", "light", "theme", "footer", "header", "navbar", "hero", "faq",
+            "testimonial", "review", "contact", "phone", "address", "email", "price",
+        )
+        conv_kind = WebsiteChatAssistant.classify_conversational_intent(instruction, "generated", session.collected_data)
+        if conv_kind and not any(k in lower_instruction for k in edit_action_keywords):
+            WebsiteBuilderService.add_user_message(session, instruction)
+            friendly_chat = await WebsiteChatAssistant.answer_conversational(
+                session=session,
+                user_message=instruction,
+                conv_kind=conv_kind,
+                step="generated",
+                sub_step="category",
+                lang=lang,
+            )
+            WebsiteBuilderService.add_ai_message(session, friendly_chat)
+            await WebsiteBuilderService.save_session(session)
+            return {
+                "action": "chat_reply",
+                "message": friendly_chat,
+                "updated_state": current_state,
+            }
 
         is_logo_request = any(w in lower_instruction for w in ["logo", "लोगो", "monogram", "brand mark", "icon"])
         new_logo = None
@@ -2910,11 +3138,24 @@ Rules:
         if is_pure_style_request:
             desc_str = ", ".join(style_desc) if style_desc else "theme styling"
             if lang == "hi":
-                resp_text = f"मैंने आपकी वेबसाइट के {desc_str} को अपडेट कर दिया है! लाइव प्रिव्यू में नया स्टाइल तुरंत लागू हो गया है।"
+                base_resp = f"मैंने आपकी वेबसाइट के {desc_str} को अपडेट कर दिया है! लाइव प्रिव्यू में नया स्टाइल तुरंत लागू हो गया है।"
             elif lang == "hinglish":
-                resp_text = f"Maine aapki website ka {desc_str} update kar diya hai! Naya styling live preview me update ho chuka hai."
+                base_resp = f"Maine aapki website ka {desc_str} update kar diya hai! Naya styling live preview me update ho chuka hai."
             else:
-                resp_text = f"I have updated the {desc_str} for your website! The live preview has been updated with your new styling."
+                base_resp = f"I have updated the {desc_str} for your website! The live preview has been updated with your new styling."
+
+            WebsiteBuilderService.add_user_message(session, instruction)
+            resp_text = await WebsiteChatAssistant.craft_reply(
+                session=session,
+                user_message=instruction,
+                base_reply=base_resp,
+                step_key="post_gen_style_edit",
+                step_goal=f"Warmly confirm updating {desc_str} on their website; if they repeated the exact same edit, offer a fresh phrasing and suggest another complementary polish idea",
+                lang=lang,
+                use_llm=True,
+            )
+            WebsiteBuilderService.add_ai_message(session, resp_text)
+            await WebsiteBuilderService.save_session(session)
 
             if session.website_project_id:
                 p_coll = await WebsiteBuilderService.get_project_collection()
@@ -2979,11 +3220,24 @@ Rules:
                     h_secs.insert(footer_idx, cta_sec)
 
                 if lang == "hi":
-                    resp_text = f"मैंने {b_name} के होमपेज पर महत्वपूर्ण स्टैट्स, कस्टमर रिव्यू, सामान्य प्रश्न (FAQ) और कॉल-टू-एक्शन बैनर जोड़कर अधिक कंटेंट जोड़ दिया है!"
+                    base_resp = f"मैंने {b_name} के होमपेज पर महत्वपूर्ण स्टैट्स, कस्टमर रिव्यू, सामान्य प्रश्न (FAQ) और कॉल-टू-एक्शन बैनर जोड़कर अधिक कंटेंट जोड़ दिया है!"
                 elif lang == "hinglish":
-                    resp_text = f"Maine {b_name} ke homepage par key stats counters, customer reviews, FAQs aur CTA banner add karke rich content update kar diya hai!"
+                    base_resp = f"Maine {b_name} ke homepage par key stats counters, customer reviews, FAQs aur CTA banner add karke rich content update kar diya hai!"
                 else:
-                    resp_text = f"I have enriched the Homepage for {b_name} with key business metrics, customer reviews, frequently asked questions, and a high-converting call-to-action banner!"
+                    base_resp = f"I have enriched the Homepage for {b_name} with key business metrics, customer reviews, frequently asked questions, and a high-converting call-to-action banner!"
+
+                WebsiteBuilderService.add_user_message(session, instruction)
+                resp_text = await WebsiteChatAssistant.craft_reply(
+                    session=session,
+                    user_message=instruction,
+                    base_reply=base_resp,
+                    step_key="post_gen_content_expand",
+                    step_goal="Warmly confirm homepage sections were enriched or suggest specific custom sections if they asked again",
+                    lang=lang,
+                    use_llm=True,
+                )
+                WebsiteBuilderService.add_ai_message(session, resp_text)
+                await WebsiteBuilderService.save_session(session)
 
                 if session.website_project_id:
                     p_coll = await WebsiteBuilderService.get_project_collection()
@@ -3145,6 +3399,20 @@ Rules:
                     result["message"] = f"Maine aapki dukaan '{b_name}' ke hisab se naya logo generate karke navbar aur footer me laga diya hai. Ab yeh aapko website me saaf dikhega!"
                 else:
                     result["message"] = f"I have generated and updated a customized logo for '{b_name}' across your website header and footer. It is now clearly visible on your website!"
+
+            WebsiteBuilderService.add_user_message(session, instruction)
+            polished_edit_msg = await WebsiteChatAssistant.craft_reply(
+                session=session,
+                user_message=instruction,
+                base_reply=str(result.get("message") or "Your website has been updated!"),
+                step_key="post_gen_ai_edit",
+                step_goal="Warmly confirm the requested edit and ensure no repeated phrasing from recent AI messages",
+                lang=lang,
+                use_llm=True,
+            )
+            result["message"] = polished_edit_msg
+            WebsiteBuilderService.add_ai_message(session, polished_edit_msg)
+            await WebsiteBuilderService.save_session(session)
 
             if session.website_project_id:
                 collection = await WebsiteBuilderService.get_project_collection()

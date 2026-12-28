@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import io
+import time
 import uuid
 import random
 import httpx
@@ -11,7 +12,13 @@ from PIL import Image
 
 from fastapi import HTTPException
 from app.core.config import settings
-from app.ai.prompts.post import build_post_prompt
+from app.ai.creative_engine import (
+    CreativeBrief,
+    CreativePlanner,
+    CreativeQualityEvaluator,
+    PromptEngineer,
+    QualityEvaluation,
+)
 from app.ai.image.generator import ImageGenerator
 from app.utils.image_composer import ImageComposer
 
@@ -96,6 +103,8 @@ class PostGenerationService:
         content_type: str = "post",
         product_images: list[str] | None = None,
         aspect_ratio: str = "1:1",
+        enable_quality_eval: bool = True,
+        auto_refine: bool = True,
     ) -> dict:
         if brand is None:
             brand = {}
@@ -117,208 +126,158 @@ class PostGenerationService:
         for img in (product_images or []) + (reference_images or []):
             if img and img not in all_refs:
                 all_refs.append(img)
-        # Also include product's own images if present and not in all_refs
         if product.get("image_url") and product.get("image_url") not in all_refs:
             all_refs.insert(0, product.get("image_url"))
         for pimg in product.get("images", []) or []:
             if pimg and pimg not in all_refs:
                 all_refs.append(pimg)
 
+        t_start = time.monotonic()
         pil_refs = await self._load_reference_images(all_refs)
         has_refs = len(pil_refs) > 0
-
         provider = self._get_ai_provider()
-        extracted_subject = product.get("name") if product and product.get("name") else None
-        extracted_traits = None
 
-        # Step 1: Accurate Subject & Trait Extraction via OpenAI Multimodal Vision (gpt-4.1-mini)
-        if has_refs:
-            vision_prompt = (
-                "Examine this reference image with extreme visual precision.\n"
-                "Identify:\n"
-                "1. Exact Primary Subject (exact name if historical figure, deity, celebrity, or exact product type/garment/item):\n"
-                "2. Key visual traits (clothing, face, glasses, distinctive colors, textures):\n"
-                "Return ONLY a JSON object: {\"subject_name\": \"...\", \"key_traits\": \"...\"}"
-            )
-            try:
-                v_res = await provider.generate_text(
-                    prompt=vision_prompt,
-                    images=pil_refs,
-                    system_prompt="You are a multimodal vision analyst. Return ONLY valid JSON."
-                )
-                v_text = v_res.get("text", "").strip() if isinstance(v_res, dict) else str(v_res).strip()
-                if v_text:
-                    v_clean = v_text.replace("```json", "").replace("```", "").strip()
-                    first_brace = v_clean.find("{")
-                    if first_brace != -1:
-                        v_json, _ = json.JSONDecoder().raw_decode(v_clean[first_brace:])
-                        if isinstance(v_json, dict):
-                            extracted_subject = v_json.get("subject_name") or extracted_subject
-                            extracted_traits = v_json.get("key_traits")
-                            _log.info(f"OpenAI vision identified reference subject: '{extracted_subject}'")
-            except Exception as e:
-                _log.warning(f"OpenAI vision extraction note: {e}")
-
-        # Step 2: Build Content Prompt with the identified subject and product features anchored
-        prompt = build_post_prompt(
+        # ---------------------------------------------------------------------
+        # Stages 1-4 (Single Fast Call): Intent, Facts/Assumptions, Intelligence & Direction
+        # ---------------------------------------------------------------------
+        planner = CreativePlanner()
+        analysis, direction = await planner.plan(
+            provider,
+            user_prompt=additional_instruction,
+            requested_objective=objective,
+            requested_language=language,
+            content_type=content_type,
+            platform=platform,
+            aspect_ratio=aspect_ratio or "1:1",
             business=business,
             brand=brand,
             product=product,
             products=products,
-            platform=platform,
-            objective=objective,
-            language=language,
-            additional_instruction=additional_instruction,
-            has_reference_images=has_refs,
-            extracted_subject=extracted_subject,
-            extracted_traits=extracted_traits,
             use_brand_kit=use_brand_kit,
             manual_brand=manual_brand,
-            content_type=content_type,
+            pil_refs=pil_refs,
         )
 
-        raw_text = ""
-        try:
-            _log.info(f"Calling OpenAI GPT-4.1 Mini for {content_type} content...")
-            c_res = await provider.generate_text(
-                prompt=prompt,
-                images=pil_refs if has_refs else None,
-                system_prompt="You are an expert social media and content marketing strategist. Return ONLY valid JSON."
-            )
-            raw_text = c_res.get("text", "").strip() if isinstance(c_res, dict) else str(c_res).strip()
-            _log.info("OpenAI content generation succeeded")
-        except Exception as e:
-            _log.warning(f"OpenAI content generation error: {e}")
-
-        # Clean JSON markdown formatting
-        cleaned_json = raw_text
-        if "```json" in cleaned_json:
-            cleaned_json = cleaned_json.split("```json")[-1].split("```")[0].strip()
-        elif "```" in cleaned_json:
-            cleaned_json = cleaned_json.split("```")[1].strip()
-
-        parsed = {}
-        try:
-            parsed = json.loads(cleaned_json)
-        except Exception:
-            json_match = re.search(r'\{.*\}', cleaned_json, re.DOTALL)
-            if json_match:
-                try:
-                    parsed = json.loads(json_match.group(0))
-                except Exception:
-                    pass
-
-        default_headline = f"{extracted_subject or product.get('name', 'Special Offer')} ✨"
-        if not parsed or not isinstance(parsed, dict):
-            prod_features_summary = ", ".join(product.get("features", [])) if product.get("features") else "exceptional quality and design"
-            default_caption = f"Discover the all-new {product.get('name', 'collection')} crafted for excellence. Featuring {prod_features_summary}."
-            if product.get("price"):
-                default_caption += f" Available now for only {product.get('price')}."
-            parsed = {
-                "headline": default_headline,
-                "caption": default_caption,
-                "call_to_action": "Shop Now | Link in Bio",
-                "hashtags": ["#trending", "#newlaunch", "#lifestyle", "#quality"],
-                "creative_direction": additional_instruction or "Studio commercial product photography",
-                "image_prompt": f"Raw authentic commercial photography of {product.get('name', 'the product')}, 8k resolution, cinematic lighting"
-            }
-
-        # Ensure all expected fields exist
-        parsed.setdefault("headline", default_headline)
-        parsed.setdefault("caption", "Discover unmatched craftsmanship and style.")
-        parsed.setdefault("call_to_action", "Tap the link in bio to explore.")
-        parsed.setdefault("hashtags", ["#trending", "#viral", "#lifestyle"])
-        parsed.setdefault("creative_direction", "")
-
-        # If ad, ensure primary_text and description exist
-        if content_type in ["ad", "advertisement"]:
-            if not parsed.get("primary_text"):
-                parsed["primary_text"] = parsed.get("caption")
-            if not parsed.get("description"):
-                parsed["description"] = f"Explore {product.get('name', 'our top rated product')} today."
+        parsed = {
+            "headline": direction.headline,
+            "caption": direction.caption,
+            "call_to_action": direction.call_to_action,
+            "hashtags": direction.hashtags or ["#trending", "#creative", "#brand"],
+            "creative_direction": direction.creative_direction_summary,
+        }
+        if content_type in ["ad", "advertisement"] or analysis.intent.is_commercial_ad:
+            parsed["primary_text"] = direction.primary_text or direction.caption
+            parsed["description"] = direction.description or direction.creative_direction_summary
 
         # ---------------------------------------------------------------------
-        # Image Generation & Composition
+        # Stage 5 & 6: Prompt Engineering, Rendering & Quality Evaluation
         # ---------------------------------------------------------------------
         clean_type = (content_type or "post").lower()
         image_url = ""
+        local_path = None
+        quality_eval = QualityEvaluation(evaluated=False, score=85, passed=True)
 
-        # For captions: If user already provided product image(s), reuse the primary product image
         if clean_type == "caption" and all_refs:
             image_url = all_refs[0]
             _log.info(f"Reusing existing product image for caption: {image_url}")
         else:
-            # Anchor the image_prompt faithfully on the user's exact prompt, product, and optional reference subject
-            llm_img_prompt = (parsed.get("image_prompt") or parsed.get("creative_direction") or "").strip()
-            user_prompt_text = (additional_instruction or "").strip()
-            from app.ai.prompts.language_utils import is_hindi_or_hinglish
-            user_is_non_en = is_hindi_or_hinglish(user_prompt_text)
-
-            if extracted_subject:
-                multi_clause = (
-                    f"featuring all {len(pil_refs)} pinned reference products/items together, "
-                    if len(pil_refs) > 1
-                    else ""
-                )
-                if user_prompt_text and not user_is_non_en and user_prompt_text.lower() not in llm_img_prompt.lower():
-                    img_prompt = (
-                        f"Must follow exact user prompt: {user_prompt_text}. "
-                        f"Featuring {extracted_subject}, {multi_clause}{extracted_traits or ''}, "
-                        f"{llm_img_prompt or 'cinematic lighting, authentic commercial aesthetic'}"
-                    ).strip(", ")
-                elif extracted_subject.lower() not in llm_img_prompt.lower():
-                    img_prompt = (
-                        f"Commercial photograph of {extracted_subject}, {multi_clause}{extracted_traits or ''}, "
-                        f"{llm_img_prompt or user_prompt_text or 'cinematic lighting, authentic commercial aesthetic'}, "
-                        f"crisp details, high resolution, authentic likeness"
-                    )
-                else:
-                    img_prompt = f"{multi_clause}{llm_img_prompt}".strip()
-            else:
-                if user_prompt_text and not user_is_non_en and user_prompt_text.lower() not in llm_img_prompt.lower():
-                    base_prompt = f"Must include exact user request: {user_prompt_text}. Creative commercial scene: {llm_img_prompt}" if llm_img_prompt else user_prompt_text
-                else:
-                    base_prompt = llm_img_prompt or user_prompt_text or product.get("name") or "commercial high quality social media photography"
-
-                human_terms = ["woman", "women", "girl", "girls", "man", "men", "boy", "person", "people", "portrait", "face", "model", "holi", "diwali", "festiv", "saree", "lehenga", "ethnic"]
-                if any(k in base_prompt.lower() for k in human_terms) and "indian" not in base_prompt.lower():
-                    img_prompt = f"{base_prompt}, natural authentic Indian skin tones and facial features, clean realistic lighting"
-                else:
-                    img_prompt = base_prompt
-
-            # If Brand Kit mode is enabled, incorporate brand styling and colors into image prompt
-            if use_brand_kit and brand and any(brand.values()):
-                b_style = brand.get("visual_style") or brand.get("social_style")
-                b_color = brand.get("primary_color")
-                brand_visual_directives = []
-                if b_style:
-                    brand_visual_directives.append(f"aesthetic style: {b_style}")
-                if b_color:
-                    brand_visual_directives.append(f"brand color harmony accents of {b_color}")
-                if brand_visual_directives:
-                    img_prompt = f"{img_prompt}, {', '.join(brand_visual_directives)}"
-            elif not use_brand_kit and manual_brand and manual_brand.get("brand_colors"):
-                m_colors = manual_brand.get("brand_colors")
-                color_str = ", ".join(m_colors) if isinstance(m_colors, list) else str(m_colors)
-                img_prompt = f"{img_prompt}, subtle color accents of {color_str}"
-
-            img_prompt = f"{img_prompt}, {_SFW_GUARD}"
-            _log.info(f"Final image generation prompt: {img_prompt[:200]}...")
+            engineer = PromptEngineer()
+            engineered = engineer.compile(
+                analysis=analysis,
+                direction=direction,
+                raw_user_prompt=additional_instruction,
+                aspect_ratio=aspect_ratio or "1:1",
+                use_brand_kit=use_brand_kit,
+                brand=brand,
+                has_reference_images=has_refs,
+                ref_count=len(pil_refs),
+            )
+            _log.info(
+                f"CreativeEngine compiled prompt (intent={analysis.intent.intent_type}, "
+                f"quality={engineered.recommended_quality}): {engineered.image_prompt[:200]}..."
+            )
 
             image_gen = ImageGenerator()
             seed = random.randint(1000, 999999)
             try:
                 img_res = await image_gen.generate(
-                    prompt=img_prompt,
+                    prompt=engineered.image_prompt,
                     aspect_ratio=aspect_ratio or "1:1",
                     seed=seed,
-                    pil_refs=pil_refs
+                    pil_refs=pil_refs,
+                    quality=engineered.recommended_quality,
+                    pre_engineered=True,
                 )
                 image_url = img_res.get("image_url", "")
+                local_path = img_res.get("local_path")
             except Exception as e:
                 _log.error(f"Image generation failed: {e}")
-                # Fallback to existing product image if available
                 image_url = all_refs[0] if all_refs else ""
+
+            if enable_quality_eval and image_url:
+                evaluator = CreativeQualityEvaluator()
+                quality_eval = await evaluator.evaluate(
+                    provider,
+                    image_url=image_url,
+                    local_path=local_path,
+                    raw_user_prompt=additional_instruction,
+                    analysis=analysis,
+                    direction=direction,
+                )
+                _log.info(
+                    f"CreativeEngine Stage 6 QA: score={quality_eval.score}, "
+                    f"passed={quality_eval.passed}, text_legible={quality_eval.text_legible}"
+                )
+
+                # Single targeted refinement only on severe failure and when within <30s latency budget
+                elapsed_s = time.monotonic() - t_start
+                if (
+                    auto_refine
+                    and not quality_eval.passed
+                    and quality_eval.score < 68
+                    and quality_eval.refinement_instruction
+                    and elapsed_s < 16.0
+                ):
+                    refined_prompt = engineer.compile(
+                        analysis=analysis,
+                        direction=direction,
+                        raw_user_prompt=additional_instruction,
+                        aspect_ratio=aspect_ratio or "1:1",
+                        use_brand_kit=use_brand_kit,
+                        brand=brand,
+                        has_reference_images=has_refs,
+                        ref_count=len(pil_refs),
+                        refinement_instruction=quality_eval.refinement_instruction,
+                    )
+                    retry_quality = engineered.recommended_quality
+                    try:
+                        retry_res = await image_gen.generate(
+                            prompt=refined_prompt.image_prompt,
+                            aspect_ratio=aspect_ratio or "1:1",
+                            seed=random.randint(1000, 999999),
+                            pil_refs=pil_refs,
+                            quality=retry_quality,
+                            pre_engineered=True,
+                        )
+                        retry_url = retry_res.get("image_url", "")
+                        retry_path = retry_res.get("local_path")
+                        if retry_url:
+                            retry_eval = await evaluator.evaluate(
+                                provider,
+                                image_url=retry_url,
+                                local_path=retry_path,
+                                raw_user_prompt=additional_instruction,
+                                analysis=analysis,
+                                direction=direction,
+                            )
+                            retry_eval.retried = True
+                            if retry_eval.score >= quality_eval.score:
+                                image_url = retry_url
+                                quality_eval = retry_eval
+                            else:
+                                quality_eval.retried = True
+                    except Exception as retry_err:
+                        _log.warning(f"CreativeEngine auto-refine retry skipped: {retry_err}")
 
         # Apply saved brand logo overlay if Brand Kit mode is active and logo is available
         logo_applied = False
@@ -340,12 +299,31 @@ class PostGenerationService:
             elif not brand_logo:
                 logo_unavailable = True
 
+        brief = CreativeBrief(
+            intent_type=analysis.intent.intent_type,
+            subject_kind=analysis.intent.subject_kind,
+            category=analysis.intelligence.category,
+            output_language=analysis.intent.output_language,
+            user_provided=analysis.user_provided.model_dump(exclude_none=True),
+            ai_assumptions=analysis.ai_assumptions.model_dump(exclude_none=True),
+            selling_or_value_points=analysis.intelligence.selling_or_value_points,
+            color_palette=direction.color_palette,
+            visual_medium=direction.visual_medium,
+            lighting_and_mood=direction.lighting_and_mood,
+            composition_layout=direction.composition_layout,
+            on_image_copy=direction.on_image_copy.model_dump(exclude_none=True),
+            creative_direction_summary=direction.creative_direction_summary,
+        )
+
         # Assign media URLs and metadata
         parsed["content_type"] = content_type
+        parsed["detected_intent"] = analysis.intent.intent_type
         parsed["image_url"] = image_url
         parsed["media_url"] = image_url
         parsed["use_brand_kit"] = use_brand_kit
         parsed["brand_kit_applied"] = bool(use_brand_kit and brand and any(brand.values()))
+        parsed["creative_brief"] = brief.model_dump()
+        parsed["quality_evaluation"] = quality_eval.model_dump()
 
         if use_brand_kit and brand and any(brand.values()):
             parsed["brand_details"] = {

@@ -301,15 +301,52 @@ async def generate_reel(
     request.language = detect_prompt_language(prompt_signal, request.language)
 
     brand = None
-    if request.use_brand_kit:
+    has_req_brand = bool(
+        request.use_brand_kit
+        or getattr(request, "brand_kit_id", None)
+        or getattr(request, "brand_name", None)
+        or getattr(request, "logo_url", None)
+    )
+    if has_req_brand:
         from app.services.brand_service import resolve_user_brand_config
-        brand = await resolve_user_brand_config(
+        db_brand = await resolve_user_brand_config(
             db=db,
             user_id=str(current_user["id"]),
             business_id=str(business.id) if hasattr(business, "id") else None,
-            require_usable=True,
+            require_usable=False,
             brand_kit_id=getattr(request, "brand_kit_id", None),
         )
+        brand = dict(db_brand or {})
+        req_b_name = getattr(request, "brand_name", None)
+        if req_b_name:
+            brand["brand_name"] = brand.get("brand_name") or req_b_name
+            brand["business_name"] = brand.get("business_name") or req_b_name
+        if getattr(request, "brand_category", None) and not brand.get("business_category"):
+            brand["business_category"] = request.brand_category
+        if getattr(request, "brand_description", None) and not brand.get("business_description"):
+            brand["business_description"] = request.brand_description
+        if getattr(request, "brand_tagline", None) and not brand.get("tagline"):
+            brand["tagline"] = request.brand_tagline
+        if getattr(request, "logo_url", None):
+            brand["logo_url"] = request.logo_url if not brand.get("logo_url") else brand.get("logo_url")
+        if getattr(request, "brand_colors", None) and isinstance(request.brand_colors, dict):
+            bc = request.brand_colors
+            if bc.get("primary"):
+                brand["primary_color"] = brand.get("primary_color") or bc.get("primary")
+            if bc.get("secondary"):
+                brand["secondary_color"] = brand.get("secondary_color") or bc.get("secondary")
+            if bc.get("accent"):
+                brand["accent_color"] = brand.get("accent_color") or bc.get("accent")
+        if getattr(request, "brand_font", None) and not brand.get("heading_font"):
+            brand["heading_font"] = request.brand_font
+            brand["font"] = brand.get("font") or request.brand_font
+        if getattr(request, "brand_tone", None) and not brand.get("brand_voice"):
+            brand["brand_voice"] = request.brand_tone
+
+        if brand and (brand.get("brand_name") or brand.get("business_name") or brand.get("logo_url")):
+            request.use_brand_kit = True
+        elif not brand:
+            brand = None
         
     product_id = request.product_id or "general"
     product = None

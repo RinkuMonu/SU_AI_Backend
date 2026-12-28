@@ -154,11 +154,14 @@ def get_reel_script_prompt(
         user_p = product.get("prompt") or product.get("custom_prompt") or additional_instruction or prod_name
         v_style = product.get("video_style", "Cinematic 8K Photoreal")
         mode_directives = f"""
-# GENERATION MODE: AI PROMPT TO REEL (STRICT USER PROMPT FIDELITY)
+# GENERATION MODE: HYBRID AI PROMPT TO REEL (MULTI-INTENT & VISUAL CONTINUITY)
 - THE USER'S EXACT PROMPT: "{user_p}"
 - VISUAL STYLE: {v_style}
-- STRICT ACCURACY RULE: Every single scene, visual description, voiceover line, hook, CTA, and 'veo_video_prompt' MUST faithfully execute what the user asked for in "{user_p}". Do NOT invent unrelated products, unrelated scenes, or generic boilerplate.
-- Ensure 'veo_video_prompt' is a crystal-clear video generation prompt specifically depicting "{user_p}" framed cleanly for {ar_label}, with cinematic lighting, realistic motion, and cohesive visual continuity.
+- MULTI-INTENT RULE: Do NOT force physical product sales pitch if the user asked for a festival greeting, motivational quote, educational tips, service showcase, event announcement, or lifestyle story. Adapt hook, tone, visuals, and CTA naturally to the user's true intent.
+- STRICT ACCURACY RULE: Every single scene, visual description, voiceover line, hook, CTA, and 'veo_video_prompt' MUST faithfully execute "{user_p}". Do NOT invent unrelated products, unrelated scenes, or unverified factual claims.
+- HYBRID ENGINE DIRECTIVES (HERO VIDEO CLIP + RESTAGED B-ROLL SCENES):
+  * 'veo_video_prompt' powers Scene 1 (Hero 5s AI Video Clip in {ar_label}): design ONE crystal-clear focal action with smooth cinematic camera motion (dolly/push-in/orbit), vibrant studio or natural lighting, and ZERO embedded text overlays (clean subtitles & CTA are added separately).
+  * Scenes 2..{recommended_scenes} power supporting restaged B-roll visual scenes: make each scene a distinct, complementary camera angle or storytelling beat (establishing wide -> hero detail/action -> real-world lifestyle/mood -> finale) so the final edited reel feels like a multi-shot commercial shoot.
 """
     elif generation_mode == "creative":
         mode_directives = f"""
@@ -225,13 +228,13 @@ Generate a structured, photorealistic {ar_label} video plan strictly focused on 
 {domain_directives}
 {festival_directives}
 
-# HOOK & ON-SCREEN TEXT GUIDELINES (TAILORED TO {prod_name.upper()})
-- "hook_headline": 2-3 word curiosity callout (e.g. "Meet the new...", "Upgrade your...", "Experience ultimate...", "Stop scrolling! 🛑")
-- "hook_highlight": High-impact payoff focused strictly on {prod_name} (2-4 words, e.g. "{prod_name} 🔥", "Limited Drop ✨")
+# HOOK & ON-SCREEN TEXT GUIDELINES
+- "hook_headline": 2-4 punchy words matching the user's language and intent (no forced clickbait if it's a greeting/quote).
+- "hook_highlight": High-impact payoff aligned with "{prod_name}" (2-4 words).
 - "hook": Full combined hook text.
-- "on_screen_text": SHORT and PUNCHY (2 to 4 words max per scene).
-- "voiceover": High-converting spoken audio script in {language} about {prod_name}.
-- "trending_audio": Realistic viral audio track fitting {prod_category}.
+- "on_screen_text": SHORT and PUNCHY (2 to 4 words max per scene, in {language}).
+- "voiceover": Natural, engaging spoken narration in {language} fitting the {target_dur}s budget.
+- "trending_audio": Realistic music mood or audio style fitting {prod_category}.
 - "creator_name": Commercial brand creator handle relevant to {business_name}.
 
 # REQUIRED JSON SCHEMA
@@ -276,7 +279,7 @@ Return ONLY a valid JSON object matching this exact schema:
       "negative_prompt": "unrelated products, blurry, low quality, morphing objects"
     }}
   ],
-  "cta": "string (e.g., Shop {prod_name} today!)",
+  "cta": "string (natural CTA fitting user intent & language — e.g. action link for products/services, or warm wish/share CTA for greetings/educational reels)",
   "caption": "string (Instagram caption with bullet points about {prod_name})",
   "hashtags": ["string"]
 }}
