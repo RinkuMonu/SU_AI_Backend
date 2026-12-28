@@ -31,7 +31,7 @@ async def linkedin_connect(
     Initiate LinkedIn OAuth 2.0 flow.
     Stores CSRF state in DB and returns the official authorization URL.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     state = secrets.token_urlsafe(32)
 
     await db["linkedin_oauth_states"].insert_one({
@@ -132,7 +132,7 @@ async def linkedin_status(
     Check LinkedIn connection status.
     Never exposes raw tokens, secrets, or encrypted blobs.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     is_conf = LinkedInService.is_configured()
     conn = await LinkedInService.get_connection(db, user_id)
 
@@ -164,7 +164,7 @@ async def linkedin_disconnect(
     """
     Disconnect LinkedIn account and update onboarding status.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     success = await LinkedInService.disconnect(db, user_id)
     is_social_completed, _ = await sync_business_social_status(db, user_id)
 
@@ -210,7 +210,7 @@ async def linkedin_publish_post(
     """
     Publish an article or text post directly to the user's connected LinkedIn feed.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     result = await LinkedInService.publish_post(
         db=db,
         user_id=user_id,

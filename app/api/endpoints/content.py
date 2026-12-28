@@ -216,6 +216,8 @@ async def generate_post(
     try:
         db = get_database()
         user_id = str(current_user.id if hasattr(current_user, "id") else current_user["id"])
+        workspace_owner_id = str(current_user.get("workspace_owner_id") or user_id)
+        actor_name = str(current_user.get("fullName") or current_user.get("name") or "User")
 
         # ---------------------------------
         # 0. Credit Check
@@ -226,7 +228,7 @@ async def generate_post(
             "ad": "ai_ad",
             "caption": "ai_caption",
         }.get(content_type, "ai_post")
-        subscription = await SubscriptionService.get_or_create_subscription(db, user_id)
+        subscription = await SubscriptionService.get_or_create_subscription(db, workspace_owner_id)
         plan_id = (subscription.get("plan_id") or "FREE").upper().strip()
         if plan_id == "FREE":
             if credit_feature not in {"ai_post", "ai_caption", "ai_reel"}:
@@ -235,16 +237,16 @@ async def generate_post(
                     detail="FEATURE_NOT_AVAILABLE: This content type is not included in the Free plan.",
                 )
         else:
-            await SubscriptionService.check_feature_access(db, user_id, credit_feature)
+            await SubscriptionService.check_feature_access(db, workspace_owner_id, credit_feature)
 
         usage_type = "reel" if credit_feature == "ai_reel" else "post"
-        await SubscriptionService.check_usage_limit(db, user_id, usage_type)
+        await SubscriptionService.check_usage_limit(db, workspace_owner_id, usage_type)
         await CreditService.check_credits(db, user_id, credit_feature)
 
         # ---------------------------------
         # 1. Resolve Business
         # ---------------------------------
-        business = await BusinessService.get_business_by_owner(user_id)
+        business = await BusinessService.get_business_by_owner(workspace_owner_id)
 
         if not business:
             from app.schemas.business import BusinessCreate
@@ -256,7 +258,7 @@ async def generate_post(
                 category="General",
                 location="Online"
             )
-            business = await BusinessService.create_business(user_id, default_biz)
+            business = await BusinessService.create_business(workspace_owner_id, default_biz)
 
         # ---------------------------------
         # 2. Resolve Brand Kit (ON vs OFF)
@@ -268,7 +270,7 @@ async def generate_post(
             from app.services.brand_service import resolve_user_brand_config
             brand = await resolve_user_brand_config(
                 db=db,
-                user_id=user_id,
+                user_id=workspace_owner_id,
                 business_id=str(business.id),
                 require_usable=True,
                 brand_kit_id=getattr(request, "brand_kit_id", None),
@@ -423,14 +425,14 @@ async def generate_post(
 
             reel_svc = ReelService(db)
             job_id = await reel_svc.create_reel_job(
-                user_id=user_id,
+                user_id=workspace_owner_id,
                 business_id=str(business.id),
                 request=reel_request,
                 product=product,
                 brand=brand or {},
             )
             await CreditService.deduct_credits(db, user_id, credit_feature)
-            await SubscriptionService.increment_usage(db, user_id, usage_type)
+            await SubscriptionService.increment_usage(db, workspace_owner_id, usage_type)
             return {
                 "success": True,
                 "job_id": job_id,
@@ -468,11 +470,13 @@ async def generate_post(
         generated["objective"] = request.objective
         generated["use_brand_kit"] = request.use_brand_kit
         generated["brand_kit_applied"] = bool(request.use_brand_kit and brand)
+        generated["created_by_user_id"] = user_id
+        generated["created_by_name"] = actor_name
 
         # Save to database
         content_svc = ContentService(db)
         saved_doc = await content_svc.save_generated_post(
-            user_id=user_id,
+            user_id=workspace_owner_id,
             business_id=str(business.id),
             payload=generated
         )
@@ -482,7 +486,7 @@ async def generate_post(
 
         # Deduct credits after successful generation
         await CreditService.deduct_credits(db, user_id, credit_feature)
-        await SubscriptionService.increment_usage(db, user_id, usage_type)
+        await SubscriptionService.increment_usage(db, workspace_owner_id, usage_type)
 
         from app.services.notification_helper import notify_user
         await notify_user(
@@ -637,7 +641,9 @@ async def save_content(
         for k in ["_id", "id", "content_id", "post_id"]:
             clean_doc.pop(k, None)
 
-        clean_doc["user_id"] = user_id
+        clean_doc["user_id"] = str(current_user.get("workspace_owner_id") or user_id)
+        clean_doc["created_by_user_id"] = user_id
+        clean_doc["created_by_name"] = str(current_user.get("fullName") or current_user.get("name") or "User")
         clean_doc["business_id"] = business_id or ""
         clean_doc["created_at"] = now
         clean_doc["updated_at"] = now
@@ -658,10 +664,11 @@ async def get_contents(
 ):
     db = get_database()
     user_id = str(current_user.id if hasattr(current_user, "id") else current_user["id"])
-    business = await BusinessService.get_business_by_owner(user_id)
+    workspace_owner_id = str(current_user.get("workspace_owner_id") or user_id)
+    business = await BusinessService.get_business_by_owner(workspace_owner_id)
     business_id = str(business.id) if business else None
 
-    query = {"$or": [{"user_id": user_id}]}
+    query = {"$or": [{"user_id": workspace_owner_id}, {"created_by_user_id": user_id}]}
     if business_id:
         query["$or"].append({"business_id": business_id})
 

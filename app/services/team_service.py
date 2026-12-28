@@ -421,6 +421,27 @@ class TeamService:
 
         await db["team_members"].update_one({"_id": doc["_id"]}, {"$set": updates})
         updated = await db["team_members"].find_one({"_id": doc["_id"]})
+
+        if member_status in ("active", "paused") and updated.get("member_user_id"):
+            try:
+                from app.services.notification_helper import notify_user
+                owner_brand = await TeamService.get_owner_brand_name(db, owner_id)
+                is_paused = member_status == "paused"
+                await notify_user(
+                    user_id=str(updated["member_user_id"]),
+                    notif_type="team_status",
+                    title="Team Access Paused" if is_paused else "Team Access Resumed",
+                    message=(
+                        f"Your access to {owner_brand}'s workspace was paused by the Business Owner."
+                        if is_paused
+                        else f"Your access to {owner_brand}'s workspace has been resumed."
+                    ),
+                    action_url="/team" if not is_paused else "/dashboard",
+                    db=db,
+                )
+            except Exception:
+                pass
+
         alloc = int(updated.get("allocated_credits") or 0)
         used = int(updated.get("used_credits") or 0)
         return {
@@ -438,8 +459,27 @@ class TeamService:
     async def remove_member(db, owner_id: str, member_id: str) -> bool:
         if not ObjectId.is_valid(member_id):
             raise HTTPException(status_code=400, detail="Invalid member ID")
+        existing = await db["team_members"].find_one(
+            {"_id": ObjectId(member_id), "owner_user_id": owner_id, "status": {"$ne": "removed"}}
+        )
+        if not existing:
+            return False
         res = await db["team_members"].update_one(
             {"_id": ObjectId(member_id), "owner_user_id": owner_id},
             {"$set": {"status": "removed", "updated_at": datetime.now(timezone.utc)}},
         )
+        if res.matched_count > 0 and existing.get("member_user_id"):
+            try:
+                from app.services.notification_helper import notify_user
+                owner_brand = await TeamService.get_owner_brand_name(db, owner_id)
+                await notify_user(
+                    user_id=str(existing["member_user_id"]),
+                    notif_type="team_status",
+                    title="Removed from Team",
+                    message=f"You were removed from {owner_brand}'s team. Your personal account has been restored.",
+                    action_url="/dashboard",
+                    db=db,
+                )
+            except Exception:
+                pass
         return res.matched_count > 0

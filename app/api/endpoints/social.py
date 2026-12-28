@@ -50,7 +50,7 @@ async def get_platforms_status(
     Retrieves status for all supported social platforms (Instagram, Facebook, LinkedIn).
     Never exposes raw tokens, secrets, or encrypted credentials.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     platforms = await get_all_platform_connections(db, user_id)
     return {
         "success": True,
@@ -78,7 +78,7 @@ async def disconnect_platform(
     Disconnects a specified social account (instagram, facebook, or linkedin).
     Recalculates onboarding status: if 0 accounts remain, social_connectivity_completed becomes False.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     success, is_completed, should_show = await disconnect_social_platform(db, user_id, platform)
 
     return SocialDisconnectResponse(
@@ -99,7 +99,7 @@ async def skip_social_onboarding(
     Skips the Social Media Connectivity onboarding step without marking it completed.
     Stops the popup from reopening on refresh.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     await skip_social_connectivity(db, user_id)
     return {
         "success": True,
@@ -204,7 +204,7 @@ async def publish_facebook_direct(
     current_user = Depends(get_current_user),
     db = Depends(get_database)
 ):
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     caption = req.get("caption", "")
     image_url = req.get("image_url") or req.get("imageUrl")
     content_id = req.get("content_id")
@@ -228,7 +228,7 @@ async def publish_instagram_direct(
     current_user = Depends(get_current_user),
     db = Depends(get_database)
 ):
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     caption = req.get("caption", "")
     image_url = req.get("image_url") or req.get("imageUrl")
     content_id = req.get("content_id")
@@ -251,7 +251,7 @@ async def publish_linkedin_direct(
     current_user = Depends(get_current_user),
     db = Depends(get_database)
 ):
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     caption = req.get("caption", "")
     image_url = req.get("image_url")
     content_id = req.get("content_id")

@@ -127,7 +127,7 @@ async def facebook_connect(
     'public_profile', 'email', 'pages_show_list', 'pages_read_engagement',
     'pages_manage_posts', 'instagram_basic', 'instagram_content_publish'.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id")) if current_user else "pending_login"
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id")) if current_user else "pending_login"
     state = secrets.token_urlsafe(32)
 
     effective_frontend = resolve_frontend_url({"frontend_url": frontend_url})
@@ -282,7 +282,7 @@ async def exchange_facebook_code(
     Direct JSON API endpoint to exchange authorization code for access token.
     Returns access token, pages, and linked Instagram Professional account details.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
 
     if FacebookService.is_demo_mode():
         demo_token = "DEMO_FB_ACCESS_TOKEN"
@@ -336,7 +336,7 @@ async def get_facebook_access_token(
     """
     Direct endpoint to retrieve current active Facebook Access Token and linked Instagram Account.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     try:
         token = await FacebookService.get_access_token(db, user_id)
         connection = await FacebookService.get_connection(db, user_id)
@@ -373,7 +373,7 @@ async def facebook_status(
     Check Facebook & linked Instagram Professional Account connection status.
     Never exposes raw tokens, secrets, or encrypted blobs to the frontend.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     is_conf = FacebookService.is_configured()
     conn = await FacebookService.get_connection(db, user_id)
 
@@ -404,7 +404,7 @@ async def facebook_disconnect(
     db=Depends(get_database),
 ):
     """Disconnect Facebook & linked Instagram connection for current account."""
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     oid = ObjectId(user_id) if ObjectId.is_valid(user_id) else user_id
 
     # 1. Clear businesses collection
@@ -465,7 +465,7 @@ async def facebook_save_token(
     Directly save and activate a Facebook Access Token.
     Discovers Facebook pages and linked Instagram accounts, then saves connection to DB.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     token = payload.access_token.strip()
 
     if not token:
@@ -518,7 +518,7 @@ async def facebook_quick_connect(
     Fast direct connect for testing and seamless development.
     Generates and stores active Facebook Access Token and Page connection.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     import secrets
     token_suffix = secrets.token_hex(30).upper()
     demo_token = f"EAAB{token_suffix}"
@@ -589,7 +589,7 @@ async def facebook_publish_post(
     """
     Publish a post (text or image) directly to the user's connected Facebook Page.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     try:
         result = await FacebookService.publish_post(
             db=db,
@@ -623,7 +623,7 @@ async def facebook_verify_token(
     Verify if the currently saved Facebook Page Access Token has active publishing permissions.
     Checks whether 'pages_manage_posts' and 'pages_read_engagement' are granted.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     result = await FacebookService.verify_page_token_permissions(db, user_id)
     return FacebookVerifyTokenResponse(**result)
 
