@@ -231,7 +231,8 @@ class RunwayVideoProvider:
         dur = self._normalize_duration(min(max(int(duration_seconds or 5), 4), 10))
         img_uri = await self._resolve_prompt_image(image_url_or_path)
 
-        clean_prompt = (prompt or "Cinematic commercial product showcase").strip()
+        clean_prompt = re.sub(r"#[0-9A-Fa-f]{3,8}\b", "", (prompt or "Cinematic commercial product showcase")).strip()
+        clean_prompt = re.sub(r"\s{2,}", " ", clean_prompt).strip(" ,|-") or "Cinematic commercial product showcase"
         if negative_prompt:
             clean_prompt = f"{clean_prompt}. Avoid: {negative_prompt}".strip()
         clean_prompt = clean_prompt[:1000]
