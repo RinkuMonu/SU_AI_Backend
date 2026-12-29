@@ -31,6 +31,7 @@ from app.schemas.content import (
     GeneratePostRequest,
     GeneratedContentResponse,
     GeneratedPost,
+    ReframePostRequest,
 )
 from app.ai.services.post_generation import PostGenerationService
 from app.services.business_service import BusinessService
@@ -467,7 +468,10 @@ async def generate_post(
         generated["product_details"] = product
         generated["content_type"] = clean_type
         generated["platform"] = request.platform
-        generated["objective"] = request.objective
+        if (request.objective or "").strip().lower() in ("", "auto", "brand_awareness") and generated.get("detected_intent"):
+            generated["objective"] = generated["detected_intent"]
+        else:
+            generated["objective"] = request.objective
         generated["use_brand_kit"] = request.use_brand_kit
         generated["brand_kit_applied"] = bool(request.use_brand_kit and brand)
         generated["created_by_user_id"] = user_id
@@ -549,6 +553,44 @@ async def generate_caption_content(
     """Dedicated endpoint for product caption generation."""
     request.content_type = "caption"
     return await generate_post(request, current_user)
+
+
+@router.post("/reframe-post")
+async def reframe_post_aspect_ratio(
+    request: ReframePostRequest,
+    current_user=Depends(get_current_user),
+):
+    """
+    Instantly (<1s) reframes an already-generated post image to 1:1, 9:16, 16:9, or 4:5
+    with zero extra credit deduction and full text/subject preservation.
+    """
+    from app.ai.creative_engine import AspectRatioReframer
+
+    try:
+        result = await AspectRatioReframer().reframe(
+            image_url=request.image_url,
+            target_aspect_ratio=request.target_aspect_ratio,
+        )
+        if request.content_id and ObjectId.is_valid(request.content_id):
+            db = get_database()
+            user_id = str(current_user.id if hasattr(current_user, "id") else current_user["id"])
+            await db.contents.update_one(
+                {"_id": ObjectId(request.content_id), "user_id": user_id},
+                {
+                    "$set": {
+                        "image_url": result["image_url"],
+                        "media_url": result["media_url"],
+                        "aspect_ratio": result["aspect_ratio"],
+                        "updated_at": datetime.now(timezone.utc),
+                    }
+                },
+            )
+        return {"success": True, "data": result}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        logger.error(f"Reframe error: {exc}")
+        raise HTTPException(status_code=500, detail="Unable to reframe image to selected aspect ratio.")
 
 
 # ============================================================================

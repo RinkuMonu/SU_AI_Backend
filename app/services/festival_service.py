@@ -654,7 +654,7 @@ async def generate_festival_asset_video(
             script=script_payload,
             product_name=business_name,
             music_style="festive",
-            captions_enabled=True,
+            captions_enabled=False,
             voiceover_mode="ai" if audio_url else "none",
         )
         if composed_url:

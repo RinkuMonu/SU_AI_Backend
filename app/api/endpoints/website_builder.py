@@ -501,21 +501,21 @@ async def clear_session_data(
 
     import uuid
 
+    from app.services.website_chat_assistant import _STEP_FALLBACK_VARIANTS
+    import random
+
     session.collected_data = {}
     session.current_step = 1
     session.selected_template = None
     session.recommendations = []
     session.website_project_id = None
 
+    fresh_greet = random.choice(_STEP_FALLBACK_VARIANTS["initial_greeting"]["en"])
     session.messages = [
         {
             "id": str(uuid.uuid4()),
             "role": "ai",
-            "content": (
-                "I have cleared all previous data. "
-                "Let's start fresh! What type of business do you run, "
-                "and what products or services do you offer?"
-            ),
+            "content": fresh_greet,
             "type": "text"
         }
     ]
@@ -670,10 +670,10 @@ async def edit_website(
             updated_state=request.current_state,
         )
 
-    if action == "ask_color":
+    if action in ("ask_color", "chat_reply"):
         return EditWebsiteResponse(
             action=action,
-            message=edit_result.get("message", "Which color would you like for your website?"),
+            message=edit_result.get("message", "How can I help customize your website?"),
             options=edit_result.get("options", []),
             updated_state=request.current_state,
         )

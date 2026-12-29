@@ -97,6 +97,9 @@ class GeneratedContentResponse(BaseModel):
     description: Optional[str] = None
 
     creative_direction: Optional[str] = None
+    detected_intent: Optional[str] = None
+    creative_brief: Optional[Dict[str, Any]] = None
+    quality_evaluation: Optional[Dict[str, Any]] = None
     image_url: Optional[str] = None
     media_url: Optional[str] = None
     use_brand_kit: bool = False
@@ -109,3 +112,9 @@ class GeneratedContentResponse(BaseModel):
 class GeneratedPost(GeneratedContentResponse):
     """Backward-compatible alias for GeneratedContentResponse."""
     pass
+
+
+class ReframePostRequest(BaseModel):
+    image_url: str
+    target_aspect_ratio: str = "1:1"
+    content_id: Optional[str] = None

@@ -115,7 +115,6 @@ async def update_my_ticket_status(
     return await SupportService.update_user_ticket_status(ticket_id, payload, current_user)
 
 
-
 @router.post(
     "/tickets/{ticket_id}/rate",
     response_model=TicketResponse,

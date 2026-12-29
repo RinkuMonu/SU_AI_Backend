@@ -472,7 +472,8 @@ class ImageGenerator:
         prompt: str,
         pil_refs: Optional[List[Image.Image]],
         local_path: str,
-        aspect_ratio: str = "1:1"
+        aspect_ratio: str = "1:1",
+        quality: str = "low",
     ) -> Optional[str]:
         """Attempts direct OpenAI image generation using the configured GPT image model."""
         if not getattr(settings, "OPENAI_API_KEY", None):
@@ -484,6 +485,7 @@ class ImageGenerator:
 
             provider = OpenAIProvider()
             model_name = getattr(settings, "OPENAI_IMAGE_MODEL", "gpt-image-2") or "gpt-image-2"
+            resolved_quality = quality if quality in ("low", "medium", "high", "auto") else "low"
             ar = (aspect_ratio or "1:1").strip()
             size_map = {
                 "1:1": "1024x1024",
@@ -492,7 +494,7 @@ class ImageGenerator:
                 "4:5": "1024x1536",
             }
             openai_size = size_map.get(ar, "1024x1024")
-            logger.info(f"Attempting OpenAI image generation with {model_name} (size={openai_size}, ar={ar})...")
+            logger.info(f"Attempting OpenAI image generation with {model_name} (size={openai_size}, ar={ar}, quality={resolved_quality})...")
 
             if pil_refs and len(pil_refs) > 0:
                 try:
@@ -517,7 +519,7 @@ class ImageGenerator:
                     )
                     logger.info(
                         f"Attempting OpenAI image edit with {len(ref_payloads)} pinned reference image(s) "
-                        f"({model_name}, size={openai_size}, ar={ar})..."
+                        f"({model_name}, size={openai_size}, ar={ar}, quality={resolved_quality})..."
                     )
                     try:
                         res = await provider.edit_image(
@@ -525,7 +527,7 @@ class ImageGenerator:
                             prompt=edit_prompt,
                             size=openai_size,
                             model=model_name,
-                            quality="low",
+                            quality=resolved_quality,
                         )
                     except Exception as multi_err:
                         if len(ref_payloads) > 1:
@@ -535,7 +537,7 @@ class ImageGenerator:
                                 prompt=edit_prompt,
                                 size=openai_size,
                                 model=model_name,
-                                quality="low",
+                                quality=resolved_quality,
                             )
                         else:
                             raise multi_err
@@ -545,14 +547,14 @@ class ImageGenerator:
                         prompt=prompt,
                         size=openai_size,
                         model=model_name,
-                        quality="low",
+                        quality=resolved_quality,
                     )
             else:
                 res = await provider.generate_image(
                     prompt=prompt,
                     size=openai_size,
                     model=model_name,
-                    quality="low",
+                    quality=resolved_quality,
                 )
 
             # Check for base64 image
@@ -653,37 +655,15 @@ class ImageGenerator:
 
 
     async def generate(
-
-
-
         self,
-
-
-
         prompt: str,
-
-
-
         product_image: str | None = None,
-
-
-
         seed: int = 42,
-
-
-
         scene_idx: int = 0,
-
-
-
         aspect_ratio: str = "1:1",
-
-
-
-        pil_refs: Optional[List[Image.Image]] = None
-
-
-
+        pil_refs: Optional[List[Image.Image]] = None,
+        quality: str = "low",
+        pre_engineered: bool = False,
     ) -> Dict[str, Any]:
 
 
@@ -780,79 +760,39 @@ class ImageGenerator:
 
 
 
-        # 2. Build strictly photorealistic prompt with authentic Indian ethnicity for human/scene images
-
-
-
-        filtered_prompt = clean_prompt
-        non_photo_styles = ["cartoon", "anime", "illustration", "drawing", "sketch", "painting", "vector", "3d render", "cgi", "flat design", "minimalist graphic", "poster"]
-        requests_stylized = any(s in clean_prompt.lower() for s in non_photo_styles)
-
-
-
-
-
-
-
-        human_terms = [
-
-
-
-            "woman", "women", "girl", "girls", "man", "men", "boy", "boys", "people", "person",
-
-
-
-            "model", "face", "portrait", "bride", "groom", "couple", "holi", "diwali", "festiv",
-
-
-
-            "celebrat", "saree", "lehenga", "kurta", "sherwani", "ethnic", "fashion"
-
-
-
-        ]
-
-
-
-        is_human_scene = any(k in filtered_prompt.lower() for k in human_terms)
-
-
-
-
-
-
-
-        if is_human_scene and not requests_stylized and "indian" not in clean_prompt.lower():
-            indian_ethnicity_clause = ", natural South Asian / Indian features and warm skin tone"
+        if pre_engineered:
+            final_prompt = clean_prompt[:3000].strip()
         else:
-            indian_ethnicity_clause = ""
-        anti_east_asian = ""
+            # 2. Build strictly photorealistic prompt with authentic Indian ethnicity for human/scene images
+            filtered_prompt = clean_prompt
+            non_photo_styles = ["cartoon", "anime", "illustration", "drawing", "sketch", "painting", "vector", "3d render", "cgi", "flat design", "minimalist graphic", "poster"]
+            requests_stylized = any(s in clean_prompt.lower() for s in non_photo_styles)
 
+            human_terms = [
+                "woman", "women", "girl", "girls", "man", "men", "boy", "boys", "people", "person",
+                "model", "face", "portrait", "bride", "groom", "couple", "holi", "diwali", "festiv",
+                "celebrat", "saree", "lehenga", "kurta", "sherwani", "ethnic", "fashion"
+            ]
+            is_human_scene = any(k in filtered_prompt.lower() for k in human_terms)
 
+            if is_human_scene and not requests_stylized and "indian" not in clean_prompt.lower():
+                indian_ethnicity_clause = ", natural South Asian / Indian features and warm skin tone"
+            else:
+                indian_ethnicity_clause = ""
 
+            if requests_stylized:
+                realistic_photo_prompt = (
+                    f"{filtered_prompt.strip()}{indian_ethnicity_clause}, "
+                    f"{orientation_str}, crisp clean artwork, high detail, no watermark"
+                )
+            else:
+                realistic_photo_prompt = (
+                    f"{filtered_prompt.strip()}{indian_ethnicity_clause}, "
+                    f"high-resolution commercial studio quality, balanced natural lighting, crisp textures, "
+                    f"{orientation_str}, no watermark"
+                )
 
-
-
-
-        if requests_stylized:
-            realistic_photo_prompt = (
-                f"{filtered_prompt.strip()}{indian_ethnicity_clause}, "
-                f"{orientation_str}, crisp clean artwork, high detail, no watermark"
-            )
-        else:
-            realistic_photo_prompt = (
-                f"{filtered_prompt.strip()}{indian_ethnicity_clause}, "
-                f"high-resolution commercial studio quality, balanced natural lighting, crisp textures, "
-                f"{orientation_str}, no watermark"
-            )
-
-        final_prompt = realistic_photo_prompt[:3000].strip()
-
-
-
-
-
-
+            final_prompt = realistic_photo_prompt[:3000].strip()
 
         # 3. Attempt OpenAI Direct Generation (gpt-image-2)
         try:
@@ -860,7 +800,8 @@ class ImageGenerator:
                 prompt=final_prompt,
                 pil_refs=pil_refs,
                 local_path=local_path,
-                aspect_ratio=ar
+                aspect_ratio=ar,
+                quality=quality,
             )
             if openai_result_path and os.path.exists(openai_result_path):
                 public_url = settings.get_public_url(f"/uploads/temp/{local_filename}")
