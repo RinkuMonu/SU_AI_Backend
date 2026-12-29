@@ -590,7 +590,19 @@ async def generate_festival_asset_video(
 
     fallback_img = reel_content.get("image_url") or get_festival_image_url(fest_name)
     local_img_path = _resolve_local_upload_path(fallback_img)
-    visual_input = raw_video_url or (str(local_img_path) if local_img_path else fallback_img)
+    resolved_local_str = str(local_img_path) if local_img_path else None
+    if local_img_path and not raw_video_url:
+        try:
+            from PIL import Image
+            with Image.open(local_img_path) as im:
+                if (im.format or "").upper() not in ("JPEG", "PNG"):
+                    os.makedirs("uploads/temp", exist_ok=True)
+                    jpg_path = os.path.join("uploads", "temp", f"fest_{local_img_path.stem}.jpg")
+                    im.convert("RGB").save(jpg_path, format="JPEG", quality=92)
+                    resolved_local_str = jpg_path
+        except Exception as img_conv_err:
+            logger.warning(f"Festival image conversion notice: {img_conv_err}")
+    visual_input = raw_video_url or resolved_local_str or fallback_img
 
     final_video_url = raw_video_url
     try:

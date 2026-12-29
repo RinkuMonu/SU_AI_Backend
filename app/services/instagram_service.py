@@ -355,7 +355,7 @@ class InstagramService:
 
     @staticmethod
     def ensure_public_media_url(media_url: Optional[str], fallback: Optional[str] = None) -> str:
-        """Convert localhost or relative media paths into a publicly accessible URL for Meta Graph API."""
+        """Convert localhost, stale-host local uploads, or relative paths into a publicly accessible URL."""
         url = (media_url or "").strip()
         if not url:
             return fallback or ""
@@ -366,6 +366,13 @@ class InstagramService:
             if frontend_public and "localhost" not in frontend_public and "127.0.0.1" not in frontend_public:
                 return f"{frontend_public}{url}"
             return settings.get_public_url(url)
+
+        if backend_public and "localhost" not in backend_public and "127.0.0.1" not in backend_public:
+            rel_path = urllib.parse.urlparse(url).path if url.startswith(("http://", "https://")) else url
+            if rel_path.startswith("/uploads/"):
+                from app.services.facebook_service import _resolve_local_upload_path
+                if _resolve_local_upload_path(rel_path):
+                    return f"{backend_public}{rel_path}"
 
         if "127.0.0.1" in url or "localhost" in url:
             if backend_public and "localhost" not in backend_public and "127.0.0.1" not in backend_public:
