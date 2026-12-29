@@ -353,6 +353,30 @@ class InstagramService:
             return f"{backend_url}/api/instagram/callback"
         return "http://localhost:8000/api/instagram/callback"
 
+    @staticmethod
+    def ensure_public_media_url(media_url: Optional[str], fallback: Optional[str] = None) -> str:
+        """Convert localhost or relative media paths into a publicly accessible URL for Meta Graph API."""
+        url = (media_url or "").strip()
+        if not url:
+            return fallback or ""
+        backend_public = (getattr(settings, "BACKEND_URL", "") or "").strip().rstrip("/")
+        frontend_public = (getattr(settings, "FRONTEND_URL", "") or "").strip().rstrip("/")
+
+        if url.startswith("/images/"):
+            if frontend_public and "localhost" not in frontend_public and "127.0.0.1" not in frontend_public:
+                return f"{frontend_public}{url}"
+            return settings.get_public_url(url)
+
+        if "127.0.0.1" in url or "localhost" in url:
+            if backend_public and "localhost" not in backend_public and "127.0.0.1" not in backend_public:
+                return re.sub(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?", backend_public, url)
+            return url
+        if not url.startswith(("http://", "https://")):
+            if backend_public and "localhost" not in backend_public and "127.0.0.1" not in backend_public:
+                return f"{backend_public}{url if url.startswith('/') else '/' + url}"
+            return settings.get_public_url(url)
+        return url
+
     @classmethod
     def get_authorization_url(cls, state: str, custom_scopes: list = None, force_facebook_dialog: bool = False) -> str:
         """
@@ -1201,9 +1225,10 @@ class InstagramService:
             except Exception as res_err:
                 logger.warning(f"Could not auto-resolve Instagram ID in create_reel_container: {res_err}")
 
+        effective_video_url = InstagramService.ensure_public_media_url(video_url)
         url = InstagramService.get_graph_url(f"{effective_ig_id}/media", effective_token)
         payload = {
-            "video_url": video_url,
+            "video_url": effective_video_url,
             "caption": caption,
             "media_type": "REELS",
             "share_to_feed": str(share_to_feed).lower(),
@@ -1227,7 +1252,7 @@ class InstagramService:
                         if resolved_id and resolved_id != effective_ig_id and resolved_id.startswith("1784"):
                             retry_url = InstagramService.get_graph_url(f"{resolved_id}/media", resolved_tok or effective_token)
                             retry_payload = {
-                                "video_url": video_url,
+                                "video_url": effective_video_url,
                                 "caption": caption,
                                 "media_type": "REELS",
                                 "share_to_feed": str(share_to_feed).lower(),
@@ -1672,14 +1697,10 @@ class InstagramService:
             )
 
         # Ensure image URL is fully qualified and publicly accessible
-        effective_image_url = image_url
-        if not effective_image_url:
-            effective_image_url = "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=1080&q=80"
-        elif "127.0.0.1" in effective_image_url or "localhost" in effective_image_url:
-            backend_public = settings.BACKEND_URL or "https://untapped-petite-shallot.ngrok-free.dev"
-            effective_image_url = re.sub(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?", backend_public.rstrip("/"), effective_image_url)
-        elif not (effective_image_url.startswith("http://") or effective_image_url.startswith("https://")):
-            effective_image_url = settings.get_public_url(effective_image_url)
+        effective_image_url = InstagramService.ensure_public_media_url(
+            image_url,
+            fallback="https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=1080&q=80",
+        )
 
         # Check if local /uploads file exists on disk, fallback if missing
         if "/uploads/" in effective_image_url:

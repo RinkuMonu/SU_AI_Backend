@@ -127,7 +127,11 @@ async def instagram_connect(
             if getattr(settings, "FACEBOOK_SCOPES", None)
             else FACEBOOK_LOGIN_PERMISSIONS
         )
-        auth_url = FacebookService.get_authorization_url(state=state, custom_scopes=fb_scopes)
+        auth_url = FacebookService.get_authorization_url(
+            state=state,
+            custom_scopes=fb_scopes,
+            config_id=getattr(settings, "FACEBOOK_IG_CONFIG_ID", None),
+        )
         return InstagramConnectResponse(
             authorization_url=auth_url,
             scopes=fb_scopes,

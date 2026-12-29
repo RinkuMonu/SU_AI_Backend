@@ -101,10 +101,15 @@ class FacebookService:
         return not FacebookService.is_configured()
 
     @classmethod
-    def get_authorization_url(cls, state: str, custom_scopes: Optional[List[str]] = None) -> str:
+    def get_authorization_url(
+        cls,
+        state: str,
+        custom_scopes: Optional[List[str]] = None,
+        config_id: Optional[str] = None,
+    ) -> str:
         """
         Generate Facebook Login authorization URL.
-        Only valid Facebook permissions are passed (never instagram_business_*).
+        Supports Facebook Login for Business / Unified Login via `config_id` when provided.
         """
         app_id = getattr(settings, "FACEBOOK_APP_ID", None) or getattr(settings, "INSTAGRAM_APP_ID", None)
         if not app_id:
@@ -112,6 +117,17 @@ class FacebookService:
 
         redirect_uri = cls.get_redirect_uri()
         api_version = getattr(settings, "FACEBOOK_API_VERSION", "v19.0")
+
+        if config_id:
+            return (
+                f"https://www.facebook.com/{api_version}/dialog/oauth"
+                f"?client_id={app_id}"
+                f"&config_id={config_id}"
+                f"&redirect_uri={redirect_uri}"
+                f"&response_type=code"
+                f"&override_default_response_type=true"
+                f"&state={state}"
+            )
 
         configured_scopes = getattr(settings, "FACEBOOK_SCOPES", None)
         if custom_scopes:
@@ -307,6 +323,124 @@ class FacebookService:
                         }
                 pages.append(page_info)
 
+            # Unified / Granular-scope fallback via debug_token when /me/accounts and /me return empty
+            if not pages_list or not linked_ig:
+                app_id = getattr(settings, "FACEBOOK_APP_ID", None) or getattr(settings, "INSTAGRAM_APP_ID", None)
+                app_secret = getattr(settings, "FACEBOOK_APP_SECRET", None) or getattr(settings, "INSTAGRAM_APP_SECRET", None)
+                if app_id and app_secret:
+                    try:
+                        dbg_res = await client.get(
+                            f"{GRAPH_API_BASE}/{api_version}/debug_token",
+                            params={
+                                "input_token": user_access_token,
+                                "access_token": f"{app_id}|{app_secret}",
+                            },
+                        )
+                        if dbg_res.status_code == 200:
+                            dbg_data = dbg_res.json().get("data") or {}
+                            granular = dbg_data.get("granular_scopes") or []
+
+                            # 1. Resolve Facebook Pages from pages_* granular_scopes if /me/accounts was empty
+                            if not pages_list:
+                                page_target_ids: List[str] = []
+                                for gs in granular:
+                                    if str(gs.get("scope", "")).startswith("pages_"):
+                                        for tid in gs.get("target_ids") or []:
+                                            if str(tid) not in page_target_ids:
+                                                page_target_ids.append(str(tid))
+                                for pid in page_target_ids:
+                                    p_res = await client.get(
+                                        f"{GRAPH_API_BASE}/{api_version}/{pid}",
+                                        params={
+                                            "fields": (
+                                                "id,name,access_token,category,"
+                                                "instagram_business_account{id,username,name,profile_picture_url,followers_count,media_count}"
+                                            ),
+                                            "access_token": user_access_token,
+                                        },
+                                    )
+                                    if p_res.status_code == 200:
+                                        p_item = p_res.json()
+                                        if p_item.get("id"):
+                                            pages_list.append(p_item)
+                                            p_ig = p_item.get("instagram_business_account")
+                                            p_tok = p_item.get("access_token") or user_access_token
+                                            pages.append({
+                                                "page_id": p_item.get("id"),
+                                                "page_name": p_item.get("name"),
+                                                "page_access_token": p_tok,
+                                                "category": p_item.get("category"),
+                                                **(
+                                                    {"instagram_business_account": {
+                                                        "id": p_ig.get("id"),
+                                                        "username": p_ig.get("username"),
+                                                        "name": p_ig.get("name"),
+                                                        "profile_picture_url": p_ig.get("profile_picture_url"),
+                                                        "followers_count": p_ig.get("followers_count"),
+                                                        "media_count": p_ig.get("media_count"),
+                                                        "account_type": p_ig.get("account_type", "BUSINESS"),
+                                                    }} if p_ig else {}
+                                                ),
+                                            })
+                                            if p_ig and not linked_ig:
+                                                linked_ig = {
+                                                    "id": p_ig.get("id"),
+                                                    "username": p_ig.get("username"),
+                                                    "name": p_ig.get("name"),
+                                                    "profile_picture_url": p_ig.get("profile_picture_url"),
+                                                    "followers_count": p_ig.get("followers_count"),
+                                                    "media_count": p_ig.get("media_count"),
+                                                    "account_type": p_ig.get("account_type", "BUSINESS"),
+                                                    "linked_page_id": p_item.get("id"),
+                                                    "linked_page_name": p_item.get("name"),
+                                                    "page_access_token": p_tok,
+                                                }
+
+                            # 2. Resolve Instagram Business Account from instagram_* granular_scopes or System User
+                            if not linked_ig:
+                                target_ids: List[str] = []
+                                for gs in granular:
+                                    if str(gs.get("scope", "")).startswith("instagram_"):
+                                        for tid in gs.get("target_ids") or []:
+                                            if str(tid) not in target_ids:
+                                                target_ids.append(str(tid))
+
+                                sys_user_id = dbg_data.get("user_id")
+                                if not target_ids and sys_user_id:
+                                    assigned_res = await client.get(
+                                        f"{GRAPH_API_BASE}/{api_version}/{sys_user_id}/assigned_instagram_accounts",
+                                        params={"access_token": user_access_token},
+                                    )
+                                    if assigned_res.status_code == 200:
+                                        for item in assigned_res.json().get("data") or []:
+                                            if item.get("id") and str(item["id"]) not in target_ids:
+                                                target_ids.append(str(item["id"]))
+
+                                for ig_id in target_ids:
+                                    ig_res = await client.get(
+                                        f"{GRAPH_API_BASE}/{api_version}/{ig_id}",
+                                        params={
+                                            "fields": "id,username,name,profile_picture_url,followers_count,media_count",
+                                            "access_token": user_access_token,
+                                        },
+                                    )
+                                    if ig_res.status_code == 200:
+                                        ig_data = ig_res.json()
+                                        if ig_data.get("id"):
+                                            linked_ig = {
+                                                "id": ig_data["id"],
+                                                "username": ig_data.get("username"),
+                                                "name": ig_data.get("name"),
+                                                "profile_picture_url": ig_data.get("profile_picture_url"),
+                                                "followers_count": ig_data.get("followers_count"),
+                                                "media_count": ig_data.get("media_count"),
+                                                "account_type": "BUSINESS",
+                                                "page_access_token": user_access_token,
+                                            }
+                                            break
+                    except Exception as ex_unified:
+                        logger.warning(f"Unified/granular debug_token resolution failed: {ex_unified}")
+
             return {
                 "pages": pages,
                 "instagram_account": linked_ig,
@@ -330,6 +464,7 @@ class FacebookService:
 
         pages = pages_data.get("pages", [])
         ig = pages_data.get("instagram_account")
+        ig_only = bool(ig and not pages)
 
         primary_page = pages[0] if pages else {}
         page_token = primary_page.get("page_access_token") or access_token
@@ -354,34 +489,38 @@ class FacebookService:
 
         business_query = {"$or": business_query_or}
 
-        business_update = {
+        business_update: Dict[str, Any] = {
             "user_id": user_id,
             "owner_id": user_id,
             "ownerId": user_id,
             "userId": user_id,
-            "fb_access_token": page_token,
-            "fb_page_access_token": page_token,
-            "fb_user_access_token": access_token,
-            "fb_access_token_encrypted": encrypted_page_token,
-            "fb_user_access_token_encrypted": encrypted_token,
-            "fb_token_expires_at": expires_at,
-            "fb_pages": [
-                {
-                    "page_id": p.get("page_id"),
-                    "page_name": p.get("page_name"),
-                    "category": p.get("category"),
-                }
-                for p in pages
-            ],
-            "fb_connected": True,
             "updated_at": now,
         }
+        if not ig_only:
+            business_update.update({
+                "fb_access_token": page_token,
+                "fb_page_access_token": page_token,
+                "fb_user_access_token": access_token,
+                "fb_access_token_encrypted": encrypted_page_token,
+                "fb_user_access_token_encrypted": encrypted_token,
+                "fb_token_expires_at": expires_at,
+                "fb_pages": [
+                    {
+                        "page_id": p.get("page_id"),
+                        "page_name": p.get("page_name"),
+                        "category": p.get("category"),
+                    }
+                    for p in pages
+                ],
+                "fb_connected": True,
+            })
 
         if primary_page.get("page_id"):
             business_update["fb_page_id"] = primary_page["page_id"]
             business_update["fb_page_name"] = primary_page.get("page_name")
 
         if ig:
+            business_update["ig_connected"] = True
             business_update["ig_account_id"] = ig.get("id")
             business_update["ig_username"] = ig.get("username")
             business_update["ig_access_token"] = ig.get("page_access_token") or access_token
@@ -395,43 +534,48 @@ class FacebookService:
         # The Facebook tokens are already securely saved on the user document below.
 
         # 2. Update users collection
-        user_doc_update = {
-            "facebook_access_token": encrypted_token,
-            "facebook_connected": True,
-            "facebook_connected_at": now,
-            "fb_page_id": primary_page.get("page_id"),
-            "fb_page_access_token": encrypted_page_token,
-        }
+        user_doc_update: Dict[str, Any] = {}
+        if not ig_only:
+            user_doc_update.update({
+                "facebook_access_token": encrypted_token,
+                "facebook_connected": True,
+                "facebook_connected_at": now,
+                "fb_page_id": primary_page.get("page_id"),
+                "fb_page_access_token": encrypted_page_token,
+            })
         if ig:
+            user_doc_update["instagram_connected"] = True
             user_doc_update["instagram_access_token"] = encrypt_token(ig.get("page_access_token") or access_token)
             user_doc_update["instagram_username"] = ig.get("username")
             user_doc_update["instagram_business_id"] = ig.get("id")
 
         oid = ObjectId(user_id) if ObjectId.is_valid(user_id) else user_id
-        await db["users"].update_one(
-            {"_id": oid},
-            {"$set": user_doc_update},
-        )
+        if user_doc_update:
+            await db["users"].update_one(
+                {"_id": oid},
+                {"$set": user_doc_update},
+            )
 
-        # 3. Sync facebook_connections collection (authoritative for social connectivity status)
-        fb_conn_doc = {
-            "user_id": user_id,
-            "platform": "facebook",
-            "fb_page_id": primary_page.get("page_id") or "",
-            "account_id": primary_page.get("page_id") or "",
-            "fb_page_name": primary_page.get("page_name") or "Facebook Page",
-            "account_name": primary_page.get("page_name") or "Facebook Page",
-            "account_type": "PAGE",
-            "encrypted_access_token": encrypted_page_token,
-            "encrypted_user_access_token": encrypted_token,
-            "connected": True,
-            "updated_at": now,
-        }
-        await db["facebook_connections"].update_one(
-            {"user_id": user_id, "platform": "facebook"},
-            {"$set": fb_conn_doc, "$setOnInsert": {"created_at": now}},
-            upsert=True,
-        )
+        # 3. Sync facebook_connections collection (only when Facebook pages/login flow ran)
+        if not ig_only:
+            fb_conn_doc = {
+                "user_id": user_id,
+                "platform": "facebook",
+                "fb_page_id": primary_page.get("page_id") or "",
+                "account_id": primary_page.get("page_id") or "",
+                "fb_page_name": primary_page.get("page_name") or "Facebook Page",
+                "account_name": primary_page.get("page_name") or "Facebook Page",
+                "account_type": "PAGE",
+                "encrypted_access_token": encrypted_page_token,
+                "encrypted_user_access_token": encrypted_token,
+                "connected": True,
+                "updated_at": now,
+            }
+            await db["facebook_connections"].update_one(
+                {"user_id": user_id, "platform": "facebook"},
+                {"$set": fb_conn_doc, "$setOnInsert": {"created_at": now}},
+                upsert=True,
+            )
 
         # 4. If Instagram business account is linked, also sync with instagram_connections
         if ig:

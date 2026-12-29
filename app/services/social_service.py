@@ -70,13 +70,23 @@ class SocialService:
             if conn_content:
                 effective_user_id = content_user_id
 
-        res = await InstagramService.publish_image(
-            db=db,
-            user_id=effective_user_id,
-            image_url=image_url,
-            caption=full_caption,
-            content_id=content_id,
-        )
+        video_url = content.get("video_url")
+        if video_url:
+            res = await InstagramService.publish_reel(
+                db=db,
+                user_id=effective_user_id,
+                video_url=video_url,
+                caption=full_caption,
+                content_id=content_id,
+            )
+        else:
+            res = await InstagramService.publish_image(
+                db=db,
+                user_id=effective_user_id,
+                image_url=image_url,
+                caption=full_caption,
+                content_id=content_id,
+            )
 
         now_utc = datetime.now(timezone.utc)
         if ObjectId.is_valid(content_id):

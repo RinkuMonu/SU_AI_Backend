@@ -138,7 +138,25 @@ class SchedulerService:
                                     raise Exception("No image URL available for Instagram post")
                         else:
                             # Legacy flow: business-level token
-                            await social_svc.publish_to_instagram(self.db, content_id, user_id)
+                            business_id = str(item.get("business_id") or user_id)
+                            await social_svc.publish_to_instagram(self.db, business_id, content_id)
+                    elif platform == "facebook":
+                        business_id = str(item.get("business_id") or user_id)
+                        if content_id:
+                            await social_svc.publish_to_facebook(self.db, business_id, content_id)
+                        else:
+                            from app.services.facebook_service import FacebookService
+                            asset_c = item.get("asset_content") or {}
+                            await FacebookService.publish_post(
+                                db=self.db,
+                                user_id=user_id,
+                                caption=asset_c.get("caption") or item.get("caption", ""),
+                                image_url=asset_c.get("image_url") or item.get("image_url"),
+                                video_url=asset_c.get("video_url") or item.get("video_url"),
+                                business_id=item.get("business_id"),
+                            )
+                    else:
+                        raise ValueError(f"Unsupported scheduled platform: {platform}")
                         
                     # Mark success
                     await self.db["post_queue"].update_one(

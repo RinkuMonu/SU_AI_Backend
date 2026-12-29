@@ -254,9 +254,8 @@ async def facebook_callback(
         ig_account = pages_data.get("instagram_account")
         if ig_account:
             ig_id = ig_account.get("id") or ig_account.get("ig_id") or ""
-            ig_uname = ig_account.get("username") or ""
-            ig_tok = ig_account.get("page_access_token") or effective_token
-            ig_param = f"&instagram_connected=true&ig_account_id={ig_id}&ig_username={ig_uname}&ig_access_token={ig_tok}&access_token={ig_tok}"
+            ig_uname = urllib.parse.quote(str(ig_account.get("username") or ""))
+            ig_param = f"&instagram_connected=true&ig_account_id={ig_id}&ig_username={ig_uname}"
         else:
             ig_param = ""
 
