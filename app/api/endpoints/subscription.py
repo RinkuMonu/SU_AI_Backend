@@ -13,7 +13,7 @@ from app.schemas.payment import (
     TestPlanResetResponse,
 )
 from app.schemas.billing_onboarding import PlanOnboardingStatusResponse
-from app.core.billing_config import PLANS, BILLING_CYCLES, get_formatted_plans, calculate_plan_gst
+from app.core.billing_config import PLANS, BILLING_CYCLES, FEATURE_PRICING, get_formatted_plans, calculate_plan_gst
 
 router = APIRouter(
     prefix="/subscription",
@@ -108,6 +108,10 @@ async def get_my_subscription(
     sub["usage"] = usage
     plan_id = sub.get("plan_id", "FREE")
     sub["plan_details"] = PLANS.get(plan_id) or (PLANS.get("GROWTH") if plan_id == "PRO" else PLANS.get("FREE"))
+    sub["credit_costs"] = {
+        "ai_post": FEATURE_PRICING.get("ai_post", 20),
+        "ai_reel": FEATURE_PRICING.get("ai_reel", 40),
+    }
     
     # Check business plan onboarding completion and eligibility
     plan_status = await PlanOnboardingService.get_plan_onboarding_status(db, current_user)

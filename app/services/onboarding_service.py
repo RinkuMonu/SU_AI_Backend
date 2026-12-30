@@ -136,11 +136,7 @@ class OnboardingService:
                 user_doc.get("influencer_onboarding_completed", False) or
                 user_doc.get("onboardingCompleted", False) or
                 user_doc.get("onboarding_completed", False) or
-                str(user_doc.get("onboarding_status", "")).lower() == "completed" or
-                (
-                    user_doc.get("role") == "influencer" and
-                    int(user_doc.get("onboarding_step", 1) or 1) >= 7
-                )
+                str(user_doc.get("onboarding_status", "")).lower() == "completed"
             )
             step = int(user_doc.get("onboarding_step", 1) or 1)
             return {

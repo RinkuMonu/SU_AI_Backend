@@ -4,6 +4,7 @@ import re
 from typing import Optional, List
 from pathlib import Path
 from bson import ObjectId
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query
 
 from app.core.security import get_current_user
@@ -20,7 +21,8 @@ from app.schemas.reel import (
     ReelGenerationResponse,
     ReelJobStatus,
     EnhanceImageRequest,
-    EnhanceImageResponse
+    EnhanceImageResponse,
+    ReframeReelRequest,
 )
 from app.services.business_service import BusinessService
 from app.services.brand_service import get_brand_kit
@@ -500,6 +502,44 @@ async def generate_reel(
 # ============================================================================
 # 5. JOB STATUS, MANAGEMENT & RETRY
 # ============================================================================
+
+@router.post("/reframe-reel")
+async def reframe_reel_aspect_ratio(
+    request: ReframeReelRequest,
+    current_user=Depends(get_current_user),
+):
+    """
+    Fast FFmpeg reframing (<10-15s) of an existing generated reel video to 9:16, 1:1, or 16:9
+    without regenerating AI clips or charging extra credits.
+    """
+    from app.ai.video.composer import VideoComposer
+
+    try:
+        result = await VideoComposer().reframe_reel(
+            video_url=request.video_url,
+            target_aspect_ratio=request.target_aspect_ratio,
+        )
+        if request.job_id and ObjectId.is_valid(request.job_id):
+            db = get_database()
+            user_id = str(current_user["id"])
+            await db["reel_jobs"].update_one(
+                {"_id": ObjectId(request.job_id), "user_id": user_id},
+                {
+                    "$set": {
+                        "video_url": result["video_url"],
+                        "aspect_ratio": result["aspect_ratio"],
+                        "updated_at": datetime.now(timezone.utc),
+                    }
+                },
+            )
+        return {"success": True, "data": result}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except FileNotFoundError as fnf:
+        raise HTTPException(status_code=404, detail=str(fnf))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to reframe reel: {exc}")
+
 
 @router.get("/reel/{job_id}/status", response_model=ReelJobStatus)
 async def get_reel_status(

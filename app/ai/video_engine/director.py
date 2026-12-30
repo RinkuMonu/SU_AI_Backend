@@ -42,15 +42,59 @@ NON-NEGOTIABLE PRODUCTION RULES:
    - Put creative choices (fictional influencer, modern boutique lighting, camera style) in `creative_assumptions`.
    - NEVER invent unverified prices, currency figures, % discounts, street addresses, phone numbers, certifications, or customer reviews.
 
-6. MULTI-CHARACTER DIALOGUE VOICES vs FEMALE NARRATOR:
+6. USER SETTING & ACTION OVERRIDE (CRITICAL):
+   - If `User Prompt / Instruction` mentions a specific setting, action, or mood (e.g., "mart", "supermarket", "mall", "shoppers/influencers buying products", "gym", "office", "street market"), EVERY scene MUST take place in THAT requested setting — DO NOT force a conflicting Brand Kit `business_category` (e.g., "salon")! Blend only Brand Name & natural atmosphere smoothly.
+   - Make the creative direction visually impressive, high-energy, scroll-stopping, and benefit-focused while staying 100% truthful to user facts.
+   - NEVER include `#HEX` color codes (like `#BE32FF`), font names, pixel sizes, or prompt metadata inside `ai_video_prompt` or `master_ai_video_prompt` — AI video generators render raw hex strings as ugly text on screen!
+
+7. MULTI-CHARACTER DIALOGUE VOICES vs FEMALE NARRATOR:
    - Assign `speaker_id`, `speaker_name`, `speaker_role` ("character" | "narrator"), `speaker_gender` ("female" | "male"), and `voice_style` on EVERY scene.
    - WHEN CHARACTERS / INFLUENCERS APPEAR: Write first-person spoken dialogue (`voiceover`) as the characters themselves talking — NEVER a third-person documentary narrator, and NEVER put character name labels like "Riya:" or "Aarav:" inside `voiceover` or `tts_text`! Give each character scene a SINGLE speaker with contrasting `speaker_id` & `speaker_gender` (`char_1` female, `char_2` male).
    - WHEN NO CHARACTERS APPEAR (product showcase / brand image reel / pure story): Use `speaker_role="narrator"`, `speaker_id="storyteller"`, `speaker_gender="female"`, `voice_style="warm_storyteller"` so an automatic professional FEMALE EdgeTTS narrator promotes the brand.
    - `tts_text` PRONUNCIATION FIELD: When `Spoken Language` is Hinglish or Hindi, also output `tts_text` for each scene written in **natural Devanagari Hindi mixed with original English/Brand words**. Keep pure English `tts_text` identical to `voiceover`.
-   - STRICT SCENE TIMING (FULL REEL COVERAGE): When `Voiceover Enabled=true`, EVERY SINGLE SCENE (Scene 1 through the final scene) MUST have non-empty spoken `voiceover` and `tts_text` — NEVER leave trailing scenes empty! Target ~2.4 to 2.7 spoken words per second in EVERY scene (e.g. a 7s scene = 17-19 words, an 8s scene = 19-22 words, a 10s scene = 24-27 words) so narration/dialogue flows naturally all the way to the very end of the reel without stopping early. Empty strings only if narration is disabled.
-   - Keep `ai_video_prompt` detailed English visual/cinematic direction with ZERO random embedded text.
+   - STRICT SCENE TIMING (ZERO CUTOFF, FULL REEL COVERAGE): When `Voiceover Enabled=true`, EVERY SINGLE SCENE (Scene 1 through the final scene) MUST have non-empty spoken `voiceover` and `tts_text` — NEVER leave trailing scenes empty AND NEVER overwrite a scene! Keep EACH scene strictly within **2.0 to 2.2 spoken words per second** (e.g., a 5s scene = 9-11 words MAX, 6s scene = 11-13 words MAX, 8s scene = 16-18 words MAX) so every sentence finishes cleanly with natural breathing room before the next scene cut. Empty strings only if narration is disabled.
+   - Keep `ai_video_prompt` detailed English visual/cinematic direction with ZERO random embedded text or hex color codes.
 
 Return ONLY valid JSON matching the requested schema."""
+
+
+_HEX_COLOR_PATTERN = re.compile(r"#(?:[0-9A-Fa-f]{3,8})\b")
+
+
+def _strip_hex_codes(text: Optional[str]) -> str:
+    if not text:
+        return ""
+    cleaned = re.sub(r"Theme:\s*#[0-9A-Fa-f\-]+(?:\s*\|\s*)?", "", str(text), flags=re.IGNORECASE)
+    cleaned = _HEX_COLOR_PATTERN.sub("", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" |,-")
+    return cleaned
+
+
+def _trim_voiceover_to_budget(text: Optional[str], max_words: int) -> str:
+    """Caps voiceover length cleanly at sentence/clause boundaries so EdgeTTS never cuts off mid-sentence."""
+    raw = (text or "").strip()
+    if not raw or max_words <= 0:
+        return raw
+    words = raw.split()
+    if len(words) <= max_words:
+        return raw
+    clauses = [c.strip() for c in re.split(r"(?<=[.!?।,])\s+", raw) if c.strip()]
+    kept: List[str] = []
+    wc = 0
+    for cl in clauses:
+        cl_w = len(cl.split())
+        if wc + cl_w <= max_words or not kept:
+            kept.append(cl)
+            wc += cl_w
+        else:
+            break
+    joined = " ".join(kept).strip()
+    if len(joined.split()) <= max_words:
+        return joined.rstrip(",") + ("." if joined[-1] not in ".!?।" else "")
+    trimmed = " ".join(words[:max_words]).rstrip(",;:-—")
+    if trimmed and trimmed[-1] not in ".!?।":
+        trimmed += "."
+    return trimmed
 
 
 _FABRICATED_CLAIM_PATTERNS = (
@@ -230,7 +274,7 @@ class VideoDirector:
         )
         rec_scenes = max_ai_scenes
 
-        vo_word_budget = 0 if not voiceover_enabled else max(18, int(round(target_dur * 2.5)))
+        vo_word_budget = 0 if not voiceover_enabled else max(14, int(round(target_dur * 2.15)))
         allowed_facts_text = " ".join(
             str(x) for x in [
                 raw_user_prompt, prod_name, prod_desc, prod_price, offer,
@@ -248,15 +292,13 @@ class VideoDirector:
 
         brand_ctx = {}
         if has_bk:
+            clean_style = _strip_hex_codes(brand.get("visual_style") or brand.get("social_style"))
             brand_ctx = {
                 k: v for k, v in {
                     "brand_name": brand.get("brand_name") or brand.get("business_name"),
                     "tagline": brand.get("tagline"),
-                    "primary_color": brand.get("primary_color"),
-                    "secondary_color": brand.get("secondary_color"),
-                    "accent_color": brand.get("accent_color"),
                     "tone": brand.get("brand_voice") or brand.get("tone"),
-                    "style": brand.get("visual_style") or brand.get("social_style"),
+                    "style": clean_style or None,
                 }.items() if v
             }
 
@@ -317,7 +359,9 @@ USER & BUSINESS INPUTS:
 - {hybrid_directive}
 - {influencer_directive}
 - {voice_directive}
-- Uploaded / Pinned Images Count: {uploaded_image_count} (if > 0, animate these uploaded brand/product images into genuine AI video using `scene_classification='AI_IMAGE_TO_VIDEO'` and `use_product_reference_for_video=true`!)
+- Uploaded / Pinned Images Count: {uploaded_image_count} (if > 0, incorporate the user's real product/brand photos into an `AI_IMAGE_TO_VIDEO` showcase scene with `use_product_reference_for_video=true`! Still keep total scenes STRICTLY = {rec_scenes} — NEVER split into 2s micro-scenes!)
+- USER SETTING & CREATIVE RULE: Follow the exact environment/action in `User Prompt / Instruction` (e.g. "mart", "supermarket", "influencers buying together") OVER any conflicting Brand Kit category, and elevate the storytelling with compelling product benefits so the reel feels executive-grade and impressive.
+- VOICEOVER PACING RULE: Keep EACH scene's `voiceover` strictly `<= int(duration_seconds * 2.15)` words (e.g. 5s <= 11 words) so sentences finish naturally with ZERO mid-sentence cutoffs. Never output `#HEX` color codes anywhere inside `ai_video_prompt` or `master_ai_video_prompt`.
 - Festival Theme: "{festival_theme}"
 - Spoken Language: {effective_lang}
 - Tone: {tone}
@@ -576,8 +620,9 @@ RETURN STRICT JSON:
                     )[:900]
             if not sc.ai_video_prompt:
                 sc.ai_video_prompt = plan.master_ai_video_prompt or sc.visual or f"Cinematic commercial video of {plan.title}"
+            sc.ai_video_prompt = _strip_hex_codes(sc.ai_video_prompt)
             if "no subtitles" not in sc.ai_video_prompt.lower() and "no text" not in sc.ai_video_prompt.lower():
-                sc.ai_video_prompt = f"{sc.ai_video_prompt.rstrip('.')}, clean frame with no subtitles or captions"[:900]
+                sc.ai_video_prompt = f"{sc.ai_video_prompt.rstrip('.')}, clean frame with no subtitles, no text, no hex codes"[:900]
 
         # Normalize ALL scene durations cleanly inside [4, 10] summing to exact target_dur
         min_d = 4 if target_dur >= len(scenes) * 4 else max(2, target_dur // len(scenes))
@@ -597,6 +642,18 @@ RETURN STRICT JSON:
             pos += 1
         for sc, dur in zip(scenes, scaled):
             sc.duration_seconds = dur
+            if voiceover_enabled and sc.voiceover:
+                max_sc_words = max(8, int(round(dur * 2.25)))
+                trimmed_vo = _trim_voiceover_to_budget(sc.voiceover, max_sc_words)
+                if trimmed_vo != sc.voiceover:
+                    sc.voiceover = trimmed_vo
+                    if sc.tts_text:
+                        sc.tts_text = _trim_voiceover_to_budget(sc.tts_text, max_sc_words)
+                elif sc.tts_text:
+                    sc.tts_text = _trim_voiceover_to_budget(sc.tts_text, max_sc_words)
+
+        if plan.master_ai_video_prompt:
+            plan.master_ai_video_prompt = _strip_hex_codes(plan.master_ai_video_prompt)
 
         final_ai_s = sum(s.duration_seconds for s in scenes)
         final_ff_s = 0

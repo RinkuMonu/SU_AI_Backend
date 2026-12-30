@@ -14,7 +14,7 @@ from app.schemas.influencer_onboarding import (
     OnboardingCompleteResponse,
 )
 
-USERNAME_REGEX = re.compile(r"^[a-zA-Z0-9_]{3,30}$")
+USERNAME_REGEX = re.compile(r"^[a-zA-Z0-9._]{3,30}$")
 RESERVED_USERNAMES = {
     "admin", "root", "system", "help", "support", "dashboard", "creator", "influencer",
     "business", "settings", "profile", "explore", "discover", "api", "auth", "login",
@@ -256,9 +256,12 @@ class InfluencerOnboardingService:
 
         def _merge_platform(field_name: str, new_val):
             current = dict(existing_socials.get(field_name) or _default_platform_item())
+            was_verified = bool(current.get("verified"))
             if new_val is not None:
                 dumped = new_val.model_dump(exclude_unset=True)
+                dumped.pop("verified", None)  # Only OAuth verification can mark verified=True
                 current.update(dumped)
+            current["verified"] = was_verified
             return current
 
         socials_payload = {
@@ -361,6 +364,20 @@ class InfluencerOnboardingService:
             )
 
         final_profile = await InfluencerOnboardingRepository.finalize_onboarding(user_id)
+        # Ensure new creators still see ₹199 payment gate unless already paid
+        from app.core.database import get_database
+        from bson import ObjectId
+        db = get_database()
+        u_oid = ObjectId(user_id) if ObjectId.is_valid(user_id) else None
+        if u_oid:
+            await db["users"].update_one(
+                {"_id": u_oid, "onboarding_payment_status": {"$ne": "paid"}},
+                {"$set": {"onboarding_payment_status": "unpaid"}},
+            )
+        await db["influencer_profiles"].update_one(
+            {"user_id": str(user_id), "onboarding_payment_status": {"$ne": "paid"}},
+            {"$set": {"onboarding_payment_status": "unpaid"}},
+        )
         return OnboardingCompleteResponse(
             message="Influencer creator onboarding completed successfully! Welcome to DhandaGrow AI.",
             redirect_url="/influencer",

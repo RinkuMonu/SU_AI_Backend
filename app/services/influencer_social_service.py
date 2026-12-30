@@ -192,19 +192,32 @@ class InfluencerSocialService:
         user_id_str = str(user_id)
         now = datetime.now(timezone.utc)
 
-        # 1. Resolve frontend return destination
-        effective_frontend = frontend_url or settings.FRONTEND_URL or "http://localhost:3000/influencer/social-accounts"
-        if not effective_frontend.startswith("http"):
-            effective_frontend = f"http://localhost:3000{effective_frontend}"
+        # 1. Resolve & validate frontend return destination (block open redirects)
+        default_front_base = (settings.FRONTEND_URL or "http://localhost:3000").rstrip("/")
+        default_front = f"{default_front_base}/influencer/social-accounts"
+        candidate_front = (frontend_url or "").strip()
+        if candidate_front.startswith("/"):
+            effective_frontend = f"{default_front_base}{candidate_front}"
+        elif candidate_front.startswith(("http://localhost:", "http://127.0.0.1:", "https://dhandagrow.com", "https://www.dhandagrow.com")) or (settings.FRONTEND_URL and candidate_front.startswith(settings.FRONTEND_URL.rstrip("/"))):
+            effective_frontend = candidate_front
+        else:
+            effective_frontend = default_front
 
-        # 2. Generate and store state token
+        # 2. Generate and store state token (along with exact OAuth redirect_uri)
         state = secrets.token_urlsafe(32)
+        backend_base = (getattr(settings, "BACKEND_URL", None) or "http://127.0.0.1:8000").rstrip("/")
+        callback_redirect_uri = (
+            f"{backend_base}/api/v1/influencer/social/callback/{norm_platform}"
+            if norm_platform == SocialPlatform.LINKEDIN
+            else None
+        )
         oauth_states_col = db["influencer_social_oauth_states"]
         await oauth_states_col.insert_one({
             "state": state,
             "user_id": user_id_str,
             "platform": norm_platform,
             "frontend_url": effective_frontend,
+            "redirect_uri": callback_redirect_uri,
             "status": ConnectionStatus.PENDING,
             "created_at": now,
         })
@@ -255,7 +268,10 @@ class InfluencerSocialService:
         elif norm_platform == SocialPlatform.LINKEDIN:
             is_conf = LinkedInService.is_configured()
             if is_conf:
-                auth_url = LinkedInService.get_authorization_url(state=state)
+                auth_url = LinkedInService.get_authorization_url(
+                    state=state,
+                    redirect_uri=callback_redirect_uri,
+                )
             else:
                 message = "LinkedIn OAuth credentials (LINKEDIN_CLIENT_ID/LINKEDIN_CLIENT_SECRET) are not configured."
                 if LinkedInService.is_demo_mode():
@@ -295,10 +311,21 @@ class InfluencerSocialService:
         connections_col = db["influencer_social_connections"]
         oauth_states_col = db["influencer_social_oauth_states"]
 
-        # 1. State token validation
+        # 1. State token validation (CSRF protection)
         state_doc = None
         if state:
             state_doc = await oauth_states_col.find_one_and_delete({"state": state})
+            if state_doc and user_id_override and str(state_doc.get("user_id")) != str(user_id_override):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="OAuth CSRF state does not match authenticated user.",
+                )
+
+        if not user_id_override and not state_doc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired OAuth CSRF state.",
+            )
 
         user_id = (state_doc and state_doc.get("user_id")) or user_id_override
         if not user_id:
@@ -340,8 +367,14 @@ class InfluencerSocialService:
         token_expires_at: Optional[datetime] = None
 
         # 3. Exchange code & fetch verified profile
-        # Check for mock / simulated test code
-        is_mock_code = (
+        # Allow mock test codes ONLY outside strict production or when provider demo mode is enabled
+        demo_allowed = (
+            getattr(settings, "ENVIRONMENT", "development") != "production"
+            or (norm_platform == SocialPlatform.INSTAGRAM and InstagramService.is_demo_mode())
+            or (norm_platform == SocialPlatform.FACEBOOK and FacebookService.is_demo_mode())
+            or (norm_platform == SocialPlatform.LINKEDIN and LinkedInService.is_demo_mode())
+        )
+        is_mock_code = demo_allowed and (
             code.startswith("mock_") or
             code.startswith("test_") or
             code == "demo_code" or
@@ -382,11 +415,25 @@ class InfluencerSocialService:
                 token_data = await FacebookService.exchange_code_for_token(code)
                 access_token = token_data.get("access_token", "")
                 profile_data = await FacebookService.get_facebook_pages_and_instagram(access_token)
-                user_info = profile_data.get("user_info", {})
-                platform_account_id = str(user_info.get("id", ""))
-                platform_username = user_info.get("name") or f"fb_user_{platform_account_id[-4:]}"
-                display_name = user_info.get("name")
-                profile_url = f"https://facebook.com/{platform_account_id}" if platform_account_id else None
+                pages = profile_data.get("pages") or []
+                api_ver = getattr(settings, "FACEBOOK_API_VERSION", "v19.0") or "v19.0"
+                me_info: Dict[str, Any] = {}
+                try:
+                    import httpx
+                    async with httpx.AsyncClient(timeout=15) as hc:
+                        me_res = await hc.get(
+                            f"https://graph.facebook.com/{api_ver}/me",
+                            params={"fields": "id,name,link", "access_token": access_token},
+                        )
+                        if me_res.status_code == 200:
+                            me_info = me_res.json() or {}
+                except Exception:
+                    pass
+                first_page = pages[0] if pages else {}
+                platform_account_id = str(me_info.get("id") or first_page.get("id") or "")
+                platform_username = me_info.get("name") or first_page.get("name") or (f"fb_user_{platform_account_id[-4:]}" if platform_account_id else "facebook_creator")
+                display_name = me_info.get("name") or first_page.get("name") or platform_username
+                profile_url = me_info.get("link") or (f"https://facebook.com/{platform_account_id}" if platform_account_id else None)
                 exp_seconds = token_data.get("expires_in", 5184000)
                 token_expires_at = now + timedelta(seconds=exp_seconds)
             except HTTPException:
@@ -400,7 +447,8 @@ class InfluencerSocialService:
 
         elif norm_platform == SocialPlatform.LINKEDIN:
             try:
-                token_data = await LinkedInService.exchange_code_for_token(code)
+                saved_redirect = (state_doc and state_doc.get("redirect_uri")) or None
+                token_data = await LinkedInService.exchange_code_for_token(code, redirect_uri=saved_redirect)
                 access_token = token_data.get("access_token", "")
                 profile = await LinkedInService.get_linkedin_profile(access_token)
                 platform_account_id = str(profile.get("sub") or profile.get("id", ""))
@@ -525,6 +573,7 @@ class InfluencerSocialService:
             {"$set": {
                 f"social_accounts.{norm_platform}.connected": False,
                 f"social_accounts.{norm_platform}.verified": False,
+                f"social_accounts.{norm_platform}.verification_status": "unverified",
                 "updated_at": now,
             }}
         )

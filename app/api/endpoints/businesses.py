@@ -117,6 +117,15 @@ async def get_my_business(current_user: CurrentUser = Depends(get_current_user))
         conn = await db["linkedin_connections"].find_one({"email": user_doc["email"]})
 
     if not doc:
+        # Never auto-create a Business record until the user has actually chosen a business role
+        # (prevents brand-new role=None or influencer accounts from skipping /select-role).
+        user_role = str((user_doc.get("role") if user_doc else "") or "").strip().lower()
+        if user_role not in {"businessman", "business", "merchant", "brand", "entrepreneur", "corporate"}:
+            return {
+                "success": False,
+                "data": None,
+                "detail": "Business profile has not been initialized yet.",
+            }
         now = datetime.now(timezone.utc)
         user_name = (user_doc.get("fullName") or user_doc.get("name") or "My") if user_doc else "My"
         new_biz = {

@@ -196,7 +196,12 @@ class InfluencerService:
                 
             # Determine Pipeline Status
             pipeline_status = "Contacted" # Base status
-            if doc.get("status") == "applied":
+            raw_camp_status = str(doc.get("status") or "").lower()
+            if raw_camp_status == "accepted":
+                pipeline_status = "Accepted"
+            elif raw_camp_status == "declined":
+                pipeline_status = "Declined"
+            elif raw_camp_status in {"applied", "negotiation"}:
                 pipeline_status = "Negotiating"
                 
             # Check for application
@@ -204,8 +209,14 @@ class InfluencerService:
                 "campaign_id": doc["id"],
                 "influencer_id": doc["influencer_id"]
             })
-            if app and app.get("status") == "rejected":
-                pipeline_status = "Rejected"
+            if app:
+                app_st = str(app.get("status") or "").lower()
+                if app_st == "accepted":
+                    pipeline_status = "Accepted"
+                elif app_st == "negotiation":
+                    pipeline_status = "Negotiating"
+                elif app_st == "rejected":
+                    pipeline_status = "Rejected"
                 
             # Check for active collaboration
             collab = await db["collaborations"].find_one({

@@ -350,6 +350,10 @@ class VideoComposer:
                     lg = raw_logo.convert("RGBA")
                     lg.thumbnail((logo_sz, logo_sz), Image.Resampling.LANCZOS)
                     lw, lh = lg.size
+                    corner_r = max(4, min(lw, lh) // 5)
+                    mask = Image.new("L", (lw, lh), 0)
+                    ImageDraw.Draw(mask).rounded_rectangle([0, 0, lw - 1, lh - 1], radius=corner_r, fill=255)
+                    lg.putalpha(mask)
                     ly = (pill_h - lh) // 2
                     badge.paste(lg, (cursor_x, ly), lg)
                 cursor_x += logo_sz + gap
@@ -568,9 +572,17 @@ class VideoComposer:
 
             camera_filter = self._get_camera_motion_filter(sc_motion, frames, fps, target_w, target_h)
             is_video = bool(local_img_path) and local_img_path.lower().endswith((".mp4", ".mov", ".webm", ".mkv"))
-            fade_in_d = min(0.30, duration * 0.14)
-            fade_out_st = max(0.0, duration - fade_in_d)
+            fade_in_d = min(0.24, duration * 0.10)
+            fade_out_d = min(0.28, duration * 0.12)
+            fade_out_st = max(0.0, duration - fade_out_d)
             fade_color = ":c=white" if "flash" in sc_trans.lower() else ""
+            # Only apply fade-in on very first scene and fade-out on final scene so interior cuts NEVER flash black!
+            fade_parts = []
+            if i == 0:
+                fade_parts.append(f"fade=t=in:st=0:d={fade_in_d}{fade_color}")
+            if i == len(scenes) - 1:
+                fade_parts.append(f"fade=t=out:st={fade_out_st}:d={fade_out_d}")
+            fade_filter = ("," + ",".join(fade_parts)) if fade_parts else ""
 
             if is_video:
                 prev_cursor = video_cursors.get(local_img_path, 0.0)
@@ -584,8 +596,8 @@ class VideoComposer:
                 vf_body = (
                     f"{crop_step}scale={target_w}:{target_h}:force_original_aspect_ratio=increase:flags=lanczos,"
                     f"crop={target_w}:{target_h},setsar=1,"
-                    "eq=contrast=1.03:brightness=0.01:saturation=1.04,unsharp=3:3:0.35:3:3:0.0,"
-                    f"fade=t=in:st=0:d={fade_in_d}{fade_color},fade=t=out:st={fade_out_st}:d={fade_in_d}"
+                    "eq=contrast=1.03:brightness=0.01:saturation=1.04,unsharp=3:3:0.35:3:3:0.0"
+                    f"{fade_filter}"
                 )
                 direct_video_scenes.append({
                     "path": local_img_path,
@@ -600,8 +612,8 @@ class VideoComposer:
                 vf = (
                     f"[0:v]scale={buf_w}:{buf_h}:force_original_aspect_ratio=increase,crop={buf_w}:{buf_h},setsar=1[buf];"
                     f"[buf]{camera_filter}[mot];"
-                    "[mot]eq=contrast=1.05:brightness=0.01:saturation=1.06,unsharp=5:5:0.5:5:5:0.0,vignette=PI/4,"
-                    f"fade=t=in:st=0:d={fade_in_d}{fade_color},fade=t=out:st={fade_out_st}:d={fade_in_d},setsar=1[v]"
+                    "[mot]eq=contrast=1.05:brightness=0.01:saturation=1.06,unsharp=5:5:0.5:5:5:0.0,vignette=PI/4"
+                    f"{fade_filter},setsar=1[v]"
                 )
                 cmd_scene = [
                     ffmpeg_exe, "-y",
@@ -780,14 +792,16 @@ class VideoComposer:
                 eff_dur = max(1.0, sc_dur - ls_offset)
                 fit_tempo = 1.0
                 if act_dur > eff_dur and eff_dur > 1.2:
-                    # Keep tempo gentle (max 1.12x) so voices stay 100% natural, never rushed
-                    fit_tempo = min(1.12, max(1.0, act_dur / max(1.0, eff_dur - 0.05)))
+                    # Gentle natural speedup up to 1.22x so speech never cuts off mid-word
+                    fit_tempo = min(1.22, max(1.0, act_dur / max(1.0, eff_dur - 0.08)))
                 tempo_part = f",atempo={fit_tempo:.3f}" if fit_tempo > 1.02 else ""
+                fade_end = max(0.0, eff_dur - 0.09)
                 delay_part = f",adelay={start_ms}|{start_ms}" if start_ms > 0 else ""
                 lbl = f"va{k}"
                 track_filters.append(
                     f"[{inp_i}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo"
-                    f"{tempo_part},atrim=0:{eff_dur:.2f},highpass=f=85,equalizer=f=3000:t=q:w=1.2:g=2.0,"
+                    f"{tempo_part},atrim=0:{eff_dur:.2f},afade=t=out:st={fade_end:.2f}:d=0.08,"
+                    f"highpass=f=85,equalizer=f=3000:t=q:w=1.2:g=2.0,"
                     f"acompressor=threshold=-20dB:ratio=2.5:attack=10:release=120,volume=1.35"
                     f"{delay_part}[{lbl}]"
                 )
@@ -911,3 +925,118 @@ class VideoComposer:
 
         logger.info(f"Cinematic Reel successfully created: /{self.output_dir}/{out_filename}")
         return f"/{self.output_dir}/{out_filename}"
+
+    async def reframe_reel(
+        self,
+        video_url: str,
+        target_aspect_ratio: str = "9:16",
+    ) -> Dict[str, Any]:
+        """
+        Reframes an already-generated reel MP4 to 9:16, 1:1, 16:9, or 4:5 within ~3-10 seconds
+        using FFmpeg without re-calling any AI video generator, preserving audio bit-for-bit.
+        """
+        if not HAS_FFMPEG:
+            raise Exception("FFmpeg is not installed on the server.")
+
+        ratio_dims = {
+            "9:16": (1080, 1920),
+            "1:1": (1080, 1080),
+            "16:9": (1920, 1080),
+            "4:5": (1080, 1350),
+        }
+        ar = (target_aspect_ratio or "9:16").strip()
+        if ar not in ratio_dims:
+            raise ValueError(f"Unsupported aspect ratio '{ar}'. Choose 9:16, 1:1, 16:9, or 4:5.")
+        target_w, target_h = ratio_dims[ar]
+
+        raw_src = (video_url or "").strip()
+        if not raw_src:
+            raise ValueError("video_url is required")
+
+        temp_download: Optional[str] = None
+        if raw_src.startswith(("http://", "https://")):
+            temp_download = os.path.join(self.temp_dir, f"reframe_src_{uuid.uuid4().hex[:8]}.mp4")
+            async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as client:
+                resp = await client.get(raw_src)
+                if resp.status_code != 200:
+                    raise Exception(f"Failed to download source video ({resp.status_code})")
+                with open(temp_download, "wb") as f:
+                    f.write(resp.content)
+            src_path = temp_download
+        else:
+            src_path = raw_src.lstrip("/\\")
+            if not os.path.exists(src_path):
+                raise FileNotFoundError(f"Source video not found: {raw_src}")
+
+        ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        # Probe source dimensions quickly to see if exact crop vs cinema bokeh backdrop fits best
+        src_w, src_h = 0, 0
+        try:
+            probe = await asyncio.to_thread(
+                lambda: subprocess.run([ffmpeg_exe, "-i", src_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+            )
+            stderr_txt = probe.stderr.decode("utf-8", errors="ignore")
+            m = re.search(r"Video:.*?\b(\d{3,4})x(\d{3,4})\b", stderr_txt)
+            if m:
+                src_w, src_h = int(m.group(1)), int(m.group(2))
+        except Exception:
+            pass
+
+        in_ar = (src_w / src_h) if (src_w > 0 and src_h > 0) else 0.0
+        out_ar = target_w / target_h
+        close_aspect = bool(in_ar > 0 and abs(in_ar - out_ar) <= 0.18)
+
+        safe_tag = ar.replace(":", "x")
+        out_filename = f"reel_reframed_{safe_tag}_{uuid.uuid4().hex[:8]}.mp4"
+        out_path = os.path.join(self.output_dir, out_filename)
+
+        if close_aspect:
+            vf = (
+                f"[0:v]scale={target_w}:{target_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={target_w}:{target_h},setsar=1[v]"
+            )
+        else:
+            # Downscale background 4x before gblur so software blur finishes ~16x faster (~3-6s total!)
+            bw = max(64, (target_w // 4) & ~1)
+            bh = max(64, (target_h // 4) & ~1)
+            vf = (
+                f"[0:v]split=2[fg_src][bg_src];"
+                f"[bg_src]scale={bw}:{bh}:force_original_aspect_ratio=increase,"
+                f"crop={bw}:{bh},gblur=sigma=8,eq=brightness=-0.10:saturation=0.92,"
+                f"scale={target_w}:{target_h}:flags=bilinear,setsar=1[bg];"
+                f"[fg_src]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease:flags=lanczos,setsar=1[fg];"
+                f"[bg][fg]overlay=(W-w)/2:(H-h)/2:shortest=1[v]"
+            )
+
+        cmd = [
+            ffmpeg_exe, "-y",
+            "-i", src_path,
+            "-filter_complex", vf,
+            "-map", "[v]",
+            "-map", "0:a?",
+            "-c:v", "libx264",
+            "-preset", "ultrafast",
+            "-crf", "22",
+            "-threads", "0",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "copy",
+            "-movflags", "+faststart",
+            out_path,
+        ]
+        proc = await asyncio.to_thread(lambda: subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+        if temp_download and os.path.exists(temp_download):
+            try:
+                os.remove(temp_download)
+            except Exception:
+                pass
+        if proc.returncode != 0 or not os.path.exists(out_path):
+            err = proc.stderr.decode("utf-8", errors="ignore")
+            raise Exception(f"FFmpeg reel reframe failed: {err[:240]}")
+
+        return {
+            "video_url": f"/{self.output_dir}/{out_filename}",
+            "media_url": f"/{self.output_dir}/{out_filename}",
+            "aspect_ratio": ar,
+            "width": target_w,
+            "height": target_h,
+        }

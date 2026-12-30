@@ -1583,13 +1583,44 @@ class MarketplaceService:
         await database["hiring_requests"].update_one({"_id": hr["_id"]}, {"$set": updates})
         updated_hr = await database["hiring_requests"].find_one({"_id": hr["_id"]})
 
+        # Notifications + activity context
+        camp_title = updated_hr.get("campaign_title") or updated_hr.get("campaign_name") or "Collaboration"
+        biz_name = updated_hr.get("business_name") or "Business"
+        inf_name = updated_hr.get("influencer_name") or updated_hr.get("influencer_username") or "Creator"
+        final_budget = float(
+            updated_hr.get("agreed_budget")
+            or updated_hr.get("proposed_budget")
+            or updated_hr.get("proposed_compensation")
+            or 0.0
+        )
+
         # Sync shared record in db["collaborations"] & auto-create single chat conversation upon acceptance
         if next_status in {"ACCEPTED", "IN_PROGRESS", "COMPLETED", "CANCELLED"}:
             await cls._sync_shared_collaboration(updated_hr, database)
             updated_hr = await database["hiring_requests"].find_one({"_id": hr["_id"]})
 
         if next_status in {"ACCEPTED", "IN_PROGRESS"}:
-            await cls._ensure_collaboration_conversation(updated_hr, actor_user_id, database)
+            accept_chat_msg: Optional[str] = None
+            if next_status == "ACCEPTED":
+                budget_txt = f" (₹{final_budget:,.0f})" if final_budget > 0 else ""
+                if participant_role == "influencer":
+                    accept_chat_msg = (
+                        f"Accepted '{camp_title}'{budget_txt}: {clean_note}"
+                        if clean_note
+                        else f"I have accepted your collaboration request for '{camp_title}'{budget_txt} and I am ready to proceed."
+                    )
+                else:
+                    accept_chat_msg = (
+                        f"Approved '{camp_title}'{budget_txt}: {clean_note}"
+                        if clean_note
+                        else f"Your collaboration request for '{camp_title}'{budget_txt} has been approved! Let's coordinate deliverables here."
+                    )
+            await cls._ensure_collaboration_conversation(
+                updated_hr,
+                actor_user_id,
+                database,
+                initial_chat_message=accept_chat_msg,
+            )
             updated_hr = await database["hiring_requests"].find_one({"_id": hr["_id"]})
 
         if next_status == "ACCEPTED":
@@ -1605,18 +1636,27 @@ class MarketplaceService:
             except Exception as exc:
                 logger.warning("Auto-agreement generation skipped for %s: %s", hr["_id"], exc)
 
-        # Notifications + activity
-        camp_title = updated_hr.get("campaign_title") or updated_hr.get("campaign_name") or "Collaboration"
-        biz_name = updated_hr.get("business_name") or "Business"
-        inf_name = updated_hr.get("influencer_name") or updated_hr.get("influencer_username") or "Creator"
+        if next_status == "ACCEPTED":
+            inf_notif_title = f"Collaboration Accepted: {camp_title}"
+            inf_notif_msg = f"Collaboration with {biz_name} is accepted. Chat & agreement are now unlocked."
+            biz_notif_title = f"{inf_name} Accepted: {camp_title}"
+            biz_notif_msg = (
+                f"{inf_name} accepted your collaboration request for '{camp_title}'"
+                f"{f' (₹{final_budget:,.0f})' if final_budget > 0 else ''}. Chat & agreement are unlocked."
+            )
+        else:
+            inf_notif_title = f"Collaboration {next_status.replace('_', ' ').title()}: {camp_title}"
+            inf_notif_msg = f"Request with {biz_name} is now {next_status.replace('_', ' ')}."
+            biz_notif_title = f"Collaboration {next_status.replace('_', ' ').title()}: {camp_title}"
+            biz_notif_msg = f"Request with {inf_name} updated to {next_status.replace('_', ' ')}."
 
         await cls._emit_collaboration_notifications(
             hr_doc=updated_hr,
             event_label=next_status.lower(),
-            inf_title=f"Collaboration {next_status.replace('_', ' ').title()}: {camp_title}",
-            inf_msg=f"Request with {biz_name} is now {next_status.replace('_', ' ')}.",
-            biz_title=f"Collaboration {next_status.replace('_', ' ').title()}: {camp_title}",
-            biz_msg=f"Request with {inf_name} updated to {next_status.replace('_', ' ')}.",
+            inf_title=inf_notif_title,
+            inf_msg=inf_notif_msg,
+            biz_title=biz_notif_title,
+            biz_msg=biz_notif_msg,
             db=database,
         )
 
@@ -1739,14 +1779,9 @@ class MarketplaceService:
         hr_doc: Dict[str, Any],
         actor_user_id: str,
         database: Any,
+        initial_chat_message: Optional[str] = None,
     ) -> str:
         hr_id = str(hr_doc["_id"])
-        existing_cid = hr_doc.get("conversation_id")
-        if existing_cid and ObjectId.is_valid(str(existing_cid)):
-            conv = await database["conversations"].find_one({"_id": ObjectId(str(existing_cid))})
-            if conv:
-                return str(conv["_id"])
-
         b_uid = str(hr_doc.get("hirer_id") or "")
         if not b_uid and hr_doc.get("business_id") and ObjectId.is_valid(str(hr_doc["business_id"])):
             biz = await database["businesses"].find_one({"_id": ObjectId(str(hr_doc["business_id"]))})
@@ -1754,22 +1789,31 @@ class MarketplaceService:
                 b_uid = cls._extract_business_owner_id(biz)
         c_uid = str(hr_doc.get("influencer_user_id") or hr_doc.get("influencer_id") or "")
 
-        collab_key = str(hr_doc.get("collaboration_id") or hr_id)
-        # Reuse existing conversation linked either to hr_id or collaboration_id
-        existing_conv = await database["conversations"].find_one(
-            {"collaboration_id": {"$in": [hr_id, collab_key]}}
-        )
-        if existing_conv:
-            conv_id = str(existing_conv["_id"])
-        else:
+        conv_id: Optional[str] = None
+        existing_cid = hr_doc.get("conversation_id")
+        if existing_cid and ObjectId.is_valid(str(existing_cid)):
+            conv = await database["conversations"].find_one({"_id": ObjectId(str(existing_cid))})
+            if conv:
+                conv_id = str(conv["_id"])
+
+        if not conv_id:
+            collab_key = str(hr_doc.get("collaboration_id") or hr_id)
+            existing_conv = await database["conversations"].find_one(
+                {"collaboration_id": {"$in": [hr_id, collab_key]}}
+            )
+            if existing_conv:
+                conv_id = str(existing_conv["_id"])
+
+        if not conv_id:
             camp_title = hr_doc.get("campaign_title") or hr_doc.get("campaign_name") or "Brand Collaboration"
+            fallback_intro = None if initial_chat_message else f"Collaboration '{camp_title}' confirmed! Use this space to coordinate deliverables and timelines."
             conv = await ChatService.get_or_create_conversation(
                 current_user_id=actor_user_id if actor_user_id in {b_uid, c_uid} else b_uid,
                 business_user_id=b_uid,
                 creator_user_id=c_uid,
                 collaboration_id=hr_id,
                 campaign_id=str(hr_doc.get("campaign_id") or hr_id),
-                initial_message=f"Collaboration '{camp_title}' confirmed! Use this space to coordinate deliverables and timelines.",
+                initial_message=fallback_intro,
             )
             conv_id = str(conv["_id"])
 
@@ -1781,6 +1825,19 @@ class MarketplaceService:
             {"hiring_request_id": hr_id},
             {"$set": {"conversation_id": conv_id}},
         )
+
+        # Deliver guaranteed real chat message (persists in MongoDB, updates unread counts, broadcasts over WS)
+        if initial_chat_message and conv_id and actor_user_id in {b_uid, c_uid}:
+            try:
+                await ChatService.send_message(
+                    conversation_id=conv_id,
+                    sender_id=actor_user_id,
+                    text=initial_chat_message,
+                    message_type="text",
+                )
+            except Exception as msg_err:
+                logger.warning("Failed to dispatch acceptance chat message for %s: %s", hr_id, msg_err)
+
         return conv_id
 
     @classmethod
@@ -1835,7 +1892,7 @@ class MarketplaceService:
                 title=biz_title,
                 message=biz_msg,
                 dedupe_key=f"hr:{hr_id}:rev:{rev}:biz",
-                action_url=f"/business/collaborations/{hr_id}",
+                action_url=f"/influencers?tab=collaborations&reqId={hr_id}",
                 meta=meta,
                 db=db,
             )

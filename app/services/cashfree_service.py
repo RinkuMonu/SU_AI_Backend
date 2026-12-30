@@ -1334,10 +1334,21 @@ class CashfreeService:
             or (event_type == "PAYMENT_LINK_EVENT" and order_tx_status == "SUCCESS" and link_status in ["PAID", ""])
         )
 
-        # Activate plan if payment confirmed
+        # Activate plan or influencer onboarding gate if payment confirmed
         if is_success:
             plan_id_norm = (plan_id or "").upper().strip()
-            if plan_id_norm in PLANS:
+            if plan_id_norm == "INFLUENCER_ONBOARDING":
+                from bson import ObjectId
+                if ObjectId.is_valid(str(user_id)):
+                    await db["users"].update_one(
+                        {"_id": ObjectId(str(user_id))},
+                        {"$set": {"onboarding_payment_status": "paid", "onboarding_payment_order_id": canonical_id, "onboarding_paid_at": now, "updated_at": now}},
+                    )
+                await db["influencer_profiles"].update_one(
+                    {"user_id": str(user_id)},
+                    {"$set": {"onboarding_payment_status": "paid", "onboarding_payment_order_id": canonical_id, "onboarding_paid_at": now, "updated_at": now}},
+                )
+            elif plan_id_norm in PLANS:
                 await SubscriptionService.upgrade_plan(
                     db,
                     user_id,
@@ -1610,10 +1621,22 @@ class CashfreeService:
                             {"$set": {"status": cf_status, "updated_at": datetime.now(timezone.utc)}}
                         )
                         record["status"] = cf_status
-                    # Automatically activate plan in subscription collection
+                    # Automatically activate plan or influencer onboarding gate
                     if cf_status in ["ACTIVE", "AUTHENTICATED", "PAID", "SUCCESS"]:
                         plan_id_val = (record.get("plan_id") or "").upper().strip()
-                        if plan_id_val in PLANS:
+                        if plan_id_val == "INFLUENCER_ONBOARDING":
+                            from bson import ObjectId
+                            sync_now = datetime.now(timezone.utc)
+                            if ObjectId.is_valid(str(record["user_id"])):
+                                await db["users"].update_one(
+                                    {"_id": ObjectId(str(record["user_id"]))},
+                                    {"$set": {"onboarding_payment_status": "paid", "onboarding_payment_order_id": subscription_id, "onboarding_paid_at": sync_now, "updated_at": sync_now}},
+                                )
+                            await db["influencer_profiles"].update_one(
+                                {"user_id": str(record["user_id"])},
+                                {"$set": {"onboarding_payment_status": "paid", "onboarding_payment_order_id": subscription_id, "onboarding_paid_at": sync_now, "updated_at": sync_now}},
+                            )
+                        elif plan_id_val in PLANS:
                             await SubscriptionService.upgrade_plan(
                                 db,
                                 record["user_id"],

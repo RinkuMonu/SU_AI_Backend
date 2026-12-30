@@ -1,4 +1,5 @@
 import os
+import math
 import asyncio
 import logging
 import traceback
@@ -21,6 +22,140 @@ from app.services.video_quality_validator import VideoQualityValidator
 logger = logging.getLogger(__name__)
 
 _background_tasks = set()
+
+
+def _build_multi_product_showcase_image(
+    image_paths: list[str],
+    out_path: str,
+    aspect_ratio: str = "9:16",
+) -> Optional[str]:
+    """
+    Combines 2-5 uploaded product images into one cohesive, studio-lit shelf/grid composition
+    (no text) for AI_IMAGE_TO_VIDEO, eliminating extra 2s fragmented AI calls and cutting latency.
+    """
+    valid_paths = [str(p).lstrip("/\\") for p in (image_paths or []) if p and os.path.isfile(str(p).lstrip("/\\"))]
+    if len(valid_paths) < 2:
+        return valid_paths[0] if valid_paths else None
+    try:
+        from PIL import Image, ImageDraw, ImageFilter, ImageOps
+
+        dims = {"9:16": (1080, 1920), "1:1": (1080, 1080), "4:5": (1080, 1350)}.get(
+            (aspect_ratio or "9:16").strip(), (1280, 720) if (aspect_ratio or "").strip() == "16:9" else (1080, 1920)
+        )
+        w, h = dims
+        canvas = Image.new("RGB", (w, h), (246, 244, 240))
+        bg_draw = ImageDraw.Draw(canvas)
+        for y in range(h):
+            t = y / max(1, h - 1)
+            r = int(248 - 18 * t)
+            g = int(245 - 20 * t)
+            b = int(240 - 16 * t)
+            bg_draw.line([(0, y), (w, y)], fill=(r, g, b))
+
+        items = valid_paths[:5]
+        n = len(items)
+        pad = int(min(w, h) * 0.045)
+        gap = int(min(w, h) * 0.025)
+
+        if w > h:
+            # 16:9 widescreen: balanced top/bottom or horizontal showcase slots
+            cols = n if n <= 3 else (3 if n == 5 else 2)
+            rows = 1 if n <= 3 else 2
+            top_n = n if rows == 1 else (3 if n == 5 else 2)
+        else:
+            cols = 1 if n == 2 else 2
+            rows = 2 if n in (2, 3, 4) else 3
+            top_n = 1 if n in (2, 3) else 2
+
+        boxes: list[tuple[int, int, int, int]] = []
+        if rows == 1:
+            cell_w = (w - 2 * pad - (n - 1) * gap) // n
+            cell_h = h - 2 * pad
+            for i in range(n):
+                x0 = pad + i * (cell_w + gap)
+                boxes.append((x0, pad, x0 + cell_w, pad + cell_h))
+        elif w > h:
+            # 16:9 multi-row: top row `top_n`, bottom row `n - top_n` centered
+            bot_n = n - top_n
+            row_h = (h - 2 * pad - gap) // 2
+            w_top = (w - 2 * pad - (top_n - 1) * gap) // top_n
+            for i in range(top_n):
+                x0 = pad + i * (w_top + gap)
+                boxes.append((x0, pad, x0 + w_top, pad + row_h))
+            w_bot = (w - 2 * pad - (bot_n - 1) * gap) // bot_n
+            total_bot_w = bot_n * w_bot + (bot_n - 1) * gap
+            start_x = (w - total_bot_w) // 2
+            y1 = pad + row_h + gap
+            for i in range(bot_n):
+                x0 = start_x + i * (w_bot + gap)
+                boxes.append((x0, y1, x0 + w_bot, y1 + row_h))
+        else:
+            # Vertical / square layout
+            if n == 2:
+                row_h = (h - 2 * pad - gap) // 2
+                boxes = [
+                    (pad, pad, w - pad, pad + row_h),
+                    (pad, pad + row_h + gap, w - pad, h - pad),
+                ]
+            elif n == 3:
+                row_h = (h - 2 * pad - gap) // 2
+                half_w = (w - 2 * pad - gap) // 2
+                boxes = [
+                    (pad, pad, w - pad, pad + row_h),
+                    (pad, pad + row_h + gap, pad + half_w, h - pad),
+                    (pad + half_w + gap, pad + row_h + gap, w - pad, h - pad),
+                ]
+            elif n == 4:
+                row_h = (h - 2 * pad - gap) // 2
+                half_w = (w - 2 * pad - gap) // 2
+                for r_i in range(2):
+                    y0 = pad + r_i * (row_h + gap)
+                    for c_i in range(2):
+                        x0 = pad + c_i * (half_w + gap)
+                        boxes.append((x0, y0, x0 + half_w, y0 + row_h))
+            else:
+                # 5 products: 1 hero top + 2x2 bottom grid (clean gallery)
+                hero_h = int((h - 2 * pad - 2 * gap) * 0.42)
+                sub_h = (h - 2 * pad - 2 * gap - hero_h) // 2
+                half_w = (w - 2 * pad - gap) // 2
+                boxes.append((pad, pad, w - pad, pad + hero_h))
+                for r_i in range(2):
+                    y0 = pad + hero_h + gap + r_i * (sub_h + gap)
+                    for c_i in range(2):
+                        x0 = pad + c_i * (half_w + gap)
+                        boxes.append((x0, y0, x0 + half_w, y0 + sub_h))
+
+        shadow_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        shadow_draw = ImageDraw.Draw(shadow_layer)
+        radius = max(14, int(min(w, h) * 0.02))
+        for bx in boxes:
+            shadow_draw.rounded_rectangle(
+                [bx[0] + 4, bx[1] + 8, bx[2] + 4, bx[3] + 8],
+                radius=radius,
+                fill=(20, 20, 28, 38),
+            )
+        shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(10))
+        canvas_rgba = canvas.convert("RGBA")
+        canvas_rgba.alpha_composite(shadow_layer)
+
+        for img_path, bx in zip(items, boxes):
+            cw = max(40, bx[2] - bx[0])
+            ch = max(40, bx[3] - bx[1])
+            with Image.open(img_path) as im:
+                rgb = ImageOps.exif_transpose(im).convert("RGB")
+                fitted = ImageOps.fit(rgb, (cw, ch), method=Image.Resampling.LANCZOS)
+            mask = Image.new("L", (cw, ch), 0)
+            ImageDraw.Draw(mask).rounded_rectangle([0, 0, cw - 1, ch - 1], radius=radius, fill=255)
+            card = fitted.convert("RGBA")
+            card.putalpha(mask)
+            canvas_rgba.paste(card, (bx[0], bx[1]), card)
+
+        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+        canvas_rgba.convert("RGB").save(out_path, "JPEG", quality=92)
+        return out_path
+    except Exception as comp_err:
+        logger.warning(f"Multi-product showcase composite failed ({comp_err}); using first image")
+        return valid_paths[0] if valid_paths else None
 
 class ReelService:
     def __init__(self, db):
@@ -414,38 +549,18 @@ class ReelService:
                 music_enabled=(music_style_val.lower() not in ("none", "off", "false")),
             )
 
-            # Ensure every pinned image (up to 5) gets its own scene while preserving exact duration
-            if len(product_images) > 1 and script.scenes and len(script.scenes) < len(product_images):
-                from app.schemas.reel import ReelScene
-                from app.services.reel_script_service import _normalize_scene_durations
-                movements = ["lateral_dolly_right", "push_in", "macro_scan", "pull_out", "pedestal_tilt"]
-                while len(script.scenes) < len(product_images):
-                    idx = len(script.scenes)
-                    src = script.scenes[idx % len(script.scenes)]
-                    extra_vo = (
-                        f"Discover more from {product_name} — built for standout quality and everyday style."
-                        if voiceover_mode != "none" else ""
-                    )
-                    script.scenes.append(
-                        ReelScene(
-                            scene_number=idx + 1,
-                            duration_seconds=max(4, int(round((request.duration or 15) / len(product_images)))),
-                            scene_classification="AI_IMAGE_TO_VIDEO",
-                            generation_method="ai_video",
-                            use_product_reference_for_video=True,
-                            speaking_category="NO_HUMAN_NARRATION",
-                            speaker_id="storyteller",
-                            speaker_role="narrator",
-                            speaker_gender="female",
-                            voice_style="warm_storyteller",
-                            visual=getattr(src, "visual", None) or f"Showcase highlight {idx + 1}",
-                            voiceover=extra_vo,
-                            tts_text=extra_vo,
-                            on_screen_text=getattr(src, "on_screen_text", None) or product_name,
-                            camera_movement=movements[idx % len(movements)],
-                        )
-                    )
-                _normalize_scene_durations(script, int(request.duration or 15))
+            # Keep cohesive scene count (max 3 scenes for <=20s reels) instead of chopping into 2s micro-cuts!
+            # Multiple uploaded product images (up to 5) are automatically composited into the showcase scene(s).
+            if len(product_images) >= 2 and script.scenes:
+                max_target_scenes = 3 if int(request.duration or 15) <= 20 else min(5, max(3, len(script.scenes)))
+                if len(script.scenes) > max_target_scenes:
+                    from app.services.reel_script_service import _normalize_scene_durations
+                    script.scenes = script.scenes[:max_target_scenes]
+                    _normalize_scene_durations(script, int(request.duration or 15))
+                if not any(getattr(s, "scene_classification", None) == "AI_IMAGE_TO_VIDEO" for s in script.scenes):
+                    # Ensure at least the closing showcase scene animates the user's real product photo(s)
+                    script.scenes[-1].scene_classification = "AI_IMAGE_TO_VIDEO"
+                    script.scenes[-1].use_product_reference_for_video = True
             
             # Ensure viral hook components are present and locked to this product
             hook_text = script.hook or ""
@@ -641,36 +756,46 @@ class ReelService:
                             if probe_a.get("duration", 0.0) > 0.2:
                                 act_dur = float(probe_a["duration"])
 
-                    # Full-duration speech coverage: only re-synthesize if speech finished >38% early
-                    if (
-                        isinstance(self.voice_provider, EdgeTTSVoiceProvider)
-                        and sc_dur >= 4.0
-                        and act_dur > 0.5
-                        and act_dur < (sc_dur * 0.62)
-                    ):
-                        target_speech = max(sc_dur - 0.45, act_dur)
-                        slow_pct = int(round(((act_dur / target_speech) - 1.0) * 100))
-                        slow_pct = max(-18, min(-6, slow_pct))
-                        try:
-                            paced_u = await _gen_once(f"{slow_pct:+d}%")
-                            if paced_u:
-                                loc_p = str(paced_u).lstrip("/\\")
-                                if os.path.exists(loc_p) and os.path.getsize(loc_p) > 200:
-                                    pr_p = self.quality_validator._probe_media(loc_p)
-                                    new_d = float(pr_p.get("duration") or 0.0)
-                                    if new_d > act_dur:
-                                        old_loc = str(clip_u).lstrip("/\\")
-                                        if old_loc != loc_p and os.path.exists(old_loc):
-                                            try:
-                                                os.remove(old_loc)
-                                            except Exception:
-                                                pass
-                                        clip_u = paced_u
-                                        act_dur = new_d
-                                    elif loc_p != str(clip_u).lstrip("/\\") and os.path.exists(loc_p):
-                                        os.remove(loc_p)
-                        except Exception as pace_err:
-                            logger.debug(f"Scene {s_idx} EdgeTTS pace refinement skipped: {pace_err}")
+                    # Fit EdgeTTS duration cleanly into scene duration (prevent mid-sentence cutoffs OR early dead air)
+                    if isinstance(self.voice_provider, EdgeTTSVoiceProvider) and act_dur > 0.5:
+                        adj_rate: Optional[str] = None
+                        if act_dur > (sc_dur - 0.12) and sc_dur >= 2.0:
+                            # Speech is longer than scene slot -> speed up naturally so sentence finishes cleanly!
+                            target_fit = max(1.0, sc_dur - 0.22)
+                            fast_pct = int(math.ceil(((act_dur / target_fit) - 1.0) * 100))
+                            fast_pct = max(8, min(28, fast_pct))
+                            adj_rate = f"+{fast_pct}%"
+                        elif sc_dur >= 4.0 and act_dur < (sc_dur * 0.62):
+                            target_speech = max(sc_dur - 0.45, act_dur)
+                            slow_pct = int(round(((act_dur / target_speech) - 1.0) * 100))
+                            slow_pct = max(-18, min(-6, slow_pct))
+                            adj_rate = f"{slow_pct:+d}%"
+
+                        if adj_rate:
+                            try:
+                                paced_u = await _gen_once(adj_rate)
+                                if paced_u:
+                                    loc_p = str(paced_u).lstrip("/\\")
+                                    if os.path.exists(loc_p) and os.path.getsize(loc_p) > 200:
+                                        pr_p = self.quality_validator._probe_media(loc_p)
+                                        new_d = float(pr_p.get("duration") or 0.0)
+                                        keep_paced = (
+                                            (adj_rate.startswith("+") and 0.2 < new_d < act_dur)
+                                            or (adj_rate.startswith("-") and new_d > act_dur and new_d <= sc_dur - 0.08)
+                                        )
+                                        if keep_paced:
+                                            old_loc = str(clip_u).lstrip("/\\")
+                                            if old_loc != loc_p and os.path.exists(old_loc):
+                                                try:
+                                                    os.remove(old_loc)
+                                                except Exception:
+                                                    pass
+                                            clip_u = paced_u
+                                            act_dur = new_d
+                                        elif loc_p != str(clip_u).lstrip("/\\") and os.path.exists(loc_p):
+                                            os.remove(loc_p)
+                            except Exception as pace_err:
+                                logger.debug(f"Scene {s_idx} EdgeTTS pace refinement skipped: {pace_err}")
 
                     return {
                         "scene_index": s_idx,
@@ -800,6 +925,23 @@ class ReelService:
                 logger.warning(f"AI video clip validation failed for scene {sc_idx}: {clip_url}")
                 return None
 
+            # Build clean multi-product studio composite when user uploads multiple images (>=2)
+            # so ALL 2-5 products appear inside cohesive AI_IMAGE_TO_VIDEO scenes without 5 slow API calls!
+            multi_product_collage_path: Optional[str] = None
+            if len(product_images) >= 2:
+                multi_product_collage_path = _build_multi_product_showcase_image(
+                    product_images,
+                    os.path.join("uploads", "temp", f"{job_id}_multi_showcase.jpg"),
+                    aspect_ratio=req_aspect_ratio,
+                )
+            i2v_indices = [
+                i for i, s in enumerate(scenes_list)
+                if getattr(s, "scene_classification", None) == "AI_IMAGE_TO_VIDEO"
+                or bool(getattr(s, "use_product_reference_for_video", False))
+                or (not is_influencer_ad and len(product_images) > 0)
+            ]
+            last_i2v_idx = i2v_indices[-1] if i2v_indices else None
+
             async def _run_ai_scene_task(sc_idx: int) -> tuple[int, str | None]:
                 nonlocal veo_fallback_reason
                 if video_provider_setting == "mock":
@@ -814,11 +956,14 @@ class ReelService:
                 )
                 neg_p = getattr(sc_obj, "negative_prompt", None) or getattr(script, "negative_constraints", None)
 
-                # Only feed uploaded/pinned brand image(s) into Runway image-to-video for AI_IMAGE_TO_VIDEO scenes;
-                # human/influencer AI_VIDEO scenes stay pure text-to-video so Runway never morphs a shoe photo into a person
+                # Feed hero uploaded image or multi-product studio composite into AI_IMAGE_TO_VIDEO showcase scenes;
+                # keep human/influencer AI_VIDEO scenes text-to-video so human faces/hands never morph from bottles/boxes.
                 ref_img = None
                 if product_images and (sc_class == "AI_IMAGE_TO_VIDEO" or use_ref or (not is_influencer_ad and len(product_images) > 0)):
-                    ref_img = product_images[sc_idx % len(product_images)]
+                    if multi_product_collage_path and (sc_idx == last_i2v_idx or len(i2v_indices) <= 1 or len(product_images) > len(i2v_indices)):
+                        ref_img = multi_product_collage_path
+                    else:
+                        ref_img = product_images[sc_idx % len(product_images)]
 
                 clip_dur = 10 if (use_single_clip_fast and sc_idx == 0) else min(10, max(4, int(getattr(sc_obj, "duration_seconds", 6) or 6)))
                 cache_key = (sc_prompt[:180], ref_img or "", clip_dur, req_aspect_ratio)
@@ -993,7 +1138,7 @@ class ReelService:
                     detected_by_scene = {idx: g for (idx, _), g in zip(ai_pairs, vg_vals) if g in ("male", "female")}
 
                     if detected_by_scene:
-                        from app.ai.providers.voice_provider import resolve_speaker_voice_profile, OpenAITTSVoiceProvider
+                        from app.ai.providers.voice_provider import resolve_speaker_voice_profile, OpenAITTSVoiceProvider, EdgeTTSVoiceProvider
                         use_openai_tts = isinstance(self.voice_provider, OpenAITTSVoiceProvider)
                         target_lang = script.language or request.language or "Hinglish"
                         base_speed = 1.04 if (request.voice_tone or request.tone or "").lower() == "energetic" else 1.0
@@ -1038,24 +1183,43 @@ class ReelService:
                                 import re as _re
                                 sc_text = _re.sub(r"(?:^|\s)[A-Z][a-zA-Z]{1,18}:\s*", " ", sc_text).strip()
                                 if sc_text:
-                                    async def _resynth_track(txt=sc_text, nv=new_voice, pr=new_prof):
-                                        try:
-                                            return await self.voice_provider.generate_audio(
-                                                text=txt,
-                                                language=target_lang,
-                                                voice=nv,
-                                                speed=base_speed,
-                                                rate_override=pr.get("rate"),
-                                                pitch_override=pr.get("pitch"),
-                                                style_instruction=pr.get("instruction"),
-                                            )
-                                        except TypeError:
-                                            return await self.voice_provider.generate_audio(
-                                                text=txt,
-                                                language=target_lang,
-                                                voice=nv,
-                                                speed=base_speed,
-                                            )
+                                    sc_slot_dur = max(2.0, float(tr.get("scene_duration") or getattr(sc_obj, "duration_seconds", 5.0) or 5.0))
+                                    async def _resynth_track(txt=sc_text, nv=new_voice, pr=new_prof, slot_d=sc_slot_dur):
+                                        async def _call_vp(rate_v=pr.get("rate")):
+                                            try:
+                                                return await self.voice_provider.generate_audio(
+                                                    text=txt,
+                                                    language=target_lang,
+                                                    voice=nv,
+                                                    speed=base_speed,
+                                                    rate_override=rate_v,
+                                                    pitch_override=pr.get("pitch"),
+                                                    style_instruction=pr.get("instruction"),
+                                                )
+                                            except TypeError:
+                                                return await self.voice_provider.generate_audio(
+                                                    text=txt,
+                                                    language=target_lang,
+                                                    voice=nv,
+                                                    speed=base_speed,
+                                                )
+                                        u0 = await _call_vp()
+                                        if u0 and isinstance(self.voice_provider, EdgeTTSVoiceProvider):
+                                            lp = str(u0).lstrip("/\\")
+                                            if os.path.exists(lp) and os.path.getsize(lp) > 200:
+                                                d0 = float(self.quality_validator._probe_media(lp).get("duration") or 0.0)
+                                                if d0 > (slot_d - 0.12):
+                                                    fp = min(28, max(8, int(math.ceil(((d0 / max(1.0, slot_d - 0.22)) - 1.0) * 100))))
+                                                    u1 = await _call_vp(f"+{fp}%")
+                                                    if u1 and os.path.exists(str(u1).lstrip("/\\")):
+                                                        d1 = float(self.quality_validator._probe_media(str(u1).lstrip("/\\")).get("duration") or 0.0)
+                                                        if 0.2 < d1 < d0:
+                                                            try:
+                                                                os.remove(lp)
+                                                            except Exception:
+                                                                pass
+                                                            return u1
+                                        return u0
                                     resync_tasks.append(_resynth_track())
                                     resync_meta.append((t_i, si, sp_id, planned_g, vis_g, new_voice))
 

@@ -336,3 +336,9 @@ class EnhanceImageResponse(BaseModel):
     provider: str
     message: Optional[str] = None
     metadata: Optional[Dict[str, Any]] = None
+
+
+class ReframeReelRequest(BaseModel):
+    video_url: str
+    target_aspect_ratio: str = "9:16"
+    job_id: Optional[str] = None

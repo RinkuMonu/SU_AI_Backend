@@ -11,7 +11,8 @@ router = APIRouter(prefix="/business/collaborations", tags=["Business Collaborat
 async def get_incoming_applications(current_user: CurrentUser = Depends(get_current_user)):
     # Check if business user
     db = get_database()
-    business = await db["businesses"].find_one({"owner_id": current_user.id})
+    uid = str(current_user.id)
+    business = await db["businesses"].find_one({"$or": [{"owner_id": uid}, {"ownerId": uid}, {"user_id": uid}, {"userId": uid}]})
     if not business:
         return {"success": True, "data": []}
         
@@ -26,18 +27,27 @@ async def get_incoming_applications(current_user: CurrentUser = Depends(get_curr
         app.pop("_id", None)
         
         # Attach influencer profile info
-        inf_profile = await db["influencer_profiles"].find_one({"user_id": app["influencer_id"]})
+        inf_id = str(app.get("influencer_id") or "")
+        inf_q = [{"user_id": inf_id}]
+        if ObjectId.is_valid(inf_id):
+            inf_q.append({"_id": ObjectId(inf_id)})
+        inf_profile = await db["influencer_profiles"].find_one({"$or": inf_q})
         if inf_profile:
-            app["influencer_name"] = inf_profile.get("username", "Unknown Influencer")
+            app["influencer_name"] = inf_profile.get("name") or inf_profile.get("username") or "Unknown Influencer"
             app["influencer_category"] = inf_profile.get("category", "")
         else:
             app["influencer_name"] = "Unknown Influencer"
             app["influencer_category"] = ""
             
-        # Attach campaign info
-        camp = await db["campaigns"].find_one({"_id": ObjectId(app["campaign_id"])})
+        # Attach campaign info safely (check influencer_campaigns then campaigns)
+        camp_id = str(app.get("campaign_id") or "")
+        camp = None
+        if ObjectId.is_valid(camp_id):
+            camp = await db["influencer_campaigns"].find_one({"_id": ObjectId(camp_id)})
+            if not camp:
+                camp = await db["campaigns"].find_one({"_id": ObjectId(camp_id)})
         if camp:
-            app["campaign_name"] = camp.get("name", camp.get("title", "Unnamed Campaign"))
+            app["campaign_name"] = camp.get("name") or camp.get("title") or "Unnamed Campaign"
         else:
             app["campaign_name"] = "Unknown Campaign"
             
@@ -52,7 +62,8 @@ async def update_application_status(
     current_user: CurrentUser = Depends(get_current_user)
 ):
     db = get_database()
-    business = await db["businesses"].find_one({"owner_id": current_user.id})
+    uid = str(current_user.id)
+    business = await db["businesses"].find_one({"$or": [{"owner_id": uid}, {"ownerId": uid}, {"user_id": uid}, {"userId": uid}]})
     if not business:
         return {"success": True, "data": []}
         
