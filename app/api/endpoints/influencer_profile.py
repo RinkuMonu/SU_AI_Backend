@@ -36,10 +36,15 @@ from bson import ObjectId
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Optional, List, Dict, Any
+import asyncio
+import logging
 import os
 import re
 import uuid
+from pydantic import BaseModel, Field
 from app.schemas.influencer_onboarding import UsernameCheckResponse
+
+logger = logging.getLogger(__name__)
 from app.services.influencer_onboarding_service import InfluencerOnboardingService
 from app.repositories.influencer_onboarding_repository import InfluencerOnboardingRepository
 
@@ -1130,39 +1135,82 @@ async def _build_influencer_dashboard_data(user_id: str) -> InfluencerDashboardD
         connected_platforms=connected_platforms,
     )
 
-    stats = await InfluencerDashboardService.compute_statistics(
-        user_id=user_id,
-        profile_doc=profile_doc,
-        completion_percentage=comp["completion_percentage"],
-        verification_status=verification_status,
-        db=db,
+    stats, camp_docs, rec_res, act_res, unread_chat_count, unread_notif_count = await asyncio.gather(
+        InfluencerDashboardService.compute_statistics(
+            user_id=user_id,
+            profile_doc=profile_doc,
+            completion_percentage=comp["completion_percentage"],
+            verification_status=verification_status,
+            db=db,
+        ),
+        db["campaigns"].find(
+            {"status": {"$in": ["active", "open", "published"]}},
+            {"_id": 1, "name": 1, "title": 1, "business_id": 1, "niche": 1, "budget": 1, "platforms": 1, "duration": 1, "deliverables": 1, "collaboration_type": 1},
+        ).sort("created_at", -1).limit(6).to_list(length=6),
+        InfluencerDashboardService.list_recommended_businesses(
+            user_id=user_id,
+            page=1,
+            limit=6,
+            creator_niches=niches,
+            db=db,
+        ),
+        InfluencerDashboardService.list_recent_activities(
+            user_id=user_id,
+            page=1,
+            limit=10,
+            profile_doc=profile_doc,
+            db=db,
+        ),
+        InfluencerDashboardService.safe_unread_chat_count(user_id),
+        InfluencerDashboardService.get_unread_notification_count(user_id, db=db),
     )
+
+    # Batch-fetch referenced campaigns and businesses (eliminates N+1 loops)
+    collab_camp_oids = [
+        ObjectId(str(c["campaign_id"]))
+        for c in stats["active_collab_docs"][:25]
+        if c.get("campaign_id") and ObjectId.is_valid(str(c["campaign_id"]))
+    ]
+    all_biz_ids = [
+        str(x.get("business_id") or "")
+        for x in [*stats["active_collab_docs"][:25], *camp_docs]
+        if x.get("business_id")
+    ]
+    biz_oids = [ObjectId(bid) for bid in set(all_biz_ids) if ObjectId.is_valid(bid)]
+    biz_strs = list(set(all_biz_ids))
+
+    camp_lookup_docs, biz_lookup_docs = await asyncio.gather(
+        db["campaigns"].find({"_id": {"$in": collab_camp_oids}}, {"_id": 1, "name": 1, "title": 1}).to_list(length=len(collab_camp_oids)) if collab_camp_oids else asyncio.sleep(0, result=[]),
+        db["businesses"].find(
+            {"$or": [{"_id": {"$in": biz_oids}}, {"_id": {"$in": biz_strs}}, {"id": {"$in": biz_strs}}], "is_deleted": {"$ne": True}},
+            {"_id": 1, "id": 1, "business_name": 1, "name": 1, "category": 1, "logo_url": 1, "logo": 1, "city": 1, "location": 1},
+        ).to_list(length=max(1, len(biz_strs) * 2)) if biz_strs else asyncio.sleep(0, result=[]),
+    )
+    camp_map = {str(cm["_id"]): cm for cm in (camp_lookup_docs or [])}
+    biz_map: Dict[str, Dict[str, Any]] = {}
+    for bdoc in (biz_lookup_docs or []):
+        biz_map[str(bdoc["_id"])] = bdoc
+        if bdoc.get("id"):
+            biz_map[str(bdoc["id"])] = bdoc
 
     active_deals: List[DealSummary] = []
     for c in stats["active_collab_docs"][:25]:
         camp_title = c.get("title") or "Business Collaboration"
         camp_id = str(c.get("campaign_id") or "")
-        if camp_id and ObjectId.is_valid(camp_id):
-            camp = await db["campaigns"].find_one({"_id": ObjectId(camp_id)})
-            if camp:
-                camp_title = camp.get("name") or camp.get("title") or camp_title
+        if camp_id and camp_id in camp_map:
+            camp_title = camp_map[camp_id].get("name") or camp_map[camp_id].get("title") or camp_title
 
         biz_name = c.get("brand_name") or "Local Business Partner"
         biz_cat = "Local Shops"
         biz_logo = ""
         biz_loc = ""
         biz_id = str(c.get("business_id") or "")
-        if biz_id:
-            biz = None
-            if ObjectId.is_valid(biz_id):
-                biz = await db["businesses"].find_one({"_id": ObjectId(biz_id)})
-            if not biz:
-                biz = await db["businesses"].find_one({"$or": [{"_id": biz_id}, {"id": biz_id}]})
-            if biz:
-                biz_name = biz.get("business_name") or biz.get("name") or biz_name
-                biz_cat = normalize_business_category(biz.get("category"))
-                biz_logo = biz.get("logo_url") or biz.get("logo") or ""
-                biz_loc = biz.get("city") or biz.get("location") or ""
+        if biz_id and biz_id in biz_map:
+            biz = biz_map[biz_id]
+            biz_name = biz.get("business_name") or biz.get("name") or biz_name
+            biz_cat = normalize_business_category(biz.get("category"))
+            biz_logo = biz.get("logo_url") or biz.get("logo") or ""
+            biz_loc = biz.get("city") or biz.get("location") or ""
 
         price = float(c.get("payout_amount") or c.get("agreed_price") or c.get("amount") or 0.0)
         deadline_val = c.get("deadline")
@@ -1188,7 +1236,6 @@ async def _build_influencer_dashboard_data(user_id: str) -> InfluencerDashboardD
         if a.get("campaign_id")
     }
     brand_offers: List[BrandOfferSummary] = []
-    camp_docs = await db["campaigns"].find({"status": {"$in": ["active", "open", "published"]}}).sort("created_at", -1).limit(6).to_list(length=6)
     for c in camp_docs:
         cid = str(c["_id"])
         biz_name = "Local Business Partner"
@@ -1196,13 +1243,12 @@ async def _build_influencer_dashboard_data(user_id: str) -> InfluencerDashboardD
         biz_logo = ""
         biz_loc = "India"
         biz_id = str(c.get("business_id") or "")
-        if biz_id and ObjectId.is_valid(biz_id):
-            biz = await db["businesses"].find_one({"_id": ObjectId(biz_id), "is_deleted": {"$ne": True}})
-            if biz:
-                biz_name = biz.get("business_name") or biz.get("name") or biz_name
-                biz_cat = normalize_business_category(biz.get("category"))
-                biz_logo = biz.get("logo_url") or biz.get("logo") or ""
-                biz_loc = biz.get("city") or biz.get("location") or biz_loc
+        if biz_id and biz_id in biz_map:
+            biz = biz_map[biz_id]
+            biz_name = biz.get("business_name") or biz.get("name") or biz_name
+            biz_cat = normalize_business_category(biz.get("category"))
+            biz_logo = biz.get("logo_url") or biz.get("logo") or ""
+            biz_loc = biz.get("city") or biz.get("location") or biz_loc
 
         b_val = float(c.get("budget") or 0.0)
         brand_offers.append(
@@ -1246,24 +1292,7 @@ async def _build_influencer_dashboard_data(user_id: str) -> InfluencerDashboardD
         acceptance_rate=acc_rate,
     )
 
-    rec_res = await InfluencerDashboardService.list_recommended_businesses(
-        user_id=user_id,
-        page=1,
-        limit=6,
-        creator_niches=niches,
-        db=db,
-    )
-    act_res = await InfluencerDashboardService.list_recent_activities(
-        user_id=user_id,
-        page=1,
-        limit=10,
-        profile_doc=profile_doc,
-        db=db,
-    )
     recent_activity = [RecentActivityItem(**item) for item in act_res["items"]]
-
-    unread_chat_count = await InfluencerDashboardService.safe_unread_chat_count(user_id)
-    unread_notif_count = await InfluencerDashboardService.get_unread_notification_count(user_id, db=db)
 
     dash_stats = DashboardStatistics(
         active_collaborations=stats["active_collaborations"],
@@ -1423,9 +1452,15 @@ async def get_opportunities(
             "description": "",
         }
 
-    # Query influencer_campaigns
+    # Query influencer_campaigns strictly for this creator or open/public campaigns
+    prof_doc_opp = await db["influencer_profiles"].find_one({"user_id": user_id}, {"_id": 1})
+    opp_uid_cands = [user_id] + ([str(prof_doc_opp["_id"])] if prof_doc_opp else [])
     cursor = db["influencer_campaigns"].find({
-        "$or": [{"influencer_id": user_id}, {"status": {"$in": ["pending", "active"]}}]
+        "$or": [
+            {"influencer_id": {"$in": opp_uid_cands}},
+            {"influencer_id": None, "status": {"$in": ["pending", "active"]}},
+            {"is_public": True, "status": {"$in": ["pending", "active"]}},
+        ]
     }).sort("created_at", -1)
     db_camps = await cursor.to_list(50)
 
@@ -1680,11 +1715,14 @@ async def list_collaborations(
     user_id = str(current_user.id)
     db = get_database()
 
+    prof_doc = await db["influencer_profiles"].find_one({"user_id": user_id}, {"_id": 1})
+    inf_id_cands = [user_id] + ([str(prof_doc["_id"])] if prof_doc else [])
+
     # 1. Fetch from collaborations collection
-    collabs = await db["collaborations"].find({"influencer_id": user_id}).sort("created_at", -1).to_list(100)
+    collabs = await db["collaborations"].find({"influencer_id": {"$in": inf_id_cands}}).sort("created_at", -1).to_list(100)
 
     # 2. Fetch pending or rejected applications not yet converted to active collaborations
-    apps = await db["campaign_applications"].find({"influencer_id": user_id}).sort("created_at", -1).to_list(100)
+    apps = await db["campaign_applications"].find({"influencer_id": {"$in": inf_id_cands}}).sort("created_at", -1).to_list(100)
 
     # Track seen collaboration & hiring_request IDs to avoid duplicate rows
     seen_ids = set()
@@ -2378,6 +2416,20 @@ async def get_influencer_analytics(current_user: CurrentUser = Depends(require_i
             k = dt.strftime("%Y-%m")
             if k in bucket_map:
                 bucket_map[k]["collaborations"] += 1
+                if str(c.get("status") or "").lower() in {"completed", "paid", "approved"}:
+                    bucket_map[k]["earnings"] += float(c.get("agreed_price") or c.get("budget") or 0.0)
+
+    # Populate real earnings from influencer_earnings payouts when recorded
+    earn_docs = await db["influencer_earnings"].find(
+        {"influencer_id": {"$in": [str(current_user.id)] + ([str(profile_doc["_id"])] if profile_doc.get("_id") else [])}}
+    ).to_list(length=500)
+    for ed in earn_docs:
+        dt = ed.get("paid_at") or ed.get("created_at") or ed.get("updated_at")
+        if isinstance(dt, datetime):
+            k = dt.strftime("%Y-%m")
+            if k in bucket_map and str(ed.get("status") or "").lower() in {"paid", "completed", "settled", "credited"}:
+                bucket_map[k]["earnings"] += float(ed.get("net_amount") or ed.get("amount") or 0.0)
+
     for p in portfolio:
         if isinstance(p, dict) and p.get("created_at"):
             k = str(p["created_at"])[:7]
@@ -2606,3 +2658,78 @@ async def mark_influencer_notification_read(
         notification_id=notification_id,
     )
     return {"success": True, **res, "data": res}
+
+
+class AIStudioGenerateRequest(BaseModel):
+    topic: str = Field(..., min_length=2, max_length=500)
+    niche: Optional[str] = "Lifestyle"
+    tool: Optional[str] = "hooks"
+    content_type: Optional[str] = "reel"
+
+
+@router.post("/influencer/ai-studio/generate")
+async def generate_creator_ai_studio_content(
+    payload: AIStudioGenerateRequest,
+    current_user: CurrentUser = Depends(require_influencer),
+):
+    """Generates tailored Reel Scripts, Instagram Posts, Brand Pitches, and Content Ideas for an influencer."""
+    from app.ai.factory import AIProviderFactory
+
+    db = get_database()
+    uid = str(current_user.id)
+    prof = await db["influencer_profiles"].find_one({"user_id": uid}) or {}
+    creator_name = prof.get("full_name") or prof.get("name") or getattr(current_user, "fullName", None) or getattr(current_user, "name", None) or "Creator"
+    followers = int(prof.get("follower_count") or prof.get("followers") or 0)
+    eng_rate = float(prof.get("engagement_rate") or 0.0)
+
+    ai = AIProviderFactory.get_provider(preferred="openai", tier="fast")
+    prompt = f"""Generate 4 concise, engaging creator assets for {creator_name} in JSON format:
+- Topic: {payload.topic}
+- Creator Niche: {payload.niche}
+- Primary Focus Tool: {payload.tool} ({payload.content_type})
+- Creator Reach Context: {followers} followers, {eng_rate}% engagement
+
+Return STRICT JSON:
+{{
+  "reel_script": {{"title": "short punchy title", "description": "1-line teaser", "tags": ["#tag1", "#tag2", "#tag3"], "duration": "0:30", "fullContent": "full 30s hook + body + CTA script"}},
+  "instagram_post": {{"title": "short title", "description": "1-line teaser", "tags": ["#tag1", "#tag2", "#tag3"], "fullContent": "complete caption with emojis and hashtags"}},
+  "brand_pitch": {{"title": "Collab Proposal - ...", "description": "1-line teaser", "fullContent": "professional outreach email signed by {creator_name}"}},
+  "content_idea": {{"title": "Top 5 ... Ideas", "description": "1-line teaser", "fullContent": "5 numbered actionable carousel/video bullet points"}}
+}}"""
+    try:
+        res = await ai.generate_json(prompt=prompt, temperature=0.7, max_tokens=1100)
+        if isinstance(res, dict) and not res.get("error"):
+            return {"success": True, "data": res}
+    except Exception as exc:
+        logger.warning(f"AI Studio provider fallback for {uid}: {exc}")
+
+    topic = payload.topic.strip()
+    niche_tag = (payload.niche or "Creator").split(" ")[0].replace("&", "").strip() or "Creator"
+    return {
+        "success": True,
+        "data": {
+            "reel_script": {
+                "title": f"{topic} in 30 Seconds!",
+                "description": f"High-retention hook & 3-step breakdown for {niche_tag}.",
+                "tags": [f"#{niche_tag}", "#ReelsIndia", "#CreatorTips"],
+                "duration": "0:30",
+                "fullContent": f"[0:00-0:04] HOOK: Stop scrolling if you're trying {topic}!\n[0:05-0:22] VALUE: Show your 3 real-world tips step by step.\n[0:23-0:30] CTA: Save this reel & follow @{prof.get('username') or 'creator'} for more!",
+            },
+            "instagram_post": {
+                "title": f"{topic} ✨",
+                "description": "Save-worthy caption & niche hashtag set.",
+                "tags": [f"#{niche_tag}", "#DailyRoutine", "#CreatorCommunity"],
+                "fullContent": f"{topic} ✨\n\nHere is my honest breakdown after testing what actually works in {payload.niche}.\n\nDrop a comment if you want part 2!\n#{niche_tag} #CreatorTips #IndiaCreators",
+            },
+            "brand_pitch": {
+                "title": f"Collab Proposal – {topic}",
+                "description": f"Personalized brand partnership outreach by {creator_name}.",
+                "fullContent": f"Subject: Partnership Concept: {topic} x {creator_name}\n\nHi Partnerships Team,\n\nI would love to collaborate on a campaign around {topic} tailored for my {niche_tag} audience.\n\nHappy to share deliverables and availability!\nBest,\n{creator_name}",
+            },
+            "content_idea": {
+                "title": f"5 Content Angles for {topic}",
+                "description": "Carousel & short-form video hooks ready to shoot.",
+                "fullContent": f"1. Common myths about {topic}\n2. Beginner vs Pro checklist\n3. Behind-the-scenes setup\n4. 60-second honest review\n5. Q&A from follower comments",
+            },
+        },
+    }

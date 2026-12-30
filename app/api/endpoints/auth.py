@@ -400,7 +400,7 @@ async def verify_otp(request: OTPVerifyRequest, http_request: Request = None, re
     requires_role = onb_state["requires_role_selection"]
     dashboard_route = onb_state["dashboard_route"]
 
-    if onb_state.get("onboarding_completed") and not getattr(user, "onboardingCompleted", False):
+    if onb_state.get("onboarding_completed") and role and not getattr(user, "onboardingCompleted", False):
         try:
             await db["users"].update_one(
                 {"_id": ObjectId(str(user.id))},
@@ -408,7 +408,7 @@ async def verify_otp(request: OTPVerifyRequest, http_request: Request = None, re
                     "onboardingCompleted": True,
                     "onboarding_completed": True,
                     "onboarding_status": "completed",
-                    "role": role or "businessman"
+                    "role": role
                 }}
             )
         except Exception as sync_err:
@@ -629,7 +629,7 @@ async def login(request: Request, response: Response):
     requires_role = onb_state["requires_role_selection"]
     dashboard_route = onb_state["dashboard_route"]
 
-    if onb_state.get("onboarding_completed") and not getattr(user, "onboardingCompleted", False):
+    if onb_state.get("onboarding_completed") and role and not getattr(user, "onboardingCompleted", False):
         try:
             await db["users"].update_one(
                 {"_id": ObjectId(str(user.id))},
@@ -637,7 +637,7 @@ async def login(request: Request, response: Response):
                     "onboardingCompleted": True,
                     "onboarding_completed": True,
                     "onboarding_status": "completed",
-                    "role": role or "businessman"
+                    "role": role
                 }}
             )
         except Exception as sync_err:
@@ -833,7 +833,7 @@ async def get_me(current_user: CurrentUser = Depends(get_current_user)):
 
     onb_state = OnboardingService.determine_state(doc, biz)
     is_completed_val = bool(onb_state.get("onboarding_completed", False))
-    resolved_role = onb_state.get("role") or doc.get("role") or "businessman"
+    resolved_role = onb_state.get("role") or doc.get("role") or None
 
     user_dict = {
         "id": uid,
@@ -848,7 +848,7 @@ async def get_me(current_user: CurrentUser = Depends(get_current_user)):
         "phone": user_phone,
         "contactNumber": user_phone,
         "phone_verified": phone_verified,
-        "accountType": doc.get("accountType", "personal" if resolved_role == "influencer" else "business"),
+        "accountType": doc.get("accountType") or ("personal" if resolved_role == "influencer" else ("business" if resolved_role == "businessman" else "pending")),
         "role": resolved_role,
         "emailVerified": email_ver,
         "email_verified": email_ver,
@@ -865,10 +865,10 @@ async def get_me(current_user: CurrentUser = Depends(get_current_user)):
         "onboarding_status": onb_state.get("onboarding_status", "completed" if is_completed_val else "not_started"),
         "onboarding_step": onb_state.get("onboarding_step", 1),
         "can_access_dashboard": onb_state.get("can_access_dashboard", is_completed_val),
-        "dashboard_route": onb_state.get("dashboard_route", "/dashboard/business"),
+        "dashboard_route": onb_state.get("dashboard_route") or ("/select-role" if not resolved_role else ("/influencer" if resolved_role == "influencer" else "/dashboard/business")),
     }
 
-    if is_completed_val and not doc.get("onboardingCompleted"):
+    if is_completed_val and resolved_role and not doc.get("onboardingCompleted"):
         try:
             await db["users"].update_one(
                 {"_id": doc["_id"]},

@@ -192,12 +192,7 @@ class GoogleService:
                     pass
                 existing = await db['users'].find_one({'_id': ObjectId(user_id)})
 
-        if m == "login":
-            if not existing:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="No account found with this Google email. Please register first. Please sign up first."
-                )
+        if m == "login" and existing:
             user_id = str(existing['_id'])
             update_data: Dict[str, Any] = {
                 'googleId': google_id,
@@ -222,9 +217,9 @@ class GoogleService:
             logger.info(f"Existing user {user_id} logged in with Google (email={email}).")
 
         else:
-            # mode == "signup"
-            # 1. Reject if email or Google ID already exists
-            if existing:
+            # New user (via signup OR first-time Google login) -> auto-register with role=None for /select-role
+            # 1. Reject if explicitly in signup mode and email/Google ID already exists
+            if m == "signup" and existing:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="An account with this email already exists. Please log in."

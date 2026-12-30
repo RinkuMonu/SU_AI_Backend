@@ -1,7 +1,7 @@
 import os
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Query
-from app.core.security import get_current_user, CurrentUser
+from app.core.security import get_current_user, normalize_role_helper, CurrentUser
 from app.services.influencer_onboarding_service import InfluencerOnboardingService
 from app.schemas.influencer_onboarding import (
     ProfileStepRequest,
@@ -20,12 +20,21 @@ router = APIRouter(tags=["Influencer Onboarding"])
 
 
 def _extract_user_id(current_user: CurrentUser) -> str:
-    """Securely extract user ID from authenticated token context."""
+    """Securely extract user ID and block business accounts from influencer onboarding."""
     user_id = getattr(current_user, "id", None) or (current_user.get("id") if isinstance(current_user, dict) else None)
     if not user_id:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Could not validate credentials."
+        )
+    role_val = normalize_role_helper(
+        getattr(current_user, "role", None) if not isinstance(current_user, dict) else current_user.get("role")
+    )
+    biz_id = getattr(current_user, "business_id", None) if not isinstance(current_user, dict) else current_user.get("business_id")
+    if role_val == "businessman" or (not role_val and biz_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Business accounts cannot access influencer onboarding or create an influencer profile."
         )
     return str(user_id)
 
@@ -167,11 +176,16 @@ async def get_onboarding_payment_status(
         or (u_doc and u_doc.get("onboarding_payment_status") == "paid")
         or (prof and prof.get("onboarding_payment_status") == "paid")
     )
+    explicit_unpaid = (
+        (u_doc and u_doc.get("onboarding_payment_status") == "unpaid")
+        or (prof and prof.get("onboarding_payment_status") == "unpaid")
+    )
     is_grandfathered = bool(
         not is_paid
+        and not explicit_unpaid
         and (
             (u_doc and u_doc.get("onboardingCompleted") is True)
-            or (prof and prof.get("onboarding_completed") is True)
+            or (prof and (prof.get("onboarding_completed") is True or str(prof.get("onboarding_status") or "").upper() == "COMPLETED"))
         )
     )
     has_access = is_paid or is_grandfathered

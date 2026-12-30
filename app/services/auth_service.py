@@ -503,16 +503,11 @@ class AuthService:
         doc = await collection.find_one({"phone_number": phone_number})
         is_existing_login = bool(doc and doc.get("purpose") in ("login_verification", "sign_in_verification"))
 
-        # Explicit mode conflict checks
+        # Explicit signup conflict check (if user doesn't exist yet on login, verify_phone_otp registers them with role=None -> /select-role)
         if m == "signup" and existing_user and not is_existing_login:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="An account with this mobile number already exists. Please log in."
-            )
-        if m == "login" and not existing_user:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="No account found with this mobile number. Please sign up."
             )
 
         # Check existing OTP document for cooldown (60 seconds)

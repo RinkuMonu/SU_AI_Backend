@@ -100,7 +100,8 @@ async def oauth_callback_redirect(
     db=Depends(get_database),
 ):
     # Lookup state doc to find frontend return URL
-    effective_frontend = "http://localhost:3000/influencer/social-accounts"
+    from app.core.config import settings
+    effective_frontend = f"{(settings.FRONTEND_URL or 'http://localhost:3000').rstrip('/')}/influencer/social-accounts"
     if state:
         state_doc = await db["influencer_social_oauth_states"].find_one({"state": state})
         if state_doc and state_doc.get("frontend_url"):

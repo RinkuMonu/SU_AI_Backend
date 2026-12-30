@@ -9,11 +9,14 @@ router = APIRouter(prefix="/influencer/content", tags=["Influencer Content"])
 
 @router.get("")
 async def get_my_submissions(current_user: CurrentUser = Depends(get_current_user)):
-    if current_user.role != "influencer":
-        return {"success": False, "message": "Only influencers can access", "data": []}
+    if str(current_user.role or "").lower() not in {"influencer", "creator"}:
+        raise HTTPException(status_code=403, detail="Only influencers can access content submissions")
         
     db = get_database()
-    cursor = db["content_submissions"].find({"influencer_id": current_user.id}).sort("submitted_at", -1)
+    uid = str(current_user.id)
+    prof = await db["influencer_profiles"].find_one({"user_id": uid})
+    uid_cands = [uid] + ([str(prof["_id"])] if prof else [])
+    cursor = db["content_submissions"].find({"influencer_id": {"$in": uid_cands}}).sort("submitted_at", -1)
     subs = await cursor.to_list(length=100)
     
     result = []
@@ -26,29 +29,29 @@ async def get_my_submissions(current_user: CurrentUser = Depends(get_current_use
 
 @router.get("/collaborations")
 async def get_my_collaborations(current_user: CurrentUser = Depends(get_current_user)):
+    if str(current_user.role or "").lower() not in {"influencer", "creator"}:
+        raise HTTPException(status_code=403, detail="Only influencers can access collaborations")
     db = get_database()
+    uid = str(current_user.id)
+    prof = await db["influencer_profiles"].find_one({"user_id": uid})
+    uid_cands = [uid] + ([str(prof["_id"])] if prof else [])
     
-    # For demo/testing: Fetch collaborations targeted at them OR any active collaboration
-    cursor = db["collaborations"].find({
-        "$or": [
-            {"influencer_id": str(current_user.id)},
-            {"status": "active"}
-        ]
-    }).sort("created_at", -1)
+    cursor = db["collaborations"].find({"influencer_id": {"$in": uid_cands}}).sort("created_at", -1)
     collabs = await cursor.to_list(length=100)
     
     result = []
     for c in collabs:
         c["id"] = str(c.pop("_id"))
         
-        # Attach campaign info
-        camp = await db["influencer_campaigns"].find_one({"_id": ObjectId(c["campaign_id"])})
+        # Attach campaign info safely
+        camp_id = str(c.get("campaign_id") or "")
+        camp = await db["influencer_campaigns"].find_one({"_id": ObjectId(camp_id)}) if ObjectId.is_valid(camp_id) else None
         if camp:
             c["campaign_name"] = camp.get("name", "Campaign")
-            
-            business = await db["businesses"].find_one({"_id": ObjectId(camp["business_id"])})
+            biz_id = str(camp.get("business_id") or "")
+            business = await db["businesses"].find_one({"_id": ObjectId(biz_id)}) if ObjectId.is_valid(biz_id) else None
             if business:
-                c["business_name"] = business.get("name", "Unknown Brand")
+                c["business_name"] = business.get("name") or business.get("business_name") or "Unknown Brand"
                 
         result.append(c)
         

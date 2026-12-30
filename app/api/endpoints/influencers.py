@@ -138,13 +138,18 @@ async def delete_influencer(influencer_id: str, current_user = Depends(get_curre
     if not ObjectId.is_valid(influencer_id):
         raise HTTPException(status_code=400, detail="Invalid influencer ID")
         
-    # Security check: Make sure they only delete manually added ones (or just delete anyway depending on your rules)
-    result = await db["influencer_profiles"].delete_one({"_id": ObjectId(influencer_id)})
+    # Enforce ownership: businesses may only delete manual profiles they created
+    profile_doc = await db["influencer_profiles"].find_one({"_id": ObjectId(influencer_id)})
+    if not profile_doc:
+        profile_doc = await db["influencer_profiles"].find_one({"user_id": influencer_id})
+    if not profile_doc:
+        raise HTTPException(status_code=404, detail="Influencer not found")
+    if str(profile_doc.get("added_by") or "") != str(business.id) and str(profile_doc.get("user_id") or "") != str(current_user.id):
+        raise HTTPException(status_code=403, detail="Not authorized to delete this influencer profile")
+
+    result = await db["influencer_profiles"].delete_one({"_id": profile_doc["_id"]})
     if result.deleted_count == 0:
-        # Fallback to user_id check
-        result = await db["influencer_profiles"].delete_one({"user_id": influencer_id})
-        if result.deleted_count == 0:
-            raise HTTPException(status_code=404, detail="Influencer not found")
+        raise HTTPException(status_code=404, detail="Influencer not found")
             
     return {"success": True, "message": "Influencer deleted successfully"}
 
@@ -240,7 +245,7 @@ async def _get_campaign_metrics(db, campaign_id: str, current_user) -> tuple[dic
     }
     content_published = await db["content_submissions"].count_documents({
         "collaboration_id": {"$in": [str(c["_id"]) for c in collabs]},
-        "status": "published",
+        "status": {"$regex": "^published$", "$options": "i"},
     })
     return campaign, total_spent, len(influencer_ids), content_published
 
@@ -377,3 +382,20 @@ async def search_locations(
             return {"success": True, "data": {"features": features, "suggestions": suggestions}}
     except Exception:
         return {"success": True, "data": {"features": [], "suggestions": []}}
+
+
+@router.get("/{influencer_id}")
+async def get_influencer_public_profile(influencer_id: str, current_user=Depends(get_current_user)):
+    """Fetches a creator's public discovery profile by profile ID or user ID."""
+    from bson import ObjectId
+
+    db = get_database()
+    q_or = [{"user_id": influencer_id}, {"username": influencer_id}]
+    if ObjectId.is_valid(influencer_id):
+        q_or.insert(0, {"_id": ObjectId(influencer_id)})
+    doc = await db["influencer_profiles"].find_one({"$or": q_or})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Influencer profile not found")
+
+    doc["id"] = str(doc.pop("_id"))
+    return {"success": True, "data": doc}

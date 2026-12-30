@@ -1,11 +1,16 @@
 import json
 import logging
+import os
+import uuid
+from pathlib import Path
 from typing import Optional, List
 from fastapi import (
     APIRouter,
     Depends,
+    File,
     HTTPException,
     Query,
+    UploadFile,
     WebSocket,
     WebSocketDisconnect,
     status
@@ -151,6 +156,45 @@ async def mark_conversation_read(
         unread_count=0,
         message=f"Marked {count} messages as read"
     )
+
+
+@router.post("/conversations/{conversation_id}/attachments/upload")
+async def upload_chat_attachment(
+    conversation_id: str,
+    file: UploadFile = File(...),
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """Upload a real file/image attachment for an authorized chat conversation."""
+    user_id = str(current_user.id)
+    await ChatService.get_conversation_by_id(conversation_id, user_id)
+
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+    if len(raw_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Attachment size cannot exceed 10 MB")
+
+    orig_name = Path(file.filename or "attachment.bin").name
+    ext = Path(orig_name).suffix.lower()
+    allowed_exts = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf", ".mp3", ".wav", ".m4a", ".ogg", ".doc", ".docx", ".txt"}
+    if ext not in allowed_exts:
+        raise HTTPException(status_code=400, detail="Unsupported attachment file type")
+
+    save_dir = Path("uploads") / "chats" / str(conversation_id)
+    save_dir.mkdir(parents=True, exist_ok=True)
+    unique_name = f"{uuid.uuid4().hex[:12]}{ext}"
+    with open(save_dir / unique_name, "wb") as out:
+        out.write(raw_bytes)
+
+    return {
+        "success": True,
+        "data": {
+            "url": f"/uploads/chats/{conversation_id}/{unique_name}",
+            "file_name": orig_name,
+            "file_size": len(raw_bytes),
+            "mime_type": file.content_type or "application/octet-stream",
+        },
+    }
 
 
 # =====================================================================

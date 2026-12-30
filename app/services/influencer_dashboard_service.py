@@ -7,6 +7,7 @@ are computed strictly from real MongoDB records with zero fabricated data.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from datetime import datetime, timezone
@@ -586,30 +587,36 @@ class InfluencerDashboardService:
         candidates = _id_candidates(user_id, profile_doc)
         cand_strs = {str(c) for c in candidates}
 
-        collabs = await database["collaborations"].find(
-            {"influencer_id": {"$in": candidates}}
-        ).sort("updated_at", -1).to_list(length=500)
-
-        hiring_reqs = await database["hiring_requests"].find(
-            {
-                "$or": [
-                    {"influencer_user_id": {"$in": candidates}},
-                    {"influencer_id": {"$in": candidates}},
-                ]
-            }
-        ).sort("updated_at", -1).to_list(length=500)
-
-        applications = await database["campaign_applications"].find(
-            {"influencer_id": {"$in": candidates}}
-        ).sort("updated_at", -1).to_list(length=500)
-
-        earnings_docs = await database["influencer_earnings"].find(
-            {"influencer_id": {"$in": candidates}}
-        ).to_list(length=500)
-
-        payout_docs = await database["marketplace_payouts"].find(
-            {"influencer_id": {"$in": candidates}}
-        ).to_list(length=500)
+        collabs, hiring_reqs, applications, earnings_docs, payout_docs, available_campaigns = await asyncio.gather(
+            database["collaborations"].find(
+                {"influencer_id": {"$in": candidates}},
+                {"status": 1, "hiring_request_id": 1, "business_id": 1, "campaign_id": 1, "title": 1, "brand_name": 1, "payout_amount": 1, "agreed_price": 1, "amount": 1, "agreed_amount": 1, "budget": 1, "payment_status": 1, "deadline": 1, "updated_at": 1, "created_at": 1},
+            ).sort("updated_at", -1).to_list(length=200),
+            database["hiring_requests"].find(
+                {
+                    "$or": [
+                        {"influencer_user_id": {"$in": candidates}},
+                        {"influencer_id": {"$in": candidates}},
+                    ]
+                },
+                {"status": 1, "business_id": 1, "campaign_id": 1, "title": 1, "campaign_title": 1, "business_name": 1, "brand_name": 1, "agreed_amount": 1, "agreed_price": 1, "budget": 1, "updated_at": 1, "created_at": 1},
+            ).sort("updated_at", -1).to_list(length=200),
+            database["campaign_applications"].find(
+                {"influencer_id": {"$in": candidates}},
+                {"status": 1, "business_id": 1, "campaign_id": 1},
+            ).sort("updated_at", -1).to_list(length=200),
+            database["influencer_earnings"].find(
+                {"influencer_id": {"$in": candidates}},
+                {"status": 1, "amount": 1, "net_amount": 1, "payout_amount": 1, "collaboration_id": 1},
+            ).to_list(length=200),
+            database["marketplace_payouts"].find(
+                {"influencer_id": {"$in": candidates}},
+                {"status": 1, "payout_status": 1, "amount": 1, "net_amount": 1, "payout_amount": 1, "collaboration_id": 1},
+            ).to_list(length=200),
+            database["influencer_campaigns"].count_documents(
+                {"status": {"$in": ["active", "open", "published"]}}
+            ),
+        )
 
         # 1. Deduplicated Active & Completed Collaborations
         active_collab_keys: Set[str] = set()
@@ -756,13 +763,10 @@ class InfluencerDashboardService:
             elif st in ACTIVE_COLLABORATION_STATUSES:
                 pending_payouts += amt
 
-        # Count available open campaigns
+        # Count available open campaigns (computed above concurrently)
         applied_campaign_ids = {
             str(a.get("campaign_id")) for a in applications if a.get("campaign_id")
         }
-        available_campaigns = await database["influencer_campaigns"].count_documents(
-            {"status": {"$in": ["active", "open", "published"]}}
-        )
         portfolio_count = len(profile_doc.get("portfolio", [])) if profile_doc and isinstance(profile_doc.get("portfolio"), list) else 0
         profile_score = calculate_profile_score(
             completion_percentage=completion_percentage,
@@ -1002,18 +1006,32 @@ class InfluencerDashboardService:
         page = max(1, int(page))
         limit = max(1, min(50, int(limit)))
 
-        saved_docs = await database["influencer_saved_businesses"].find(
-            {"influencer_id": user_id}, {"business_id": 1}
-        ).to_list(length=500)
-        saved_ids = {str(s["business_id"]) for s in saved_docs if s.get("business_id")}
-
-        query: Dict[str, Any] = {
+        biz_query: Dict[str, Any] = {
             "is_deleted": {"$ne": True},
             "is_public": {"$ne": False},
             "visibility": {"$nin": ["private", "hidden", "deleted"]},
             "status": {"$nin": ["deleted", "suspended", "inactive", "banned", "archived"]},
         }
-        biz_docs = await database["businesses"].find(query).sort("created_at", -1).to_list(length=600)
+        biz_proj = {
+            "_id": 1, "business_name": 1, "name": 1, "category": 1, "industry": 1, "business_category": 1,
+            "business_type": 1, "location": 1, "city": 1, "state": 1, "country": 1, "address": 1,
+            "description": 1, "tagline": 1, "logo_url": 1, "logo": 1, "website": 1,
+            "website_url": 1, "social_links": 1, "instagram": 1, "instagram_username": 1,
+            "facebook_page_name": 1, "facebook_url": 1, "linkedin_url": 1,
+            "is_verified": 1, "verified": 1, "verification_status": 1,
+            "owner_id": 1, "ownerId": 1, "user_id": 1, "userId": 1,
+            "onboardingCompleted": 1, "onboarding_completed": 1, "brand_kit_completed": 1,
+            "plan_activation_completed": 1, "social_connectivity_completed": 1, "onboarding_status": 1,
+            "business_profile_completed": 1, "created_at": 1, "is_deleted": 1, "is_public": 1,
+            "visibility": 1, "status": 1, "moderation_status": 1,
+        }
+        saved_docs, biz_docs = await asyncio.gather(
+            database["influencer_saved_businesses"].find(
+                {"influencer_id": user_id}, {"business_id": 1}
+            ).to_list(length=200),
+            database["businesses"].find(biz_query, biz_proj).sort("created_at", -1).to_list(length=250),
+        )
+        saved_ids = {str(s["business_id"]) for s in saved_docs if s.get("business_id")}
         if not biz_docs:
             return {
                 "businesses": [],
@@ -1030,9 +1048,29 @@ class InfluencerDashboardService:
             for b in biz_docs
             if (b.get("owner_id") or b.get("ownerId") or b.get("user_id") or b.get("userId"))
         })
-        kits = await database["brand_kits"].find(
-            {"$or": [{"business_id": {"$in": biz_id_strs}}, {"owner_id": {"$in": owner_str_list}}]}
-        ).sort("updated_at", -1).to_list(length=1500)
+        owner_oids: List[ObjectId] = [ObjectId(o) for o in owner_str_list if ObjectId.is_valid(o)]
+
+        async def _fetch_owners():
+            if not owner_oids:
+                return []
+            return await database["users"].find(
+                {"_id": {"$in": owner_oids}},
+                {"_id": 1, "onboardingCompleted": 1, "onboarding_completed": 1, "brand_kit_completed": 1, "business_profile_completed": 1},
+            ).to_list(length=len(owner_oids))
+
+        kits, owners = await asyncio.gather(
+            database["brand_kits"].find(
+                {"$or": [{"business_id": {"$in": biz_id_strs}}, {"owner_id": {"$in": owner_str_list}}]},
+                {
+                    "_id": 1, "business_id": 1, "owner_id": 1, "user_id": 1,
+                    "business_name": 1, "business_category": 1, "business_description": 1,
+                    "tagline": 1, "logo_url": 1, "city": 1, "website_url": 1,
+                    "instagram": 1, "completion_percentage": 1,
+                    "brand_kit_completed": 1, "brand_kit_status": 1, "updated_at": 1,
+                },
+            ).sort("updated_at", -1).to_list(length=400),
+            _fetch_owners(),
+        )
 
         kit_by_biz: Dict[str, Dict[str, Any]] = {}
         kit_by_owner: Dict[str, Dict[str, Any]] = {}
@@ -1046,11 +1084,7 @@ class InfluencerDashboardService:
                 if oid_k not in kit_by_owner or (k.get("brand_kit_completed") and not kit_by_owner[oid_k].get("brand_kit_completed")):
                     kit_by_owner[oid_k] = k
 
-        owner_oids: List[ObjectId] = [ObjectId(o) for o in owner_str_list if ObjectId.is_valid(o)]
-        owner_map: Dict[str, Dict[str, Any]] = {}
-        if owner_oids:
-            owners = await database["users"].find({"_id": {"$in": owner_oids}}).to_list(length=len(owner_oids))
-            owner_map = {str(u["_id"]): u for u in owners}
+        owner_map: Dict[str, Dict[str, Any]] = {str(u["_id"]): u for u in owners}
 
         cat_terms = category_match_terms(category)
         search_q = (search or "").strip().lower()

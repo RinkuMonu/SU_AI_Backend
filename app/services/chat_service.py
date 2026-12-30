@@ -16,6 +16,21 @@ from app.services.chat_ws_manager import chat_ws_manager
 
 logger = logging.getLogger(__name__)
 
+
+def _to_utc_iso(dt: Any, fallback_now: bool = False) -> Optional[str]:
+    """Serialize datetimes cleanly as UTC-aware ISO strings so clients never misparse naive UTC as local time."""
+    if dt is None:
+        return datetime.now(timezone.utc).isoformat() if fallback_now else None
+    if isinstance(dt, datetime):
+        aware = dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+        return aware.astimezone(timezone.utc).isoformat()
+    s = str(dt).strip()
+    if not s:
+        return datetime.now(timezone.utc).isoformat() if fallback_now else None
+    if "T" in s and not s.endswith("Z") and "+" not in s[10:] and "-" not in s[10:]:
+        return f"{s}+00:00"
+    return s
+
 class ChatService:
     @staticmethod
     async def _get_participant_details(db, user_id: str) -> ParticipantSummary:
@@ -107,17 +122,35 @@ class ChatService:
         if b_id == c_id:
             raise HTTPException(status_code=400, detail="Cannot start a conversation with yourself")
 
-        # 2. Check for existing conversation
-        query: Dict[str, Any] = {
-            "$or": [
-                {"business_user_id": b_id, "creator_user_id": c_id},
-                {"business_user_id": c_id, "creator_user_id": b_id}
-            ]
-        }
+        # 2. Check for existing conversation (avoid splitting DM & collaboration chats for the same pair)
+        pair_clause = [
+            {"business_user_id": b_id, "creator_user_id": c_id},
+            {"business_user_id": c_id, "creator_user_id": b_id},
+        ]
+        existing = None
         if collaboration_id:
-            query["collaboration_id"] = collaboration_id
+            existing = await db["conversations"].find_one({"$or": pair_clause, "collaboration_id": collaboration_id})
+            if not existing and campaign_id:
+                existing = await db["conversations"].find_one(
+                    {"$or": pair_clause, "campaign_id": campaign_id, "status": {"$ne": "deleted"}}
+                )
+            if not existing:
+                existing = await db["conversations"].find_one({
+                    "$and": [
+                        {"$or": pair_clause},
+                        {"$or": [{"collaboration_id": None}, {"collaboration_id": {"$exists": False}}]},
+                        {"status": {"$ne": "deleted"}},
+                    ]
+                })
+            if existing and not existing.get("collaboration_id"):
+                await db["conversations"].update_one(
+                    {"_id": existing["_id"]},
+                    {"$set": {"collaboration_id": collaboration_id, "updated_at": now}},
+                )
+                existing["collaboration_id"] = collaboration_id
+        else:
+            existing = await db["conversations"].find_one({"$or": pair_clause, "status": {"$ne": "deleted"}})
 
-        existing = await db["conversations"].find_one(query)
         if existing:
             # If conversation was archived, reactivate it
             if existing.get("status") == "archived":
@@ -206,12 +239,12 @@ class ChatService:
                     collaboration_id=str(c["collaboration_id"]) if c.get("collaboration_id") else None,
                     campaign_id=str(c["campaign_id"]) if c.get("campaign_id") else None,
                     last_message=str(c.get("last_message") or "") if c.get("last_message") is not None else None,
-                    last_message_at=last_msg_at.isoformat() if isinstance(last_msg_at, datetime) else (str(last_msg_at) if last_msg_at else None),
+                    last_message_at=_to_utc_iso(last_msg_at),
                     unread_counts=unread_dict,
                     unread_count=user_unread,
                     status=str(c.get("status") or "active"),
-                    created_at=created_val.isoformat() if isinstance(created_val, datetime) else (str(created_val) if created_val else datetime.now(timezone.utc).isoformat()),
-                    updated_at=updated_val.isoformat() if isinstance(updated_val, datetime) else (str(updated_val) if updated_val else datetime.now(timezone.utc).isoformat()),
+                    created_at=_to_utc_iso(created_val, fallback_now=True),
+                    updated_at=_to_utc_iso(updated_val, fallback_now=True),
                     other_participant=other_summary
                 ))
             except Exception as exc:
@@ -254,12 +287,12 @@ class ChatService:
             collaboration_id=conv.get("collaboration_id"),
             campaign_id=conv.get("campaign_id"),
             last_message=conv.get("last_message"),
-            last_message_at=conv["last_message_at"].isoformat() if conv.get("last_message_at") else None,
+            last_message_at=_to_utc_iso(conv.get("last_message_at")),
             unread_counts=unread_dict,
             unread_count=unread_dict.get(user_id, 0),
             status=conv.get("status", "active"),
-            created_at=conv["created_at"].isoformat() if conv.get("created_at") else datetime.now(timezone.utc).isoformat(),
-            updated_at=conv["updated_at"].isoformat() if conv.get("updated_at") else datetime.now(timezone.utc).isoformat(),
+            created_at=_to_utc_iso(conv.get("created_at"), fallback_now=True),
+            updated_at=_to_utc_iso(conv.get("updated_at"), fallback_now=True),
             other_participant=other_summary
         )
 
@@ -302,8 +335,8 @@ class ChatService:
                 text=d.get("text", ""),
                 attachments=[AttachmentMetadata(**a) for a in d.get("attachments", [])],
                 read=d.get("read", False),
-                read_at=d["read_at"].isoformat() if d.get("read_at") else None,
-                created_at=d["created_at"].isoformat() if d.get("created_at") else datetime.now(timezone.utc).isoformat()
+                read_at=_to_utc_iso(d.get("read_at")),
+                created_at=_to_utc_iso(d.get("created_at"), fallback_now=True)
             ))
 
         return results
