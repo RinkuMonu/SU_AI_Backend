@@ -610,8 +610,13 @@ class InfluencerDashboardService:
                 {"status": 1, "amount": 1, "net_amount": 1, "payout_amount": 1, "collaboration_id": 1},
             ).to_list(length=200),
             database["marketplace_payouts"].find(
-                {"influencer_id": {"$in": candidates}},
-                {"status": 1, "payout_status": 1, "amount": 1, "net_amount": 1, "payout_amount": 1, "collaboration_id": 1},
+                {
+                    "$or": [
+                        {"influencer_user_id": {"$in": candidates}},
+                        {"influencer_id": {"$in": candidates}},
+                    ]
+                },
+                {"status": 1, "payout_status": 1, "amount": 1, "net_amount": 1, "payout_amount": 1, "collaboration_id": 1, "hiring_request_id": 1},
             ).to_list(length=200),
             database["influencer_campaigns"].count_documents(
                 {"status": {"$in": ["active", "open", "published"]}}

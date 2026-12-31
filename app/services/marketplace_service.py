@@ -2110,12 +2110,44 @@ class MarketplaceService:
         if not isinstance(rating, int) or rating < 1 or rating > 5:
             raise HTTPException(status_code=400, detail="Rating must be an integer between 1 and 5.")
 
-        hr, participant_role = await cls._authorize_participant(collab_id, business_user_id, "businessman", database)
-        if participant_role != "business":
-            raise HTTPException(status_code=403, detail="Only the participating business can review this collaboration.")
+        hr = None
+        collab_doc = None
+        try:
+            hr, participant_role = await cls._authorize_participant(collab_id, business_user_id, "businessman", database)
+            if participant_role != "business":
+                raise HTTPException(status_code=403, detail="Only the participating business can review this collaboration.")
+        except HTTPException as auth_exc:
+            if auth_exc.status_code != 404 or not ObjectId.is_valid(str(collab_id)):
+                raise
+            collab_doc = await database["collaborations"].find_one({"_id": ObjectId(str(collab_id))})
+            if not collab_doc:
+                raise auth_exc
+            linked_hr_id = str(collab_doc.get("hiring_request_id") or "").strip()
+            if linked_hr_id and ObjectId.is_valid(linked_hr_id):
+                hr, participant_role = await cls._authorize_participant(linked_hr_id, business_user_id, "businessman", database)
+                if participant_role != "business":
+                    raise HTTPException(status_code=403, detail="Only the participating business can review this collaboration.")
+            else:
+                uid_str = str(business_user_id)
+                is_biz = str(collab_doc.get("hirer_id") or "") == uid_str
+                if not is_biz and collab_doc.get("business_id") and ObjectId.is_valid(str(collab_doc["business_id"])):
+                    biz = await database["businesses"].find_one({"_id": ObjectId(str(collab_doc["business_id"]))})
+                    if biz and cls._extract_business_owner_id(biz) == uid_str:
+                        is_biz = True
+                if not is_biz:
+                    raise HTTPException(status_code=403, detail="Only the participating business can review this collaboration.")
+                hr = {
+                    "_id": collab_doc["_id"],
+                    "status": collab_doc.get("canonical_status") or collab_doc.get("status"),
+                    "influencer_user_id": collab_doc.get("influencer_id"),
+                    "influencer_id": collab_doc.get("influencer_id"),
+                    "business_id": collab_doc.get("business_id"),
+                    "business_name": collab_doc.get("brand_name") or collab_doc.get("business_name") or "Partner Business",
+                    "campaign_title": collab_doc.get("campaign_name") or collab_doc.get("title") or "Collaboration",
+                }
 
         st = normalize_collab_status(hr.get("status"))
-        if st != "COMPLETED":
+        if st != "COMPLETED" and str(hr.get("status") or "").strip().lower() != "completed":
             raise HTTPException(status_code=400, detail="Reviews can only be submitted after the collaboration is COMPLETED.")
 
         hr_id = str(hr["_id"])
@@ -2150,13 +2182,10 @@ class MarketplaceService:
         res = await database["influencer_reviews"].insert_one(review_doc)
         review_doc["_id"] = res.inserted_id
 
-        # Recalculate genuine average_rating, total_reviews, and reputation_score
-        all_reviews = await database["influencer_reviews"].find(
-            {"influencer_user_id": review_doc["influencer_user_id"]}
-        ).to_list(length=500)
-        total_reviews = len(all_reviews)
-        avg_rating = round(sum(int(r.get("rating") or 0) for r in all_reviews) / total_reviews, 2) if total_reviews else 0.0
-        reputation_score = min(100, int(round((avg_rating / 5.0) * 80 + min(total_reviews, 10) * 2))) if total_reviews else 0
+        summary = await cls.list_influencer_reviews(review_doc["influencer_user_id"], db=database)
+        avg_rating = summary["average_rating"]
+        total_reviews = summary["total_reviews"]
+        reputation_score = summary["reputation_score"]
 
         await database["influencer_profiles"].update_one(
             {"_id": inf_prof["_id"]},
@@ -2203,6 +2232,9 @@ class MarketplaceService:
         database = db if db is not None else get_database()
         prof = await cls._find_influencer_profile(influencer_id, database)
         inf_uid = str(prof.get("user_id") or influencer_id) if prof else str(influencer_id)
+        inf_prof_id = str(prof["_id"]) if prof else ""
+        id_candidates = list({cid for cid in [inf_uid, inf_prof_id, str(influencer_id)] if cid})
+
         docs = await database["influencer_reviews"].find(
             {"influencer_user_id": inf_uid}
         ).sort("created_at", -1).to_list(length=200)
@@ -2220,14 +2252,100 @@ class MarketplaceService:
             }
             for d in docs
         ]
+        reviewed_collab_ids = {r["collaboration_id"] for r in reviews if r["collaboration_id"]}
+
+        # Aggregate live collaboration completions & active pipeline from MongoDB
+        hr_docs = await database["hiring_requests"].find({
+            "$or": [
+                {"influencer_user_id": {"$in": id_candidates}},
+                {"influencer_id": {"$in": id_candidates}},
+            ]
+        }).to_list(length=200)
+        collab_docs = await database["collaborations"].find(
+            {"influencer_id": {"$in": id_candidates}}
+        ).to_list(length=200)
+
+        active_statuses = {
+            "accepted", "in_progress", "active", "work_submitted",
+            "under_review", "revision_requested", "payment_pending",
+            "agreement_pending", "ready_for_signature",
+        }
+        seen_deals: Dict[str, Dict[str, Any]] = {}
+        for h in hr_docs:
+            key = str(h["_id"])
+            st = str(h.get("status") or "").strip().lower()
+            seen_deals[key] = {
+                "id": key,
+                "status": st,
+                "campaign_title": h.get("campaign_title") or h.get("campaign_name") or "Collaboration",
+                "business_name": h.get("business_name") or "Partner Business",
+                "agreed_budget": float(h.get("agreed_budget") or h.get("proposed_budget") or h.get("proposed_compensation") or 0),
+                "completed_at": to_iso(h.get("completed_at") or h.get("updated_at")),
+                "reviewed": key in reviewed_collab_ids,
+            }
+        for c in collab_docs:
+            hr_ref = str(c.get("hiring_request_id") or "").strip()
+            key = hr_ref or str(c["_id"])
+            st = str(c.get("canonical_status") or c.get("status") or "").strip().lower()
+            if key not in seen_deals or st == "completed":
+                seen_deals[key] = {
+                    "id": key,
+                    "status": st,
+                    "campaign_title": c.get("campaign_name") or c.get("title") or "Collaboration",
+                    "business_name": c.get("brand_name") or c.get("business_name") or "Partner Business",
+                    "agreed_budget": float(c.get("agreed_price") or c.get("payout_amount") or 0),
+                    "completed_at": to_iso(c.get("completed_at") or c.get("updated_at")),
+                    "reviewed": (key in reviewed_collab_ids) or (str(c["_id"]) in reviewed_collab_ids),
+                }
+
+        completed_deals = [d for d in seen_deals.values() if d["status"] == "completed"]
+        active_deals = [d for d in seen_deals.values() if d["status"] in active_statuses]
+        completed_collaborations = len(completed_deals)
+        active_collaborations = len(active_deals)
+
+        # Profile completion & verified social accounts
+        profile_completion = int((prof or {}).get("completion_percentage") or 0)
+        social_conns_count = await database["influencer_social_connections"].count_documents(
+            {"user_id": {"$in": id_candidates}, "status": "connected"}
+        )
+        if social_conns_count == 0 and isinstance((prof or {}).get("social_connections"), dict):
+            social_conns_count = sum(
+                1 for v in (prof or {}).get("social_connections", {}).values()
+                if isinstance(v, dict) and v.get("connected")
+            )
+
         total_reviews = len(reviews)
         avg_rating = round(sum(r["rating"] for r in reviews) / total_reviews, 2) if total_reviews else 0.0
-        reputation_score = min(100, int(round((avg_rating / 5.0) * 80 + min(total_reviews, 10) * 2))) if total_reviews else 0
+
+        rating_points = round((avg_rating / 5.0) * 60) if total_reviews else 0
+        review_volume_points = min(total_reviews, 5) * 2
+        completion_points = min(completed_collaborations, 5) * 3
+        profile_points = int(round((min(max(profile_completion, 0), 100) / 100) * 8)) + (7 if social_conns_count > 0 else 0)
+        reputation_score = min(100, rating_points + review_volume_points + completion_points + profile_points)
 
         return {
             "average_rating": avg_rating,
             "total_reviews": total_reviews,
             "reputation_score": reputation_score,
+            "completed_collaborations": completed_collaborations,
+            "active_collaborations": active_collaborations,
+            "profile_completion": profile_completion,
+            "social_verified_count": int(social_conns_count),
+            "completed_deals": sorted(
+                completed_deals,
+                key=lambda x: x.get("completed_at") or "",
+                reverse=True,
+            )[:10],
+            "reputation_breakdown": {
+                "rating_points": rating_points,
+                "rating_max": 60,
+                "review_volume_points": review_volume_points,
+                "review_volume_max": 10,
+                "completion_points": completion_points,
+                "completion_max": 15,
+                "profile_points": profile_points,
+                "profile_max": 15,
+            },
             "reviews": reviews,
         }
 
