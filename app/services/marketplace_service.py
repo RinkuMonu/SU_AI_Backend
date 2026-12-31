@@ -1851,7 +1851,7 @@ class MarketplaceService:
                 title=inf_title,
                 message=inf_msg,
                 dedupe_key=f"hr:{hr_id}:rev:{rev}:inf",
-                action_url=f"/influencer/collaborations/{hr_id}",
+                action_url=f"/influencer/collaborations?id={hr_id}",
                 meta=meta,
                 db=db,
             )

@@ -716,6 +716,8 @@ class MarketplaceAgreementService:
     ) -> Tuple[Dict[str, Any], Dict[str, Any], str]:
         database = db if db is not None else get_database()
         hr, participant_role = await cls.authorize_request_participant(request_id, user_id, user_role, database)
+        if str(hr.get("status") or "").upper() in {"DECLINED", "CANCELLED", "REJECTED"}:
+            raise HTTPException(status_code=400, detail="Cannot create or access an agreement for a declined or cancelled request.")
         ag = await cls.find_agreement_doc(hr, database, raw_request_id=request_id)
         if not ag:
             ag = await cls.build_agreement_document(hr, user_id, participant_role, database, auto_approve=True)
@@ -734,6 +736,8 @@ class MarketplaceAgreementService:
     ) -> Dict[str, Any]:
         database = db if db is not None else get_database()
         hr, participant_role = await cls.authorize_request_participant(request_id, user_id, user_role, database)
+        if str(hr.get("status") or "").upper() in {"DECLINED", "CANCELLED", "REJECTED"}:
+            raise HTTPException(status_code=400, detail="Cannot create an agreement for a declined or cancelled request.")
         existing = await cls.find_agreement_doc(hr, database, raw_request_id=request_id)
         if existing and existing.get("status") not in {"declined", "rejected"}:
             ser_ag = cls.serialize_agreement(existing)

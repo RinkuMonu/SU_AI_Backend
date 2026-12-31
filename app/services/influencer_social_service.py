@@ -566,14 +566,18 @@ class InfluencerSocialService:
             }}
         )
 
-        # Update profile subfield safely
+        # Update profile subfield safely and clear disconnected handle/URL
         profiles_col = db["influencer_profiles"]
+        url_field = f"{norm_platform}_url"
         await profiles_col.update_one(
             {"user_id": user_id_str},
             {"$set": {
                 f"social_accounts.{norm_platform}.connected": False,
                 f"social_accounts.{norm_platform}.verified": False,
                 f"social_accounts.{norm_platform}.verification_status": "unverified",
+                f"social_accounts.{norm_platform}.url": "",
+                f"social_accounts.{norm_platform}.handle": "",
+                url_field: "",
                 "updated_at": now,
             }}
         )

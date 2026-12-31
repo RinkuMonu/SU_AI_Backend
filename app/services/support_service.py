@@ -529,7 +529,7 @@ class SupportService:
                 title=f"Support Reply: {doc.get('subject') or 'Support Ticket'}",
                 message=text[:250] or "New reply from DhandaGrow Support.",
                 dedupe_key=f"sup:msg:{msg_id}:{owner_uid}",
-                action_url=f"/support/{cid}" if doc.get("user_role") == "business" else f"/influencer/support/{cid}",
+                action_url=f"/support?id={cid}" if doc.get("user_role") == "business" else f"/influencer/support?id={cid}",
                 meta={"conversation_id": cid, "message_id": msg_id},
                 db=database,
             )

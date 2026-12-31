@@ -708,6 +708,10 @@ async def update_my_profile(profile_data: dict, current_user: CurrentUser = Depe
 
     existing = await db["influencer_profiles"].find_one({"user_id": user_id})
 
+    clearable_str_fields = {
+        "bio", "location", "instagram_url", "facebook_url",
+        "linkedin_url", "youtube_url", "portfolio_url", "website",
+    }
     clean_input: Dict[str, Any] = {}
     for k, v in profile_data.items():
         if k in ["_id", "id", "user_id", "created_at", "verification_status", "is_social_verified"]:
@@ -715,7 +719,9 @@ async def update_my_profile(profile_data: dict, current_user: CurrentUser = Depe
         if v is None:
             continue
         if isinstance(v, str) and not v.strip():
-            # Never overwrite existing saved fields with empty strings
+            if k in clearable_str_fields:
+                clean_input[k] = ""
+            # Otherwise never overwrite existing saved required fields with empty strings
             continue
         if isinstance(v, list) and len(v) == 0 and existing and existing.get(k):
             # Never overwrite existing list fields with empty arrays in partial updates
@@ -763,18 +769,25 @@ async def update_my_profile(profile_data: dict, current_user: CurrentUser = Depe
 
     if "category" in clean_input and not clean_input.get("primary_niche"):
         clean_input["primary_niche"] = sanitize_text(str(clean_input["category"]), 80)
+        if not clean_input.get("niches"):
+            clean_input["niches"] = [clean_input["primary_niche"]]
     elif "primary_niche" in clean_input and not clean_input.get("category"):
         clean_input["category"] = sanitize_text(str(clean_input["primary_niche"]), 80)
+        if not clean_input.get("niches"):
+            clean_input["niches"] = [clean_input["category"]]
 
     if clean_input.get("username") and isinstance(clean_input["username"], str):
         clean_input["username"] = clean_input["username"].lstrip("@")
 
     if "location" in clean_input:
-        loc_cleaned = sanitize_text(str(clean_input["location"]), 120)
-        if not loc_cleaned or any(bad in loc_cleaned.lower() for bad in ["none", "null"]):
-            clean_input.pop("location", None)
+        if clean_input["location"] == "":
+            clean_input["location"] = ""
         else:
-            clean_input["location"] = loc_cleaned
+            loc_cleaned = sanitize_text(str(clean_input["location"]), 120)
+            if not loc_cleaned or any(bad in loc_cleaned.lower() for bad in ["none", "null"]):
+                clean_input.pop("location", None)
+            else:
+                clean_input["location"] = loc_cleaned
 
     # =========================================================================
     # BACKEND VALIDATION RULES
@@ -1742,8 +1755,10 @@ async def list_collaborations(
 
         # Attach business details
         b_id = c.get("business_id")
+        biz_owner_uid = str(c.get("hirer_id") or "")
         business_info = {
             "id": str(b_id or ""),
+            "owner_id": biz_owner_uid,
             "name": "Local Business Partner",
             "category": "Small Business",
             "location": "India",
@@ -1752,6 +1767,8 @@ async def list_collaborations(
         if b_id and ObjectId.is_valid(b_id):
             b_doc = await db["businesses"].find_one({"_id": ObjectId(b_id)})
             if b_doc:
+                biz_owner_uid = str(b_doc.get("owner_id") or b_doc.get("user_id") or biz_owner_uid)
+                business_info["owner_id"] = biz_owner_uid
                 business_info["name"] = b_doc.get("name") or b_doc.get("business_name") or business_info["name"]
                 business_info["category"] = normalize_business_category(b_doc.get("category"))
                 business_info["location"] = b_doc.get("city") or b_doc.get("location") or business_info["location"]
@@ -1769,6 +1786,7 @@ async def list_collaborations(
             "hiring_request_id": hr_ref,
             "campaign_id": str(c.get("campaign_id") or ""),
             "business_id": str(b_id or ""),
+            "business_user_id": biz_owner_uid,
             "business": business_info,
             "business_name": business_info["name"],
             "business_category": business_info["category"],
@@ -1804,8 +1822,10 @@ async def list_collaborations(
             continue
 
         b_id = a.get("business_id")
+        biz_owner_uid = ""
         business_info = {
             "id": str(b_id or ""),
+            "owner_id": "",
             "name": "Local Business Partner",
             "category": "Small Business",
             "location": "India",
@@ -1814,6 +1834,8 @@ async def list_collaborations(
         if b_id and ObjectId.is_valid(b_id):
             b_doc = await db["businesses"].find_one({"_id": ObjectId(b_id)})
             if b_doc:
+                biz_owner_uid = str(b_doc.get("owner_id") or b_doc.get("user_id") or "")
+                business_info["owner_id"] = biz_owner_uid
                 business_info["name"] = b_doc.get("name") or b_doc.get("business_name") or business_info["name"]
                 business_info["category"] = normalize_business_category(b_doc.get("category"))
                 business_info["location"] = b_doc.get("city") or b_doc.get("location") or business_info["location"]
@@ -1838,6 +1860,7 @@ async def list_collaborations(
             "hiring_request_id": aid,
             "campaign_id": camp_id,
             "business_id": str(b_id or ""),
+            "business_user_id": biz_owner_uid,
             "business": business_info,
             "business_name": business_info["name"],
             "business_category": business_info["category"],

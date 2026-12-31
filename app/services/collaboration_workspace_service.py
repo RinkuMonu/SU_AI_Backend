@@ -1537,7 +1537,7 @@ class CollaborationWorkspaceService:
         hr_id = str((hr_doc or {}).get("_id") or primary.get("hiring_request_id") or cid)
         if recipient_role == "influencer":
             uid = str((hr_doc or {}).get("influencer_user_id") or primary.get("influencer_id") or "")
-            action_url = f"/influencer/collaborations/{hr_id}"
+            action_url = f"/influencer/collaborations?id={hr_id}"
         else:
             uid = str((hr_doc or {}).get("hirer_id") or primary.get("hirer_id") or "")
             if not uid and primary.get("business_id") and ObjectId.is_valid(str(primary["business_id"])):
