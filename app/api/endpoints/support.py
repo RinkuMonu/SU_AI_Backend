@@ -219,6 +219,10 @@ async def reopen_support_conversation(
 @router.post("/ask-ai")
 async def ask_help_uni_ai(payload: HelpAskRequest, request: Request):
     """Public low-cost Ask UNI AI endpoint for the Help Center page."""
+    import asyncio
+    from app.core.database import get_database
+    from app.services.prompt_cache import get_cached_prompt_response, save_cached_prompt_response
+
     client_ip = request.client.host if request.client else "unknown"
     now = time.time()
     q_times = _HELP_RATE_BUCKET[client_ip]
@@ -236,6 +240,17 @@ async def ask_help_uni_ai(payload: HelpAskRequest, request: Request):
         if any(k in q_low for k in keywords) and len(q_low.split()) <= 9:
             return {"success": True, "answer": answer, "source": "faq_cache"}
 
+    db = None
+    try:
+        db = await get_database()
+    except Exception:
+        db = None
+
+    # 1b. Shared Prompt Cache check (RAM + MongoDB ai_prompt_cache)
+    cached = await get_cached_prompt_response(db, question, language="Hinglish")
+    if cached and cached.get("response"):
+        return {"success": True, "answer": cached["response"], "source": "prompt_cache"}
+
     # 2. Low-token AI answer via AIService (gpt-4.1-mini)
     system_prompt = (
         "You are UNI AI, the Help Center assistant for DhandaGrow AI (India's AI marketing platform). "
@@ -251,7 +266,12 @@ async def ask_help_uni_ai(payload: HelpAskRequest, request: Request):
             system_instruction=system_prompt,
             options={"temperature": 0.4, "max_tokens": 350},
         )
-        return {"success": True, "answer": res.get("text", "").strip(), "source": "ai"}
+        ans_text = res.get("text", "").strip()
+        if ans_text:
+            asyncio.create_task(
+                save_cached_prompt_response(db, question, ans_text, language="Hinglish")
+            )
+        return {"success": True, "answer": ans_text, "source": "ai"}
     except Exception:
         return {
             "success": True,

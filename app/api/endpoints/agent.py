@@ -1,5 +1,7 @@
+import json
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from app.core.security import get_current_user
 from app.core.database import get_database
@@ -17,9 +19,17 @@ def _extract_agent_uid(current_user) -> str:
     return str(getattr(current_user, "id", ""))
 
 
+class AttachmentPayload(BaseModel):
+    type: str  # "image" | "document"
+    name: str
+    mime_type: Optional[str] = None
+    data: str  # base64 data URL or raw text
+
+
 class CommandRequest(BaseModel):
     command: str
     session_id: Optional[str] = None
+    attachment: Optional[AttachmentPayload] = None
 
 
 @router.post("/command")
@@ -41,6 +51,36 @@ async def execute_command(
         db, user_id, request.command, session_id=request.session_id
     )
     return result
+
+
+@router.post("/command/stream")
+async def execute_command_stream(
+    request: CommandRequest,
+    current_user=Depends(get_current_user),
+    db=Depends(get_database)
+):
+    """Streams UNI AI response tokens over Server-Sent Events (SSE)."""
+    user_id = _extract_agent_uid(current_user)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    attachment_dict = request.attachment.model_dump() if request.attachment else None
+
+    async def event_generator():
+        async for ev in agent_service.stream_and_execute(
+            db, user_id, request.command, session_id=request.session_id, attachment=attachment_dict
+        ):
+            yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/sessions")

@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from fastapi.responses import RedirectResponse, PlainTextResponse
 from bson import ObjectId
 
-from app.core.security import get_current_user, get_current_user_optional
+from app.core.security import get_current_user, get_current_user_optional, require_workspace_owner, require_publish_permission
 import urllib.parse
 from app.core.database import get_database
 from app.core.config import settings
@@ -109,7 +109,13 @@ async def instagram_connect(
     from app.services.facebook_service import FacebookService, FACEBOOK_LOGIN_PERMISSIONS
     from app.api.endpoints.facebook import resolve_frontend_url as fb_resolve_frontend_url
 
-    user_id = str(current_user.get("id") or current_user.get("_id")) if current_user else "pending_login"
+    if current_user and current_user.get("is_team_member"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the Business Owner can connect or modify social accounts.",
+        )
+
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id")) if current_user else "pending_login"
     effective_frontend = fb_resolve_frontend_url({"frontend_url": frontend_url}) if frontend_url else resolve_frontend_url(None)
 
     if FacebookService.is_configured():
@@ -127,7 +133,11 @@ async def instagram_connect(
             if getattr(settings, "FACEBOOK_SCOPES", None)
             else FACEBOOK_LOGIN_PERMISSIONS
         )
-        auth_url = FacebookService.get_authorization_url(state=state, custom_scopes=fb_scopes)
+        auth_url = FacebookService.get_authorization_url(
+            state=state,
+            custom_scopes=fb_scopes,
+            config_id=getattr(settings, "FACEBOOK_IG_CONFIG_ID", None),
+        )
         return InstagramConnectResponse(
             authorization_url=auth_url,
             scopes=fb_scopes,
@@ -322,7 +332,7 @@ async def instagram_callback(
         )
 
 
-@router.post("/exchange-token", response_model=InstagramTokenResponse)
+@router.post("/exchange-token", response_model=InstagramTokenResponse, dependencies=[Depends(require_workspace_owner)])
 async def exchange_instagram_code(
     payload: InstagramExchangeCodeRequest,
     current_user=Depends(get_current_user),
@@ -332,7 +342,7 @@ async def exchange_instagram_code(
     Direct JSON API endpoint to exchange authorization code for access token.
     Saves connection across businesses, users, and instagram_connections.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
 
     if InstagramService.is_demo_mode() or payload.code == "demo_ig_code":
         demo_token = "DEMO_IG_ACCESS_TOKEN"
@@ -379,7 +389,7 @@ async def get_instagram_access_token(
     """
     Direct endpoint to retrieve current active Instagram Access Token and connection info.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     try:
         token = await InstagramService.get_decrypted_token(db, user_id)
         connection = await InstagramService.get_connection(db, user_id)
@@ -406,7 +416,7 @@ async def get_instagram_access_token(
         raise
 
 
-@router.post("/save-token", response_model=InstagramTokenResponse)
+@router.post("/save-token", response_model=InstagramTokenResponse, dependencies=[Depends(require_workspace_owner)])
 async def instagram_save_token(
     payload: InstagramSaveTokenRequest,
     current_user=Depends(get_current_user),
@@ -416,7 +426,7 @@ async def instagram_save_token(
     Directly save and activate an Instagram Access Token.
     Saves connection across businesses, users, and instagram_connections.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     token = payload.access_token.strip()
 
     if not token:
@@ -460,7 +470,7 @@ async def instagram_status(
     db=Depends(get_database),
 ):
     """Check Instagram connection status. Returns account details and connection flag."""
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     conn = await InstagramService.get_connection(db, user_id)
 
     configured = InstagramService.is_configured()
@@ -487,13 +497,13 @@ async def instagram_status(
     return InstagramStatusResponse(connected=False, configured=configured, message=cfg_msg)
 
 
-@router.post("/disconnect", response_model=InstagramDisconnectResponse)
+@router.post("/disconnect", response_model=InstagramDisconnectResponse, dependencies=[Depends(require_workspace_owner)])
 async def instagram_disconnect(
     current_user=Depends(get_current_user),
     db=Depends(get_database),
 ):
     """Disconnect Instagram for the current user across businesses, users, and instagram_connections."""
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     success = await InstagramService.disconnect(db, user_id)
     await sync_business_social_status(db, user_id)
 
@@ -512,7 +522,7 @@ async def verify_instagram_token(
     Verify if the currently saved Instagram access token is still valid.
     Pings Instagram API to check token health.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     conn = await InstagramService.get_connection(db, user_id)
 
     if _should_use_demo(conn):
@@ -541,7 +551,7 @@ async def instagram_profile(
     db=Depends(get_database),
 ):
     """Fetch Instagram profile data."""
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     conn = await InstagramService.get_connection(db, user_id)
 
     if _should_use_demo(conn):
@@ -569,14 +579,14 @@ async def instagram_profile(
 # Publishing — Image Post
 # ──────────────────────────────────────────────
 
-@router.post("/post", response_model=InstagramPublishResponse)
+@router.post("/post", response_model=InstagramPublishResponse, dependencies=[Depends(require_publish_permission)])
 async def instagram_post(
     request: InstagramPostRequest,
     current_user=Depends(get_current_user),
     db=Depends(get_database),
 ):
     """Publish an image post to Instagram."""
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     conn = await InstagramService.get_connection(db, user_id)
 
     if _should_use_demo(conn):
@@ -628,14 +638,14 @@ async def instagram_post(
 # Publishing — Reel
 # ──────────────────────────────────────────────
 
-@router.post("/reel", response_model=InstagramPublishResponse)
+@router.post("/reel", response_model=InstagramPublishResponse, dependencies=[Depends(require_publish_permission)])
 async def instagram_reel(
     request: InstagramReelRequest,
     current_user=Depends(get_current_user),
     db=Depends(get_database),
 ):
     """Publish a reel to Instagram."""
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     conn = await InstagramService.get_connection(db, user_id)
 
     if _should_use_demo(conn):
@@ -686,7 +696,7 @@ async def instagram_media(
     db=Depends(get_database),
 ):
     """Get recent Instagram media."""
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     conn = await InstagramService.get_connection(db, user_id)
 
     if _should_use_demo(conn):
@@ -739,7 +749,7 @@ async def get_comments(
     db=Depends(get_database),
 ):
     """Get comments on an Instagram media object."""
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     conn = await InstagramService.get_connection(db, user_id)
 
     if _should_use_demo(conn):
@@ -781,7 +791,7 @@ async def reply_to_comment(
     db=Depends(get_database),
 ):
     """Reply to a comment on Instagram."""
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     conn = await InstagramService.get_connection(db, user_id)
 
     if _should_use_demo(conn):
@@ -810,7 +820,7 @@ async def hide_comment(
     db=Depends(get_database),
 ):
     """Hide or unhide a comment."""
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     conn = await InstagramService.get_connection(db, user_id)
 
     if _should_use_demo(conn):
@@ -834,7 +844,7 @@ async def delete_comment(
     db=Depends(get_database),
 ):
     """Delete a comment."""
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     conn = await InstagramService.get_connection(db, user_id)
 
     if _should_use_demo(conn):
@@ -860,7 +870,7 @@ async def get_conversations(
     db=Depends(get_database),
 ):
     """Get Instagram DM conversations."""
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     conn = await InstagramService.get_connection(db, user_id)
 
     if _should_use_demo(conn):
@@ -903,7 +913,7 @@ async def get_conversation_messages(
     db=Depends(get_database),
 ):
     """Get messages in a specific conversation."""
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     conn = await InstagramService.get_connection(db, user_id)
 
     if _should_use_demo(conn):
@@ -946,7 +956,7 @@ async def send_message(
     Send a message to an Instagram user.
     The recipient must have messaged the professional account first.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     conn = await InstagramService.get_connection(db, user_id)
 
     if _should_use_demo(conn):
@@ -975,7 +985,7 @@ async def send_message(
 # Scheduling (integrates with existing post_queue)
 # ──────────────────────────────────────────────
 
-@router.post("/schedule")
+@router.post("/schedule", dependencies=[Depends(require_publish_permission)])
 async def schedule_instagram_post(
     request: InstagramScheduleRequest,
     current_user=Depends(get_current_user),
@@ -985,7 +995,7 @@ async def schedule_instagram_post(
     Schedule an Instagram post or reel for future publishing.
     Integrates with the existing autopilot/scheduler system.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
 
     # Create queue item compatible with existing scheduler
     queue_item = {
@@ -1036,7 +1046,7 @@ async def get_insights(
     db=Depends(get_database),
 ):
     """Get Instagram account insights."""
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     conn = await InstagramService.get_connection(db, user_id)
 
     if _should_use_demo(conn):
@@ -1083,7 +1093,7 @@ async def get_media_insights(
     db=Depends(get_database),
 ):
     """Get insights for a specific Instagram media."""
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     conn = await InstagramService.get_connection(db, user_id)
 
     if _should_use_demo(conn):

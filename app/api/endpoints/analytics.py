@@ -155,7 +155,35 @@ async def get_visual_forecast(
                 range_param=range_param,
             )
 
+        # Cache forecast per user + range + total_generations for 15 minutes to avoid repeat credit charges
+        from datetime import datetime, timedelta, timezone
+        total_gen = int((analytics_data.get("ai_usage") or {}).get("total_generations", 0))
+        cache_key = f"{user_id}:{range_param}:{total_gen}"
+        now = datetime.now(timezone.utc)
+        try:
+            cached_doc = await db["analytics_forecast_cache"].find_one(
+                {"cache_key": cache_key, "expires_at": {"$gt": now}}
+            )
+            if cached_doc and isinstance(cached_doc.get("forecast"), dict):
+                return {"success": True, "data": cached_doc["forecast"], "cached": True}
+        except Exception:
+            pass
+
         forecast_data = await service.generate_visual_forecast(analytics_data, range_days)
+        try:
+            await db["analytics_forecast_cache"].update_one(
+                {"cache_key": cache_key},
+                {
+                    "$set": {
+                        "cache_key": cache_key,
+                        "forecast": forecast_data,
+                        "expires_at": now + timedelta(minutes=15),
+                    }
+                },
+                upsert=True,
+            )
+        except Exception:
+            pass
         await CreditService.deduct_credits(db, user_id, "business_analytics")
         return {"success": True, "data": forecast_data}
     except HTTPException:

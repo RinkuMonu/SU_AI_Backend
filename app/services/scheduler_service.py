@@ -6,6 +6,7 @@ from datetime import datetime, timezone, timedelta
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
 from motor.motor_asyncio import AsyncIOMotorClient
 from app.core.config import settings
 
@@ -107,6 +108,51 @@ class SchedulerService:
         self.scheduler.start()
         logger.info("Autopilot Scheduler Service started successfully (9 jobs registered).")
 
+        # Re-register exact-time DateTriggers for any future pending post_queue items
+        try:
+            now = datetime.now(timezone.utc)
+            future_cursor = self.db["post_queue"].find({
+                "status": "pending",
+                "scheduled_for": {"$gt": now},
+            })
+            future_items = await future_cursor.to_list(length=200)
+            for item in future_items:
+                run_at = item.get("scheduled_for")
+                if isinstance(run_at, datetime):
+                    self.schedule_exact_post(str(item["_id"]), run_at)
+        except Exception as reg_err:
+            logger.warning(f"Failed to re-register exact post triggers on startup: {reg_err}")
+
+    def schedule_exact_post(self, queue_id: str, run_at: datetime):
+        """Schedules a one-shot exact-time trigger for a queued post/reel."""
+        if not self.scheduler or not self.scheduler.running:
+            return
+        if run_at.tzinfo is None:
+            run_at = run_at.replace(tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc)
+        effective_run = run_at if run_at > now else (now + timedelta(seconds=2))
+        job_id = f"exact_post_{queue_id}"
+        self.scheduler.add_job(
+            self.execute_pending_posts,
+            DateTrigger(run_date=effective_run),
+            id=job_id,
+            name=f"Exact-time publish for queue {queue_id}",
+            replace_existing=True,
+            misfire_grace_time=300,
+        )
+        logger.info(f"Registered exact-time job {job_id} for {effective_run.isoformat()}")
+
+    def cancel_exact_post(self, queue_id: str):
+        """Cancels an existing exact-time trigger if unscheduled or deleted."""
+        if not self.scheduler or not self.scheduler.running:
+            return
+        job_id = f"exact_post_{queue_id}"
+        try:
+            if self.scheduler.get_job(job_id):
+                self.scheduler.remove_job(job_id)
+        except Exception:
+            pass
+
     async def stop(self):
         logger.info("Stopping Autopilot Scheduler Service...")
         if self.scheduler.running:
@@ -140,7 +186,7 @@ class SchedulerService:
             from app.services.social_service import SocialService
             from app.services.instagram_service import InstagramService
             from app.services.facebook_service import FacebookService
-            from app.services.linkedin_service import LinkedinService
+            from app.services.linkedin_service import LinkedInService as LinkedinService
 
             social_svc = SocialService()
 
@@ -218,14 +264,15 @@ class SchedulerService:
                             raise Exception("Instagram account not connected")
 
                     elif platform == "facebook":
-                        if content_id and not image_url:
+                        if content_id and not image_url and not video_url:
                             await social_svc.publish_to_facebook(self.db, business_id, content_id)
                         else:
                             await FacebookService.publish_post(
                                 db=self.db,
                                 user_id=user_id,
                                 caption=caption,
-                                image_url=image_url or video_url or None,
+                                image_url=image_url or None,
+                                video_url=video_url or None,
                                 content_id=content_id,
                                 business_id=business_id or None,
                             )
@@ -241,11 +288,20 @@ class SchedulerService:
                         )
                     else:
                         raise Exception(f"Unsupported scheduled platform: {platform}")
-
                     await self.db["post_queue"].update_one(
                         {"_id": item_id},
                         {"$set": {"status": "published", "error_message": None, "published_at": now}},
                     )
+                    if content_id:
+                        try:
+                            from bson import ObjectId
+                            if ObjectId.is_valid(content_id):
+                                await self.db["contents"].update_one(
+                                    {"_id": ObjectId(content_id)},
+                                    {"$set": {"status": "Published", "updated_at": now}},
+                                )
+                        except Exception:
+                            pass
                     published_count += 1
                 except Exception as post_err:
                     failed_count += 1

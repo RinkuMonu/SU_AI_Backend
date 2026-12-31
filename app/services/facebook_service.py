@@ -17,9 +17,12 @@ Handles:
 - Direct access token retrieval endpoints
 """
 import logging
+import mimetypes
 import secrets
+from pathlib import Path
 from typing import Optional, Dict, Any, List
 from datetime import datetime, timezone, timedelta
+from urllib.parse import urlparse
 import httpx
 from fastapi import HTTPException
 from bson import ObjectId
@@ -28,6 +31,30 @@ from app.core.config import settings
 from app.services.instagram_service import encrypt_token, decrypt_token, safe_decrypt_token
 
 logger = logging.getLogger(__name__)
+_BACKEND_ROOT = Path(__file__).resolve().parents[2]
+_UPLOADS_ROOT = (_BACKEND_ROOT / "uploads").resolve()
+_FRONTEND_IMAGES_ROOT = (_BACKEND_ROOT.parent / "SU_AI_Frontend" / "public" / "images").resolve()
+
+
+def _resolve_local_upload_path(media_url: Optional[str]) -> Optional[Path]:
+    """Resolve an `/uploads/...` or `/images/...` URL/path to a safe local file path if present on disk."""
+    if not media_url or not isinstance(media_url, str):
+        return None
+    raw = media_url.strip()
+    rel_path = urlparse(raw).path if raw.startswith(("http://", "https://")) else raw
+
+    if rel_path.startswith("/uploads/"):
+        candidate = (_BACKEND_ROOT / rel_path.lstrip("/")).resolve()
+        root = _UPLOADS_ROOT
+    elif rel_path.startswith("/images/"):
+        candidate = (_FRONTEND_IMAGES_ROOT.parent / rel_path.lstrip("/")).resolve()
+        root = _FRONTEND_IMAGES_ROOT
+    else:
+        return None
+
+    if not candidate.is_relative_to(root) or not candidate.is_file():
+        return None
+    return candidate
 
 GRAPH_API_BASE = "https://graph.facebook.com"
 
@@ -55,13 +82,6 @@ class FacebookService:
         """
         backend_url = getattr(settings, "BACKEND_URL", "").rstrip("/")
         configured = getattr(settings, "FACEBOOK_REDIRECT_URI", "").strip()
-        # If in live production (api.dhandagrow.com), avoid stale ngrok or localtunnel from .env
-        if backend_url and "ngrok" not in backend_url and "localhost" not in backend_url and "127.0.0.1" not in backend_url:
-            if not configured or "ngrok" in configured or "localhost" in configured or "loca.lt" in configured:
-                return f"{backend_url}/api/facebook/callback"
-
-        if backend_url and ("ngrok" in backend_url or "localhost" in backend_url):
-            return f"{backend_url}/api/facebook/callback"
         if configured:
             return configured
         if backend_url:
@@ -81,10 +101,15 @@ class FacebookService:
         return not FacebookService.is_configured()
 
     @classmethod
-    def get_authorization_url(cls, state: str, custom_scopes: Optional[List[str]] = None) -> str:
+    def get_authorization_url(
+        cls,
+        state: str,
+        custom_scopes: Optional[List[str]] = None,
+        config_id: Optional[str] = None,
+    ) -> str:
         """
         Generate Facebook Login authorization URL.
-        Only valid Facebook permissions are passed (never instagram_business_*).
+        Supports Facebook Login for Business / Unified Login via `config_id` when provided.
         """
         app_id = getattr(settings, "FACEBOOK_APP_ID", None) or getattr(settings, "INSTAGRAM_APP_ID", None)
         if not app_id:
@@ -92,6 +117,17 @@ class FacebookService:
 
         redirect_uri = cls.get_redirect_uri()
         api_version = getattr(settings, "FACEBOOK_API_VERSION", "v19.0")
+
+        if config_id:
+            return (
+                f"https://www.facebook.com/{api_version}/dialog/oauth"
+                f"?client_id={app_id}"
+                f"&config_id={config_id}"
+                f"&redirect_uri={redirect_uri}"
+                f"&response_type=code"
+                f"&override_default_response_type=true"
+                f"&state={state}"
+            )
 
         configured_scopes = getattr(settings, "FACEBOOK_SCOPES", None)
         if custom_scopes:
@@ -287,6 +323,124 @@ class FacebookService:
                         }
                 pages.append(page_info)
 
+            # Unified / Granular-scope fallback via debug_token when /me/accounts and /me return empty
+            if not pages_list or not linked_ig:
+                app_id = getattr(settings, "FACEBOOK_APP_ID", None) or getattr(settings, "INSTAGRAM_APP_ID", None)
+                app_secret = getattr(settings, "FACEBOOK_APP_SECRET", None) or getattr(settings, "INSTAGRAM_APP_SECRET", None)
+                if app_id and app_secret:
+                    try:
+                        dbg_res = await client.get(
+                            f"{GRAPH_API_BASE}/{api_version}/debug_token",
+                            params={
+                                "input_token": user_access_token,
+                                "access_token": f"{app_id}|{app_secret}",
+                            },
+                        )
+                        if dbg_res.status_code == 200:
+                            dbg_data = dbg_res.json().get("data") or {}
+                            granular = dbg_data.get("granular_scopes") or []
+
+                            # 1. Resolve Facebook Pages from pages_* granular_scopes if /me/accounts was empty
+                            if not pages_list:
+                                page_target_ids: List[str] = []
+                                for gs in granular:
+                                    if str(gs.get("scope", "")).startswith("pages_"):
+                                        for tid in gs.get("target_ids") or []:
+                                            if str(tid) not in page_target_ids:
+                                                page_target_ids.append(str(tid))
+                                for pid in page_target_ids:
+                                    p_res = await client.get(
+                                        f"{GRAPH_API_BASE}/{api_version}/{pid}",
+                                        params={
+                                            "fields": (
+                                                "id,name,access_token,category,"
+                                                "instagram_business_account{id,username,name,profile_picture_url,followers_count,media_count}"
+                                            ),
+                                            "access_token": user_access_token,
+                                        },
+                                    )
+                                    if p_res.status_code == 200:
+                                        p_item = p_res.json()
+                                        if p_item.get("id"):
+                                            pages_list.append(p_item)
+                                            p_ig = p_item.get("instagram_business_account")
+                                            p_tok = p_item.get("access_token") or user_access_token
+                                            pages.append({
+                                                "page_id": p_item.get("id"),
+                                                "page_name": p_item.get("name"),
+                                                "page_access_token": p_tok,
+                                                "category": p_item.get("category"),
+                                                **(
+                                                    {"instagram_business_account": {
+                                                        "id": p_ig.get("id"),
+                                                        "username": p_ig.get("username"),
+                                                        "name": p_ig.get("name"),
+                                                        "profile_picture_url": p_ig.get("profile_picture_url"),
+                                                        "followers_count": p_ig.get("followers_count"),
+                                                        "media_count": p_ig.get("media_count"),
+                                                        "account_type": p_ig.get("account_type", "BUSINESS"),
+                                                    }} if p_ig else {}
+                                                ),
+                                            })
+                                            if p_ig and not linked_ig:
+                                                linked_ig = {
+                                                    "id": p_ig.get("id"),
+                                                    "username": p_ig.get("username"),
+                                                    "name": p_ig.get("name"),
+                                                    "profile_picture_url": p_ig.get("profile_picture_url"),
+                                                    "followers_count": p_ig.get("followers_count"),
+                                                    "media_count": p_ig.get("media_count"),
+                                                    "account_type": p_ig.get("account_type", "BUSINESS"),
+                                                    "linked_page_id": p_item.get("id"),
+                                                    "linked_page_name": p_item.get("name"),
+                                                    "page_access_token": p_tok,
+                                                }
+
+                            # 2. Resolve Instagram Business Account from instagram_* granular_scopes or System User
+                            if not linked_ig:
+                                target_ids: List[str] = []
+                                for gs in granular:
+                                    if str(gs.get("scope", "")).startswith("instagram_"):
+                                        for tid in gs.get("target_ids") or []:
+                                            if str(tid) not in target_ids:
+                                                target_ids.append(str(tid))
+
+                                sys_user_id = dbg_data.get("user_id")
+                                if not target_ids and sys_user_id:
+                                    assigned_res = await client.get(
+                                        f"{GRAPH_API_BASE}/{api_version}/{sys_user_id}/assigned_instagram_accounts",
+                                        params={"access_token": user_access_token},
+                                    )
+                                    if assigned_res.status_code == 200:
+                                        for item in assigned_res.json().get("data") or []:
+                                            if item.get("id") and str(item["id"]) not in target_ids:
+                                                target_ids.append(str(item["id"]))
+
+                                for ig_id in target_ids:
+                                    ig_res = await client.get(
+                                        f"{GRAPH_API_BASE}/{api_version}/{ig_id}",
+                                        params={
+                                            "fields": "id,username,name,profile_picture_url,followers_count,media_count",
+                                            "access_token": user_access_token,
+                                        },
+                                    )
+                                    if ig_res.status_code == 200:
+                                        ig_data = ig_res.json()
+                                        if ig_data.get("id"):
+                                            linked_ig = {
+                                                "id": ig_data["id"],
+                                                "username": ig_data.get("username"),
+                                                "name": ig_data.get("name"),
+                                                "profile_picture_url": ig_data.get("profile_picture_url"),
+                                                "followers_count": ig_data.get("followers_count"),
+                                                "media_count": ig_data.get("media_count"),
+                                                "account_type": "BUSINESS",
+                                                "page_access_token": user_access_token,
+                                            }
+                                            break
+                    except Exception as ex_unified:
+                        logger.warning(f"Unified/granular debug_token resolution failed: {ex_unified}")
+
             return {
                 "pages": pages,
                 "instagram_account": linked_ig,
@@ -310,6 +464,7 @@ class FacebookService:
 
         pages = pages_data.get("pages", [])
         ig = pages_data.get("instagram_account")
+        ig_only = bool(ig and not pages)
 
         primary_page = pages[0] if pages else {}
         page_token = primary_page.get("page_access_token") or access_token
@@ -334,34 +489,38 @@ class FacebookService:
 
         business_query = {"$or": business_query_or}
 
-        business_update = {
+        business_update: Dict[str, Any] = {
             "user_id": user_id,
             "owner_id": user_id,
             "ownerId": user_id,
             "userId": user_id,
-            "fb_access_token": page_token,
-            "fb_page_access_token": page_token,
-            "fb_user_access_token": access_token,
-            "fb_access_token_encrypted": encrypted_page_token,
-            "fb_user_access_token_encrypted": encrypted_token,
-            "fb_token_expires_at": expires_at,
-            "fb_pages": [
-                {
-                    "page_id": p.get("page_id"),
-                    "page_name": p.get("page_name"),
-                    "category": p.get("category"),
-                }
-                for p in pages
-            ],
-            "fb_connected": True,
             "updated_at": now,
         }
+        if not ig_only:
+            business_update.update({
+                "fb_access_token": page_token,
+                "fb_page_access_token": page_token,
+                "fb_user_access_token": access_token,
+                "fb_access_token_encrypted": encrypted_page_token,
+                "fb_user_access_token_encrypted": encrypted_token,
+                "fb_token_expires_at": expires_at,
+                "fb_pages": [
+                    {
+                        "page_id": p.get("page_id"),
+                        "page_name": p.get("page_name"),
+                        "category": p.get("category"),
+                    }
+                    for p in pages
+                ],
+                "fb_connected": True,
+            })
 
         if primary_page.get("page_id"):
             business_update["fb_page_id"] = primary_page["page_id"]
             business_update["fb_page_name"] = primary_page.get("page_name")
 
         if ig:
+            business_update["ig_connected"] = True
             business_update["ig_account_id"] = ig.get("id")
             business_update["ig_username"] = ig.get("username")
             business_update["ig_access_token"] = ig.get("page_access_token") or access_token
@@ -375,43 +534,48 @@ class FacebookService:
         # The Facebook tokens are already securely saved on the user document below.
 
         # 2. Update users collection
-        user_doc_update = {
-            "facebook_access_token": encrypted_token,
-            "facebook_connected": True,
-            "facebook_connected_at": now,
-            "fb_page_id": primary_page.get("page_id"),
-            "fb_page_access_token": encrypted_page_token,
-        }
+        user_doc_update: Dict[str, Any] = {}
+        if not ig_only:
+            user_doc_update.update({
+                "facebook_access_token": encrypted_token,
+                "facebook_connected": True,
+                "facebook_connected_at": now,
+                "fb_page_id": primary_page.get("page_id"),
+                "fb_page_access_token": encrypted_page_token,
+            })
         if ig:
+            user_doc_update["instagram_connected"] = True
             user_doc_update["instagram_access_token"] = encrypt_token(ig.get("page_access_token") or access_token)
             user_doc_update["instagram_username"] = ig.get("username")
             user_doc_update["instagram_business_id"] = ig.get("id")
 
         oid = ObjectId(user_id) if ObjectId.is_valid(user_id) else user_id
-        await db["users"].update_one(
-            {"_id": oid},
-            {"$set": user_doc_update},
-        )
+        if user_doc_update:
+            await db["users"].update_one(
+                {"_id": oid},
+                {"$set": user_doc_update},
+            )
 
-        # 3. Sync facebook_connections collection (authoritative for social connectivity status)
-        fb_conn_doc = {
-            "user_id": user_id,
-            "platform": "facebook",
-            "fb_page_id": primary_page.get("page_id") or "",
-            "account_id": primary_page.get("page_id") or "",
-            "fb_page_name": primary_page.get("page_name") or "Facebook Page",
-            "account_name": primary_page.get("page_name") or "Facebook Page",
-            "account_type": "PAGE",
-            "encrypted_access_token": encrypted_page_token,
-            "encrypted_user_access_token": encrypted_token,
-            "connected": True,
-            "updated_at": now,
-        }
-        await db["facebook_connections"].update_one(
-            {"user_id": user_id, "platform": "facebook"},
-            {"$set": fb_conn_doc, "$setOnInsert": {"created_at": now}},
-            upsert=True,
-        )
+        # 3. Sync facebook_connections collection (only when Facebook pages/login flow ran)
+        if not ig_only:
+            fb_conn_doc = {
+                "user_id": user_id,
+                "platform": "facebook",
+                "fb_page_id": primary_page.get("page_id") or "",
+                "account_id": primary_page.get("page_id") or "",
+                "fb_page_name": primary_page.get("page_name") or "Facebook Page",
+                "account_name": primary_page.get("page_name") or "Facebook Page",
+                "account_type": "PAGE",
+                "encrypted_access_token": encrypted_page_token,
+                "encrypted_user_access_token": encrypted_token,
+                "connected": True,
+                "updated_at": now,
+            }
+            await db["facebook_connections"].update_one(
+                {"user_id": user_id, "platform": "facebook"},
+                {"$set": fb_conn_doc, "$setOnInsert": {"created_at": now}},
+                upsert=True,
+            )
 
         # 4. If Instagram business account is linked, also sync with instagram_connections
         if ig:
@@ -738,6 +902,7 @@ class FacebookService:
         image_url: Optional[str] = None,
         content_id: Optional[str] = None,
         business_id: Optional[str] = None,
+        video_url: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Publish a post (text or photo) to the connected Facebook Page.
@@ -847,7 +1012,7 @@ class FacebookService:
 
         api_version = getattr(settings, "FACEBOOK_API_VERSION", "v19.0")
 
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=120.0 if video_url else 30.0) as client:
             # 1. Automatically resolve real Page Access Token from /me/accounts if token is user token or page token missing
             user_token_candidate = safe_decrypt_token(
                 (business and (business.get("fb_user_access_token") or business.get("fb_user_access_token_encrypted")))
@@ -905,46 +1070,109 @@ class FacebookService:
                     logger.warning(f"Could not auto-fetch Page token from accounts: {acc_e}")
 
             try:
-                is_valid_image = bool(
-                    effective_image_url and
-                    (effective_image_url.startswith("http://") or effective_image_url.startswith("https://")) and
-                    not ("localhost" in effective_image_url or "127.0.0.1" in effective_image_url)
-                )
-
                 post_id = None
-                if is_valid_image:
-                    photo_url = f"{GRAPH_API_BASE}/{api_version}/{fb_page_id}/photos"
-                    photo_payload = {
-                        "url": effective_image_url,
-                        "caption": caption or "",
-                        "access_token": fb_page_token,
-                    }
-                    res = await client.post(photo_url, params=photo_payload)
-                    if res.status_code == 200:
+                is_video_post = False
+
+                if video_url:
+                    is_video_post = True
+                    local_video = _resolve_local_upload_path(video_url)
+                    if local_video:
+                        video_endpoint = f"https://graph-video.facebook.com/{api_version}/{fb_page_id}/videos"
+                        mime_type = mimetypes.guess_type(local_video.name)[0] or "video/mp4"
+                        with local_video.open("rb") as vf:
+                            res = await client.post(
+                                video_endpoint,
+                                data={
+                                    "description": caption or "",
+                                    "access_token": fb_page_token,
+                                },
+                                files={"source": (local_video.name, vf, mime_type)},
+                            )
+                        res.raise_for_status()
+                        post_id = res.json().get("id")
+                    else:
+                        public_video_url = (
+                            video_url
+                            if video_url.startswith(("http://", "https://"))
+                            else settings.get_public_url(video_url)
+                        )
+                        is_public_video = bool(
+                            public_video_url
+                            and public_video_url.startswith(("http://", "https://"))
+                            and not ("localhost" in public_video_url or "127.0.0.1" in public_video_url)
+                        )
+                        if not is_public_video:
+                            raise HTTPException(
+                                status_code=400,
+                                detail="Video file not found locally and URL is not publicly accessible for Facebook upload.",
+                            )
+                        video_endpoint = f"{GRAPH_API_BASE}/{api_version}/{fb_page_id}/videos"
+                        res = await client.post(
+                            video_endpoint,
+                            data={
+                                "file_url": public_video_url,
+                                "description": caption or "",
+                                "access_token": fb_page_token,
+                            },
+                        )
+                        res.raise_for_status()
+                        post_id = res.json().get("id")
+                else:
+                    local_image = _resolve_local_upload_path(image_url) or _resolve_local_upload_path(effective_image_url)
+                    is_valid_image = bool(
+                        effective_image_url and
+                        (effective_image_url.startswith("http://") or effective_image_url.startswith("https://")) and
+                        not ("localhost" in effective_image_url or "127.0.0.1" in effective_image_url)
+                    )
+
+                    if local_image:
+                        photo_url = f"{GRAPH_API_BASE}/{api_version}/{fb_page_id}/photos"
+                        mime_type = mimetypes.guess_type(local_image.name)[0] or "image/jpeg"
+                        with local_image.open("rb") as img_file:
+                            res = await client.post(
+                                photo_url,
+                                data={
+                                    "caption": caption or "",
+                                    "access_token": fb_page_token,
+                                },
+                                files={"source": (local_image.name, img_file, mime_type)},
+                            )
+                        res.raise_for_status()
                         data = res.json()
                         post_id = data.get("post_id") or data.get("id")
-                    else:
-                        # Fallback to feed post if photo endpoint returns non-200
-                        feed_url = f"{GRAPH_API_BASE}/{api_version}/{fb_page_id}/feed"
-                        res_feed = await client.post(feed_url, params={
-                            "message": f"{caption}\n\n{effective_image_url}" if caption else effective_image_url,
+                    elif is_valid_image:
+                        photo_url = f"{GRAPH_API_BASE}/{api_version}/{fb_page_id}/photos"
+                        photo_payload = {
+                            "url": effective_image_url,
+                            "caption": caption or "",
                             "access_token": fb_page_token,
-                        })
-                        if res_feed.status_code == 200:
-                            data = res_feed.json()
-                            post_id = data.get("id")
+                        }
+                        res = await client.post(photo_url, params=photo_payload)
+                        if res.status_code == 200:
+                            data = res.json()
+                            post_id = data.get("post_id") or data.get("id")
                         else:
-                            res.raise_for_status()
-                else:
-                    feed_url = f"{GRAPH_API_BASE}/{api_version}/{fb_page_id}/feed"
-                    feed_payload = {
-                        "message": caption or "",
-                        "access_token": fb_page_token,
-                    }
-                    res = await client.post(feed_url, params=feed_payload)
-                    res.raise_for_status()
-                    data = res.json()
-                    post_id = data.get("id")
+                            # Fallback to feed post if photo endpoint returns non-200
+                            feed_url = f"{GRAPH_API_BASE}/{api_version}/{fb_page_id}/feed"
+                            res_feed = await client.post(feed_url, params={
+                                "message": f"{caption}\n\n{effective_image_url}" if caption else effective_image_url,
+                                "access_token": fb_page_token,
+                            })
+                            if res_feed.status_code == 200:
+                                data = res_feed.json()
+                                post_id = data.get("id")
+                            else:
+                                res.raise_for_status()
+                    else:
+                        feed_url = f"{GRAPH_API_BASE}/{api_version}/{fb_page_id}/feed"
+                        feed_payload = {
+                            "message": caption or "",
+                            "access_token": fb_page_token,
+                        }
+                        res = await client.post(feed_url, params=feed_payload)
+                        res.raise_for_status()
+                        data = res.json()
+                        post_id = data.get("id")
 
                 # Update content doc if content_id provided
                 if content_id and ObjectId.is_valid(content_id):
@@ -958,10 +1186,15 @@ class FacebookService:
                         }}
                     )
 
+                post_url = (
+                    f"https://www.facebook.com/{fb_page_id}/videos/{post_id}"
+                    if is_video_post
+                    else f"https://www.facebook.com/{fb_page_id}/posts/{post_id}"
+                )
                 return {
                     "success": True,
                     "post_id": post_id,
-                    "url": f"https://www.facebook.com/{fb_page_id}/posts/{post_id}",
+                    "url": post_url,
                     "published_live": True,
                 }
 

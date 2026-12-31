@@ -20,6 +20,11 @@ from tools.ppt_maker.schemas.ppt_schemas import (
     ValidationReport,
 )
 from tools.ppt_maker.services.llm_service import LLMContextService
+from tools.ppt_maker.services.media_helper import (
+    generate_slide_visuals_async,
+    load_cached_slide_visuals,
+    load_media_images,
+)
 from tools.ppt_maker.services.nlp_parser import apply_nlp_defaults
 from tools.ppt_maker.services.pptx_service import PPTXGeneratorService
 from tools.ppt_maker.services.preview_service import PreviewRendererService
@@ -48,13 +53,32 @@ class PPTPipelineService:
         self.pptx_service = pptx_service or PPTXGeneratorService()
         self.preview_service = preview_service or PreviewRendererService()
 
-    async def generate(self, request: PPTGenerationRequest) -> PPTGenerationResponse:
-        """Execute NLP pre-parser -> LLM generation -> validation -> PPTX creation -> PNG previews."""
+    async def generate(
+        self,
+        request: PPTGenerationRequest,
+        owner_user_id: str | None = None,
+    ) -> PPTGenerationResponse:
+        """Execute NLP pre-parser -> LLM generation -> validation -> visuals -> PPTX -> previews."""
         resolved_request = apply_nlp_defaults(request)
         raw_context, provider, model, notice = await self.llm_service.generate_context(resolved_request)
         validated_context, report = self.validator_service.validate(raw_context, resolved_request)
         if notice:
             report.warnings.insert(0, notice)
+
+        deck_id = uuid.uuid4().hex[:12]
+        deck_dir = self.settings.generated_dir / deck_id
+        assets_dir = deck_dir / "assets"
+        user_media = load_media_images(getattr(resolved_request, "media_urls", None))
+        slide_visuals = await generate_slide_visuals_async(
+            slides=validated_context.slides,
+            presentation_type=resolved_request.presentation_type,
+            design_theme=resolved_request.design_theme,
+            topic=resolved_request.topic,
+            assets_dir=assets_dir,
+            user_media_images=user_media,
+            max_ai_visuals=3,
+        )
+
         return self._materialize_deck(
             request=resolved_request,
             context=validated_context,
@@ -62,6 +86,9 @@ class PPTPipelineService:
             provider=provider,
             model=model,
             notice=notice,
+            presentation_id=deck_id,
+            slide_visuals=slide_visuals,
+            owner_user_id=owner_user_id,
         )
 
     def rebuild_from_context(
@@ -69,8 +96,35 @@ class PPTPipelineService:
         request: PPTGenerationRequest,
         raw_context: dict,
         presentation_id: str | None = None,
+        owner_user_id: str | None = None,
     ) -> PPTGenerationResponse:
-        """Validate edited slide context and rebuild PPTX + PNG previews."""
+        """Validate edited slide context and rebuild PPTX + PNG previews using cached visuals."""
+        preserved_owner = owner_user_id
+        slide_visuals: dict = {}
+        if presentation_id:
+            deck_dir = self._resolve_deck_dir(presentation_id)
+            meta_path = deck_dir / "metadata.json"
+            if meta_path.is_file():
+                existing = PPTGenerationResponse.model_validate_json(meta_path.read_text(encoding="utf-8"))
+                if existing.owner_user_id and existing.owner_user_id != owner_user_id:
+                    raise PermissionError("You do not have permission to edit this presentation.")
+                preserved_owner = existing.owner_user_id or owner_user_id
+            # Invalidate stale PDF cache so next PDF download reflects edits
+            for old_pdf in deck_dir.glob("*.pdf"):
+                try:
+                    old_pdf.unlink()
+                except OSError:
+                    pass
+            user_media = load_media_images(getattr(request, "media_urls", None))
+            if user_media:
+                idx = 0
+                for s in raw_context.get("slides", []):
+                    if isinstance(s, dict) and s.get("layout", "bullets") in {"title", "bullets", "cta"}:
+                        slide_visuals[int(s.get("slide_number", idx + 1))] = user_media[idx % len(user_media)]
+                        idx += 1
+            else:
+                slide_visuals = load_cached_slide_visuals(deck_dir / "assets")
+
         validated_context, report = self.validator_service.validate(raw_context, request)
         return self._materialize_deck(
             request=request,
@@ -79,6 +133,8 @@ class PPTPipelineService:
             provider="edited",
             model="user-validated",
             presentation_id=presentation_id,
+            slide_visuals=slide_visuals,
+            owner_user_id=preserved_owner,
         )
 
     def _materialize_deck(
@@ -90,6 +146,8 @@ class PPTPipelineService:
         model: str,
         notice: str | None = None,
         presentation_id: str | None = None,
+        slide_visuals: dict | None = None,
+        owner_user_id: str | None = None,
     ) -> PPTGenerationResponse:
         sanitized_request = request.model_copy(update={"api_key_override": None})
         deck_id = presentation_id or uuid.uuid4().hex[:12]
@@ -100,8 +158,8 @@ class PPTPipelineService:
         pptx_path = deck_dir / filename
         slides_dir = deck_dir / "slides"
 
-        self.pptx_service.generate_pptx(context, sanitized_request, pptx_path)
-        self.preview_service.render_deck_previews(context, sanitized_request, slides_dir)
+        self.pptx_service.generate_pptx(context, sanitized_request, pptx_path, slide_visuals=slide_visuals)
+        self.preview_service.render_deck_previews(context, sanitized_request, slides_dir, slide_visuals=slide_visuals)
 
         previews = [
             SlidePreviewItem(
@@ -129,6 +187,7 @@ class PPTPipelineService:
             previews=previews,
             download_url=f"/api/v1/ppt/{deck_id}/download",
             preview_url=f"/api/v1/ppt/{deck_id}/preview",
+            owner_user_id=owner_user_id,
         )
         (deck_dir / "metadata.json").write_text(response.model_dump_json(indent=2), encoding="utf-8")
         return response
@@ -169,15 +228,23 @@ class PPTPipelineService:
             raise FileNotFoundError(f"Preview image for slide {slide_number} not found.")
         return img_path
 
-    def list_history(self, limit: int = 20) -> List[PresentationSummary]:
-        """List previously generated presentations sorted newest-first."""
+    def list_history(
+        self,
+        limit: int = 20,
+        user_id: str | None = None,
+    ) -> List[PresentationSummary]:
+        """List previously generated presentations owned by `user_id`, sorted newest-first."""
         items: List[PresentationSummary] = []
         if not self.settings.generated_dir.is_dir():
+            return items
+        if not user_id:
             return items
 
         for meta_file in self.settings.generated_dir.glob("*/metadata.json"):
             try:
                 data = json.loads(meta_file.read_text(encoding="utf-8"))
+                if data.get("owner_user_id") != user_id:
+                    continue
                 items.append(
                     PresentationSummary(
                         presentation_id=data["presentation_id"],
@@ -196,11 +263,22 @@ class PPTPipelineService:
         items.sort(key=lambda item: item.created_at, reverse=True)
         return items[:limit]
 
-    def delete_presentation(self, presentation_id: str) -> None:
-        """Delete a generated presentation directory from disk."""
+    def delete_presentation(self, presentation_id: str, user_id: str | None = None) -> None:
+        """Delete a generated presentation directory from disk after verifying ownership."""
         deck_dir = self._resolve_deck_dir(presentation_id)
         if not deck_dir.exists():
             raise FileNotFoundError(f"Presentation '{presentation_id}' not found.")
+        meta_path = deck_dir / "metadata.json"
+        if meta_path.is_file():
+            try:
+                data = json.loads(meta_path.read_text(encoding="utf-8"))
+                owner = data.get("owner_user_id")
+                if owner and owner != user_id:
+                    raise PermissionError("You do not have permission to delete this presentation.")
+            except PermissionError:
+                raise
+            except Exception:
+                pass
         shutil.rmtree(deck_dir)
 
     def _resolve_deck_dir(self, presentation_id: str) -> Path:

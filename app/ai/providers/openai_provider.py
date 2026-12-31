@@ -149,6 +149,62 @@ class OpenAIProvider(AIProvider):
                 raise OpenAIQuotaExceededError(model_name, details=sanitize_secrets(err_str))
             raise OpenAIServiceError(sanitize_secrets(err_str), status_code=502)
 
+    async def stream_text(
+        self,
+        prompt: str,
+        system_prompt: Optional[str] = None,
+        **kwargs
+    ):
+        """Streams text chunks from OpenAI chat completions as they are generated."""
+        client = get_openai_client()
+        if not client:
+            raise OpenAIServiceError("OPENAI_API_KEY is not configured.", status_code=500, error_code="CONFIG_MISSING")
+
+        model_name = kwargs.get("model") or self.text_model
+        temperature = kwargs.get("temperature", 0.7)
+        max_tokens = kwargs.get("max_tokens", 350)
+        image_url = kwargs.get("image_url")
+
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        if image_url:
+            messages.append({
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": image_url, "detail": "auto"}},
+                ],
+            })
+        else:
+            messages.append({"role": "user", "content": prompt})
+
+        call_kwargs: Dict[str, Any] = {
+            "model": model_name,
+            "messages": messages,
+            "temperature": temperature,
+            "stream": True,
+        }
+        if max_tokens:
+            call_kwargs["max_tokens"] = max_tokens
+
+        try:
+            stream = await client.chat.completions.create(**call_kwargs)
+            async for chunk in stream:
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta.content
+                if delta:
+                    yield delta
+        except Exception as e:
+            err_str = str(e)
+            logger.error(f"OpenAI streaming error: {sanitize_secrets(err_str)}")
+            if "404" in err_str or "model_not_found" in err_str:
+                raise OpenAIModelUnavailableError(model_name, details=sanitize_secrets(err_str))
+            if "429" in err_str or "insufficient_quota" in err_str or "rate_limit" in err_str:
+                raise OpenAIQuotaExceededError(model_name, details=sanitize_secrets(err_str))
+            raise OpenAIServiceError(sanitize_secrets(err_str), status_code=502)
+
     async def generate_json(self, prompt: str, system_prompt: Optional[str] = None, **kwargs) -> Dict[str, Any]:
         """Generates structured JSON using gpt-4.1-mini with response_format json_object."""
         kwargs["response_format"] = {"type": "json_object"}

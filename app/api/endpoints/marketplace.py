@@ -1,10 +1,13 @@
 """Business-Influencer Marketplace Connection API endpoints."""
 
+import asyncio
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from app.core.security import CurrentUser, get_current_user, require_admin, require_businessman, require_influencer
+from app.core.security import CurrentUser, create_access_token, decode_access_token, get_current_user, require_admin, require_businessman, require_influencer
+from app.services.notification_stream import notification_stream
 from app.schemas.marketplace import (
     BusinessRespondPayload,
     CollaborationRequestCreate,
@@ -815,6 +818,62 @@ async def mark_all_my_notifications_read(
     return {"success": True, **res, "data": res}
 
 
+@notifications_router.get("/stream-token")
+async def get_notification_stream_token(
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    sse_token = create_access_token(subject=str(current_user.id))
+    return {"success": True, "token": sse_token}
+
+
+@notifications_router.get("/stream")
+async def stream_my_notifications(
+    request: Request,
+    token: Optional[str] = Query(None),
+):
+    """Real-time Server-Sent Events stream for user notifications (zero polling)."""
+    raw_token = token
+    if not raw_token:
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            raw_token = auth_header[7:].strip()
+    if not raw_token:
+        raw_token = request.cookies.get("access_token")
+    if not raw_token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+
+    payload = decode_access_token(raw_token)
+    user_id = str(payload.get("sub") or "") if payload else ""
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+
+    queue = notification_stream.subscribe(user_id)
+
+    async def event_generator():
+        try:
+            yield "event: connected\ndata: {}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    frame = await asyncio.wait_for(queue.get(), timeout=25.0)
+                    yield frame
+                except asyncio.TimeoutError:
+                    yield ": keep-alive\n\n"
+        finally:
+            notification_stream.unsubscribe(user_id, queue)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @notifications_router.get("/{notification_id}")
 async def get_my_notification_detail(
     notification_id: str,
@@ -836,6 +895,28 @@ async def mark_my_notification_read(
     res = await InfluencerDashboardService.mark_notification_read(
         user_id=str(current_user.id),
         notification_id=notification_id,
+    )
+    return {"success": True, **res, "data": res}
+
+
+@notifications_router.delete("/{notification_id}")
+async def delete_my_notification(
+    notification_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    res = await InfluencerDashboardService.delete_notification(
+        user_id=str(current_user.id),
+        notification_id=notification_id,
+    )
+    return {"success": True, **res, "data": res}
+
+
+@notifications_router.delete("")
+async def clear_my_notifications(
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    res = await InfluencerDashboardService.clear_all_notifications(
+        user_id=str(current_user.id),
     )
     return {"success": True, **res, "data": res}
 

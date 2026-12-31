@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Body, status
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_workspace_owner, require_publish_permission
 from app.core.database import get_database
 from app.services.social_service import SocialService
 from app.services.social_connectivity_service import (
@@ -50,7 +50,7 @@ async def get_platforms_status(
     Retrieves status for all supported social platforms (Instagram, Facebook, LinkedIn).
     Never exposes raw tokens, secrets, or encrypted credentials.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     platforms = await get_all_platform_connections(db, user_id)
     return {
         "success": True,
@@ -68,7 +68,7 @@ async def get_create_account_urls():
     return CreateAccountUrlsResponse()
 
 
-@router.post("/disconnect/{platform}", response_model=SocialDisconnectResponse, operation_id="social_disconnect_platform")
+@router.post("/disconnect/{platform}", response_model=SocialDisconnectResponse, operation_id="social_disconnect_platform", dependencies=[Depends(require_workspace_owner)])
 async def disconnect_platform(
     platform: str,
     current_user=Depends(get_current_user),
@@ -78,7 +78,7 @@ async def disconnect_platform(
     Disconnects a specified social account (instagram, facebook, or linkedin).
     Recalculates onboarding status: if 0 accounts remain, social_connectivity_completed becomes False.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     success, is_completed, should_show = await disconnect_social_platform(db, user_id, platform)
 
     return SocialDisconnectResponse(
@@ -99,7 +99,7 @@ async def skip_social_onboarding(
     Skips the Social Media Connectivity onboarding step without marking it completed.
     Stops the popup from reopening on refresh.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     await skip_social_connectivity(db, user_id)
     return {
         "success": True,
@@ -114,16 +114,14 @@ async def skip_social_onboarding(
 # Social Publishing Endpoints (Preserved Functionality)
 # ─────────────────────────────────────────────────────────────
 
-@router.post("/publish-instagram/{content_id}")
+@router.post("/publish-instagram/{content_id}", dependencies=[Depends(require_publish_permission)])
 async def publish_instagram(
     content_id: str,
     current_user=Depends(get_current_user),
     db=Depends(get_database)
 ):
-    business_id = current_user.get("business_id")
-    if not business_id:
-        business_id = current_user.get("id") or current_user.get("_id")
-    business_id = str(business_id)
+    owner_user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
+    business_id = str(current_user.get("business_id") or owner_user_id)
     
     result = await SocialService.publish_to_instagram(
         db=db,
@@ -142,16 +140,14 @@ async def publish_instagram(
     return {"success": True, "message": "Successfully published to Instagram", "data": result}
 
 
-@router.post("/publish-facebook/{content_id}")
+@router.post("/publish-facebook/{content_id}", dependencies=[Depends(require_publish_permission)])
 async def publish_facebook(
     content_id: str,
     current_user=Depends(get_current_user),
     db=Depends(get_database)
 ):
-    business_id = current_user.get("business_id")
-    if not business_id:
-        business_id = current_user.get("id") or current_user.get("_id")
-    business_id = str(business_id)
+    owner_user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
+    business_id = str(current_user.get("business_id") or owner_user_id)
     
     result = await SocialService.publish_to_facebook(
         db=db,
@@ -170,16 +166,14 @@ async def publish_facebook(
     return {"success": True, "message": "Successfully published to Facebook", "data": result}
 
 
-@router.post("/publish-linkedin/{content_id}")
+@router.post("/publish-linkedin/{content_id}", dependencies=[Depends(require_publish_permission)])
 async def publish_linkedin(
     content_id: str,
     current_user=Depends(get_current_user),
     db=Depends(get_database)
 ):
-    business_id = current_user.get("business_id")
-    if not business_id:
-        business_id = current_user.get("id") or current_user.get("_id")
-    business_id = str(business_id)
+    owner_user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
+    business_id = str(current_user.get("business_id") or owner_user_id)
     
     result = await SocialService.publish_to_linkedin(
         db=db,
@@ -198,13 +192,13 @@ async def publish_linkedin(
     return {"success": True, "message": "Successfully published to LinkedIn", "data": result}
 
 
-@router.post("/publish-facebook")
+@router.post("/publish-facebook", dependencies=[Depends(require_publish_permission)])
 async def publish_facebook_direct(
     req: dict = Body(default={}),
     current_user = Depends(get_current_user),
     db = Depends(get_database)
 ):
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     caption = req.get("caption", "")
     image_url = req.get("image_url") or req.get("imageUrl")
     content_id = req.get("content_id")
@@ -222,13 +216,13 @@ async def publish_facebook_direct(
     return {"success": True, "message": "Successfully published to Facebook", "data": result}
 
 
-@router.post("/publish-instagram")
+@router.post("/publish-instagram", dependencies=[Depends(require_publish_permission)])
 async def publish_instagram_direct(
     req: dict = Body(default={}),
     current_user = Depends(get_current_user),
     db = Depends(get_database)
 ):
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     caption = req.get("caption", "")
     image_url = req.get("image_url") or req.get("imageUrl")
     content_id = req.get("content_id")
@@ -245,13 +239,13 @@ async def publish_instagram_direct(
     return {"success": True, "message": "Successfully published to Instagram", "data": result}
 
 
-@router.post("/publish-linkedin")
+@router.post("/publish-linkedin", dependencies=[Depends(require_publish_permission)])
 async def publish_linkedin_direct(
     req: dict = Body(default={}),
     current_user = Depends(get_current_user),
     db = Depends(get_database)
 ):
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     caption = req.get("caption", "")
     image_url = req.get("image_url")
     content_id = req.get("content_id")

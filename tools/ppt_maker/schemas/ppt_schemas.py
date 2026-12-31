@@ -87,7 +87,7 @@ class PPTGenerationRequest(BaseModel):
         validation_alias=AliasChoices("include_cta", "includeCta"),
     )
     cta_text: str = Field(
-        default="Book a demo at dhandagrow.com",
+        default="",
         max_length=250,
         validation_alias=AliasChoices("cta_text", "ctaText"),
     )
@@ -128,7 +128,7 @@ class PPTGenerationRequest(BaseModel):
         validation_alias=AliasChoices("include_brand_logo", "includeBrandLogo"),
     )
     brand_name: str = Field(
-        default="DhandaGrow AI",
+        default="",
         max_length=80,
         validation_alias=AliasChoices("brand_name", "brandName"),
     )
@@ -207,6 +207,7 @@ class SlideContent(BaseModel):
     table: Optional[TableData] = None
     timeline: List[TimelineStep] = Field(default_factory=list)
     speaker_notes: str = Field(default="", max_length=1000)
+    image_query: str = Field(default="", max_length=200)
 
 
 class PresentationContext(BaseModel):
@@ -256,6 +257,7 @@ class PPTGenerationResponse(BaseModel):
     previews: List[SlidePreviewItem]
     download_url: str
     preview_url: str
+    owner_user_id: Optional[str] = None
 
 
 class ValidateContextRequest(BaseModel):

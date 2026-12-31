@@ -2,9 +2,20 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List
 
 from tools.ppt_maker.schemas.ppt_schemas import PPTGenerationRequest
+
+
+def _clean_topic_title(raw_topic: str) -> str:
+    cleaned = re.sub(
+        r"^(?:create|make|generate|build|design)\s+(?:an?\s+)?(?:\d{1,2}[-\s]?slides?\s+)?(?:presentation|ppt|deck|slides?)\s+(?:on|about|for)\s+",
+        "",
+        (raw_topic or "").strip(),
+        flags=re.IGNORECASE,
+    ).strip()
+    return (cleaned[:90].rstrip(" ,.;:") or raw_topic.strip()[:90] or "Presentation")
 
 
 def _split_focus_points(request: PPTGenerationRequest) -> List[str]:
@@ -24,7 +35,8 @@ def _split_focus_points(request: PPTGenerationRequest) -> List[str]:
 def build_fallback_context(request: PPTGenerationRequest) -> Dict[str, Any]:
     """Build a structured, input-tailored deck context dictionary for validation and PPTX export."""
     focus_points = _split_focus_points(request)
-    brand = request.brand_name or "DhandaGrow AI"
+    brand = request.brand_name or "Strategic"
+    topic_title = _clean_topic_title(request.topic)
     total = request.number_of_slides
     slides: List[Dict[str, Any]] = []
 
@@ -32,9 +44,9 @@ def build_fallback_context(request: PPTGenerationRequest) -> Dict[str, Any]:
     slides.append(
         {
             "layout": "title",
-            "title": request.topic,
+            "title": topic_title,
             "subtitle": f"{request.presentation_type} for {request.target_audience} ({request.category})",
-            "speaker_notes": f"Welcome {request.target_audience} to this {request.tone.lower()} overview of {request.topic}.",
+            "speaker_notes": f"Welcome {request.target_audience} to this {request.tone.lower()} overview of {topic_title}.",
         }
     )
 
@@ -42,7 +54,7 @@ def build_fallback_context(request: PPTGenerationRequest) -> Dict[str, Any]:
     candidate_blocks: List[Dict[str, Any]] = [
         {
             "layout": "stats",
-            "title": f"{request.topic}: Key Opportunity Metrics",
+            "title": f"{topic_title}: Key Opportunity Metrics",
             "subtitle": f"Benchmarks aligned for {request.target_audience}",
             "stats": [
                 {"label": "Target Impact", "value": "3.2x", "detail": "Projected efficiency uplift"},
@@ -164,8 +176,8 @@ def build_fallback_context(request: PPTGenerationRequest) -> Dict[str, Any]:
         )
 
     return {
-        "deck_title": request.topic,
+        "deck_title": topic_title,
         "deck_subtitle": f"{request.presentation_type} for {request.target_audience}",
-        "summary": request.description or f"{total}-slide {request.tone.lower()} presentation on {request.topic}.",
+        "summary": request.description or f"{total}-slide {request.tone.lower()} presentation on {topic_title}.",
         "slides": slides,
     }

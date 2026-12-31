@@ -27,6 +27,7 @@ FEATURE_PRICING = {
     "website-builder": 2,
     "ai_website_builder": 2,
     "uni_ai": 3,
+    "uni_ai_chat": 1,
     "ai_advertisement_maker": 3,
     "content_create": 3,
     "ai_content": 3,
@@ -122,7 +123,7 @@ PLANS = {
             "40 Credits per AI Reel",
             "50 AI credits (one time)"
         ],
-        "features": ["ai_assistant", "website_builder", "ai_post", "ai_reel", "indian_festival_engine"],
+        "features": ["ai_assistant", "website_builder", "ai_post", "ai_reel", "indian_festival_engine", "ai_photoshop"],
         "gst_applicable": False,
         "gst_rate": 0.0,
         "gst_amount": 0.0,

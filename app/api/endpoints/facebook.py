@@ -8,7 +8,7 @@ from fastapi.responses import RedirectResponse, PlainTextResponse
 import urllib.parse
 from bson import ObjectId
 
-from app.core.security import get_current_user, get_current_user_optional
+from app.core.security import get_current_user, get_current_user_optional, require_workspace_owner, require_publish_permission
 from app.core.database import get_database
 from app.core.config import settings
 from app.services.facebook_service import FacebookService, FACEBOOK_LOGIN_PERMISSIONS
@@ -127,7 +127,13 @@ async def facebook_connect(
     'public_profile', 'email', 'pages_show_list', 'pages_read_engagement',
     'pages_manage_posts', 'instagram_basic', 'instagram_content_publish'.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id")) if current_user else "pending_login"
+    if current_user and current_user.get("is_team_member"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the Business Owner can connect or modify social accounts.",
+        )
+
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id")) if current_user else "pending_login"
     state = secrets.token_urlsafe(32)
 
     effective_frontend = resolve_frontend_url({"frontend_url": frontend_url})
@@ -254,9 +260,8 @@ async def facebook_callback(
         ig_account = pages_data.get("instagram_account")
         if ig_account:
             ig_id = ig_account.get("id") or ig_account.get("ig_id") or ""
-            ig_uname = ig_account.get("username") or ""
-            ig_tok = ig_account.get("page_access_token") or effective_token
-            ig_param = f"&instagram_connected=true&ig_account_id={ig_id}&ig_username={ig_uname}&ig_access_token={ig_tok}&access_token={ig_tok}"
+            ig_uname = urllib.parse.quote(str(ig_account.get("username") or ""))
+            ig_param = f"&instagram_connected=true&ig_account_id={ig_id}&ig_username={ig_uname}"
         else:
             ig_param = ""
 
@@ -272,7 +277,7 @@ async def facebook_callback(
         friendly_err = sanitize_facebook_error("exception", str(e))
         return RedirectResponse(build_facebook_redirect(frontend_url, f"error={urllib.parse.quote(friendly_err)}"))
 
-@router.post("/exchange-token", response_model=FacebookTokenResponse)
+@router.post("/exchange-token", response_model=FacebookTokenResponse, dependencies=[Depends(require_workspace_owner)])
 async def exchange_facebook_code(
     payload: FacebookExchangeCodeRequest,
     current_user=Depends(get_current_user),
@@ -282,7 +287,7 @@ async def exchange_facebook_code(
     Direct JSON API endpoint to exchange authorization code for access token.
     Returns access token, pages, and linked Instagram Professional account details.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
 
     if FacebookService.is_demo_mode():
         demo_token = "DEMO_FB_ACCESS_TOKEN"
@@ -336,7 +341,7 @@ async def get_facebook_access_token(
     """
     Direct endpoint to retrieve current active Facebook Access Token and linked Instagram Account.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     try:
         token = await FacebookService.get_access_token(db, user_id)
         connection = await FacebookService.get_connection(db, user_id)
@@ -373,7 +378,7 @@ async def facebook_status(
     Check Facebook & linked Instagram Professional Account connection status.
     Never exposes raw tokens, secrets, or encrypted blobs to the frontend.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     is_conf = FacebookService.is_configured()
     conn = await FacebookService.get_connection(db, user_id)
 
@@ -398,25 +403,38 @@ async def facebook_status(
 
     return FacebookStatusResponse(connected=False, configured=is_conf)
 
-@router.post("/disconnect", response_model=FacebookDisconnectResponse)
+@router.post("/disconnect", response_model=FacebookDisconnectResponse, dependencies=[Depends(require_workspace_owner)])
 async def facebook_disconnect(
     current_user=Depends(get_current_user),
     db=Depends(get_database),
 ):
     """Disconnect Facebook & linked Instagram connection for current account."""
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     oid = ObjectId(user_id) if ObjectId.is_valid(user_id) else user_id
 
-    # 1. Clear businesses collection
-    business_query = {"$or": [{"ownerId": user_id}, {"owner_id": user_id}, {"user_id": user_id}, {"userId": user_id}]}
+    # 1. Clear businesses collection (match both string and ObjectId owner/user keys)
+    business_query_or = [
+        {"ownerId": user_id},
+        {"owner_id": user_id},
+        {"user_id": user_id},
+        {"userId": user_id},
+    ]
     if ObjectId.is_valid(user_id):
-        business_query["$or"].append({"_id": ObjectId(user_id)})
-    await db["businesses"].update_one(
-        business_query,
+        business_query_or.extend([
+            {"_id": oid},
+            {"ownerId": oid},
+            {"owner_id": oid},
+            {"user_id": oid},
+            {"userId": oid},
+        ])
+    await db["businesses"].update_many(
+        {"$or": business_query_or},
         {
             "$unset": {
                 "fb_access_token": "",
                 "fb_access_token_encrypted": "",
+                "fb_page_access_token": "",
+                "fb_user_access_token": "",
                 "fb_page_id": "",
                 "fb_page_name": "",
                 "fb_pages": "",
@@ -432,6 +450,9 @@ async def facebook_disconnect(
         {
             "$unset": {
                 "facebook_access_token": "",
+                "fb_page_access_token": "",
+                "fb_page_id": "",
+                "fb_page_name": "",
             },
             "$set": {"facebook_connected": False},
         },
@@ -439,11 +460,14 @@ async def facebook_disconnect(
 
     # 3. Update facebook_connections and sync onboarding status
     now_dis = datetime.now(timezone.utc)
-    await db["facebook_connections"].update_one(
-        {"user_id": user_id, "platform": "facebook"},
+    conn_query = {"$or": [{"user_id": user_id}, {"user_id": oid}]} if ObjectId.is_valid(user_id) else {"user_id": user_id}
+    await db["facebook_connections"].update_many(
+        conn_query,
         {"$set": {
             "connected": False,
+            "access_token": None,
             "encrypted_access_token": None,
+            "encrypted_user_access_token": None,
             "updated_at": now_dis,
         }}
     )
@@ -455,7 +479,7 @@ async def facebook_disconnect(
     )
 
 
-@router.post("/save-token", response_model=FacebookTokenResponse)
+@router.post("/save-token", response_model=FacebookTokenResponse, dependencies=[Depends(require_workspace_owner)])
 async def facebook_save_token(
     payload: FacebookSaveTokenRequest,
     current_user=Depends(get_current_user),
@@ -465,7 +489,7 @@ async def facebook_save_token(
     Directly save and activate a Facebook Access Token.
     Discovers Facebook pages and linked Instagram accounts, then saves connection to DB.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     token = payload.access_token.strip()
 
     if not token:
@@ -509,7 +533,7 @@ async def facebook_save_token(
         pages=pages,
     )
 
-@router.post("/quick-connect", response_model=FacebookTokenResponse)
+@router.post("/quick-connect", response_model=FacebookTokenResponse, dependencies=[Depends(require_workspace_owner)])
 async def facebook_quick_connect(
     current_user=Depends(get_current_user),
     db=Depends(get_database),
@@ -518,7 +542,7 @@ async def facebook_quick_connect(
     Fast direct connect for testing and seamless development.
     Generates and stores active Facebook Access Token and Page connection.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     import secrets
     token_suffix = secrets.token_hex(30).upper()
     demo_token = f"EAAB{token_suffix}"
@@ -580,7 +604,7 @@ async def facebook_quick_connect(
         pages=demo_pages["pages"],
     )
 
-@router.post("/post", response_model=FacebookPublishResponse)
+@router.post("/post", response_model=FacebookPublishResponse, dependencies=[Depends(require_publish_permission)])
 async def facebook_publish_post(
     request: FacebookPublishRequest,
     current_user=Depends(get_current_user),
@@ -589,7 +613,7 @@ async def facebook_publish_post(
     """
     Publish a post (text or image) directly to the user's connected Facebook Page.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     try:
         result = await FacebookService.publish_post(
             db=db,
@@ -623,7 +647,7 @@ async def facebook_verify_token(
     Verify if the currently saved Facebook Page Access Token has active publishing permissions.
     Checks whether 'pages_manage_posts' and 'pages_read_engagement' are granted.
     """
-    user_id = str(current_user.get("id") or current_user.get("_id"))
+    user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id"))
     result = await FacebookService.verify_page_token_permissions(db, user_id)
     return FacebookVerifyTokenResponse(**result)
 

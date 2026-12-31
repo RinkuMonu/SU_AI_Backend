@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 from typing import Callable, Dict, List, Tuple
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from tools.ppt_maker.core.themes import ThemePalette, get_dimensions, get_font_spec, get_theme
 from tools.ppt_maker.services.media_helper import load_media_images
@@ -110,6 +110,53 @@ def _draw_wrapped(
     return y
 
 
+def _fit_font_size(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    fonts: _FontCache,
+    start_size: int,
+    min_size: int,
+    bold: bool,
+    max_width: int,
+    max_lines: int,
+) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    """Step font size down gently until text wraps within `max_lines` without truncating."""
+    words = text.split()
+    for size in range(start_size, min_size - 1, -2):
+        font = fonts.get(size, bold=bold)
+        if not words:
+            return font
+        lines = 1
+        current = words[0]
+        overflow = False
+        for word in words[1:]:
+            candidate = f"{current} {word}"
+            bbox = draw.textbbox((0, 0), candidate, font=font)
+            if bbox[2] - bbox[0] <= max_width:
+                current = candidate
+            else:
+                lines += 1
+                current = word
+                if lines > max_lines:
+                    overflow = True
+                    break
+        if not overflow:
+            return font
+    return fonts.get(min_size, bold=bold)
+
+
+def _blend_rgb(
+    fg: Tuple[int, int, int],
+    bg: Tuple[int, int, int],
+    alpha: float,
+) -> Tuple[int, int, int]:
+    return (
+        int(fg[0] * alpha + bg[0] * (1 - alpha)),
+        int(fg[1] * alpha + bg[1] * (1 - alpha)),
+        int(fg[2] * alpha + bg[2] * (1 - alpha)),
+    )
+
+
 class PreviewRendererService:
     """Renders PNG preview images for each slide in a `PresentationContext`."""
 
@@ -118,6 +165,7 @@ class PreviewRendererService:
         context: PresentationContext,
         request: PPTGenerationRequest,
         preview_dir: Path,
+        slide_visuals: Dict[int, Image.Image] | None = None,
     ) -> List[Path]:
         """Generate `slide_1.png .. slide_N.png` under `preview_dir` and return their paths."""
         preview_dir.mkdir(parents=True, exist_ok=True)
@@ -125,6 +173,7 @@ class PreviewRendererService:
         theme = get_theme(request.design_theme)
         _, ttf_stem = get_font_spec(request.font_style)
         fonts = _FontCache(ttf_stem)
+        layout_style = (getattr(request, "layout_style", "") or "Modern Gradient").strip().lower()
 
         handlers: Dict[str, Callable] = {
             "title": self._draw_title_slide,
@@ -137,34 +186,42 @@ class PreviewRendererService:
             "cta": self._draw_cta_slide,
         }
 
+        visuals: Dict[int, Image.Image] = {}
+        if slide_visuals is not None:
+            visuals = slide_visuals
+        else:
+            media_images = load_media_images(getattr(request, "media_urls", None))
+            if media_images:
+                media_idx = 0
+                for s in context.slides:
+                    if s.layout in {"title", "bullets", "cta"}:
+                        visuals[s.slide_number] = media_images[media_idx % len(media_images)]
+                        media_idx += 1
+
         total = len(context.slides)
-        media_images = load_media_images(getattr(request, "media_urls", None))
-        media_idx = 0
         paths: List[Path] = []
-        rendered_images: List[Image.Image] = []
         for slide in context.slides:
             img = Image.new("RGB", (width_px, height_px), theme.background)
             draw = ImageDraw.Draw(img)
-            # Top accent bar
-            draw.rectangle([0, 0, width_px, 8], fill=theme.primary_accent)
+            self._draw_background(draw, width_px, height_px, theme, layout_style)
 
+            visual_img = visuals.get(slide.slide_number)
             handler = handlers.get(slide.layout, self._draw_bullets_slide)
-            handler(draw, slide, width_px, height_px, theme, fonts, request, total)
-
-            if media_images and slide.layout in {"title", "bullets", "cta"}:
-                pil_media = media_images[media_idx % len(media_images)]
-                box_w = int(width_px * 0.28)
-                box_h = int(height_px * 0.42)
-                m_left = width_px - box_w - int(width_px * 0.04)
-                m_top = height_px - box_h - int(height_px * 0.10)
-                mw, mh = pil_media.size
-                scale = min(box_w / max(mw, 1), box_h / max(mh, 1))
-                nw, nh = max(1, int(mw * scale)), max(1, int(mh * scale))
-                resized = pil_media.resize((nw, nh), Image.Resampling.LANCZOS)
-                paste_x = m_left + (box_w - nw) // 2
-                paste_y = m_top + (box_h - nh) // 2
-                img.paste(resized, (paste_x, paste_y))
-                media_idx += 1
+            if slide.layout in {"title", "bullets", "cta"}:
+                handler(
+                    draw,
+                    slide,
+                    width_px,
+                    height_px,
+                    theme,
+                    fonts,
+                    request,
+                    total,
+                    canvas_img=img,
+                    visual_img=visual_img,
+                )
+            else:
+                handler(draw, slide, width_px, height_px, theme, fonts, request, total)
 
             if slide.layout != "title":
                 self._draw_footer(draw, slide, width_px, height_px, theme, fonts, request, total)
@@ -172,8 +229,98 @@ class PreviewRendererService:
             out_file = preview_dir / f"slide_{slide.slide_number}.png"
             img.save(out_file, format="PNG")
             paths.append(out_file)
-            rendered_images.append(img)
         return paths
+
+    def _draw_background(
+        self,
+        draw: ImageDraw.ImageDraw,
+        width_px: int,
+        height_px: int,
+        theme: ThemePalette,
+        layout_style: str,
+    ) -> None:
+        if "minimal" in layout_style:
+            draw.rectangle([0, 0, width_px, 4], fill=theme.primary_accent)
+        elif "executive" in layout_style:
+            draw.rectangle([0, 0, width_px, 16], fill=theme.primary_accent)
+            draw.rectangle([0, 16, 11, height_px], fill=theme.secondary_accent)
+            draw.rectangle([62, height_px - 50, width_px - 62, height_px - 48], fill=theme.border)
+        elif "bold" in layout_style:
+            draw.rectangle([0, 0, 22, height_px], fill=theme.primary_accent)
+            draw.rectangle([width_px - 220, 0, width_px, 14], fill=theme.secondary_accent)
+            draw.rectangle([width_px - 56, height_px - 12, width_px, height_px], fill=theme.primary_accent)
+        else:
+            # Modern Gradient: corner ambient orbs + dual-tone top accent bar
+            glow_a = _blend_rgb(theme.primary_accent, theme.background, 0.14)
+            glow_b = _blend_rgb(theme.secondary_accent, theme.background, 0.11)
+            draw.ellipse([width_px - 250, -140, width_px + 180, 290], fill=glow_a)
+            draw.ellipse([-140, height_px - 230, 210, height_px + 120], fill=glow_b)
+            split_x = int(width_px * 0.6)
+            draw.rectangle([0, 0, split_x, 9], fill=theme.primary_accent)
+            draw.rectangle([split_x, 0, width_px, 9], fill=theme.secondary_accent)
+
+    def _draw_card(
+        self,
+        draw: ImageDraw.ImageDraw,
+        box: Tuple[int, int, int, int],
+        theme: ThemePalette,
+        layout_style: str,
+        fill: Tuple[int, int, int] | None = None,
+        outline: Tuple[int, int, int] | None = None,
+        width: int | None = None,
+        radius: int = 18,
+    ) -> None:
+        fill_c = fill or theme.surface
+        out_c = outline or theme.border
+        w = width if width is not None else (1 if "minimal" in layout_style else (2 if "bold" in layout_style else 1))
+        if "executive" in layout_style:
+            draw.rectangle(list(box), fill=fill_c, outline=out_c, width=w)
+        else:
+            r = 10 if "minimal" in layout_style else radius
+            draw.rounded_rectangle(list(box), radius=r, fill=fill_c, outline=out_c, width=w)
+
+    def _paste_visual_frame(
+        self,
+        canvas_img: Image.Image,
+        draw: ImageDraw.ImageDraw,
+        pil_img: Image.Image,
+        box: Tuple[int, int, int, int],
+        theme: ThemePalette,
+        layout_style: str,
+        accent_border: bool = False,
+    ) -> None:
+        x1, y1, x2, y2 = box
+        box_w = max(20, x2 - x1)
+        box_h = max(20, y2 - y1)
+        border_col = theme.primary_accent if accent_border else theme.border
+        self._draw_card(draw, box, theme, layout_style, fill=theme.surface, outline=border_col, width=2, radius=20)
+
+        pad = 8
+        inner_w = max(16, box_w - pad * 2)
+        inner_h = max(16, box_h - pad * 2)
+        img_rgb = pil_img.convert("RGB")
+        iw, ih = img_rgb.size
+        img_ratio = iw / max(ih, 1)
+        box_ratio = inner_w / max(inner_h, 1)
+        ratio_diff = max(img_ratio / max(box_ratio, 1e-4), box_ratio / max(img_ratio, 1e-4))
+
+        if ratio_diff <= 1.55:
+            fitted = ImageOps.fit(img_rgb, (inner_w, inner_h), method=Image.Resampling.LANCZOS)
+            px, py = x1 + pad, y1 + pad
+        else:
+            scale = min(inner_w / max(iw, 1), inner_h / max(ih, 1))
+            nw, nh = max(1, int(iw * scale)), max(1, int(ih * scale))
+            fitted = img_rgb.resize((nw, nh), Image.Resampling.LANCZOS)
+            px = x1 + (box_w - nw) // 2
+            py = y1 + (box_h - nh) // 2
+
+        if "executive" in layout_style:
+            canvas_img.paste(fitted, (px, py))
+        else:
+            mask = Image.new("L", fitted.size, 0)
+            mdraw = ImageDraw.Draw(mask)
+            mdraw.rounded_rectangle([0, 0, fitted.size[0], fitted.size[1]], radius=12, fill=255)
+            canvas_img.paste(fitted, (px, py), mask)
 
     def export_pdf(self, slide_image_paths: List[Path], pdf_path: Path) -> Path:
         """Combine rendered slide PNGs into a multi-page PDF presentation."""
@@ -261,68 +408,118 @@ class PreviewRendererService:
         fonts: _FontCache,
         request: PPTGenerationRequest,
         total: int,
+        canvas_img: Image.Image | None = None,
+        visual_img: Image.Image | None = None,
     ) -> None:
         margin_x = 56 if width_px < 900 else 84
         is_portrait = height_px > width_px
-        if is_portrait:
-            panel_w = width_px - margin_x * 2
-            panel_x = margin_x
-            draw.rounded_rectangle(
-                [panel_x, height_px - 340, panel_x + panel_w, height_px - 170],
-                radius=24,
-                fill=theme.surface,
-                outline=theme.primary_accent,
-                width=2,
-            )
-            _draw_wrapped(
-                draw,
-                (panel_x + 20, height_px - 280),
-                f"{request.presentation_type} • {total} Slides • {request.tone}",
-                fonts.get(20, bold=True),
-                theme.primary_accent,
-                panel_w - 40,
-                max_lines=3,
-                align="center",
-            )
-            text_w = panel_w
-        else:
-            panel_w = int(width_px * 0.23)
-            panel_x = width_px - panel_w - 64
-            draw.rounded_rectangle(
-                [panel_x, 100, panel_x + panel_w, height_px - 100],
-                radius=24,
-                fill=theme.surface,
-                outline=theme.primary_accent,
-                width=2,
-            )
-            _draw_wrapped(
-                draw,
-                (panel_x + 20, height_px // 2 - 60),
-                f"{request.presentation_type} • {total} Slides • {request.tone}",
-                fonts.get(20, bold=True),
-                theme.primary_accent,
-                panel_w - 40,
-                max_lines=4,
-                align="center",
-            )
-            text_w = panel_x - margin_x - 48
+        layout_style = (getattr(request, "layout_style", "") or "Modern Gradient").strip().lower()
 
-        # Top pill
+        if is_portrait:
+            text_w = width_px - margin_x * 2
+            if visual_img is not None and canvas_img is not None:
+                self._paste_visual_frame(
+                    canvas_img,
+                    draw,
+                    visual_img,
+                    (margin_x, height_px - 440, width_px - margin_x, height_px - 150),
+                    theme,
+                    layout_style,
+                    accent_border=True,
+                )
+            else:
+                panel_x = margin_x
+                self._draw_card(
+                    draw,
+                    (panel_x, height_px - 340, panel_x + text_w, height_px - 170),
+                    theme,
+                    layout_style,
+                    fill=theme.surface,
+                    outline=theme.primary_accent,
+                    width=2,
+                    radius=24,
+                )
+                _draw_wrapped(
+                    draw,
+                    (panel_x + 20, height_px - 280),
+                    f"{request.presentation_type} • {total} Slides • {request.tone}",
+                    fonts.get(20, bold=True),
+                    theme.primary_accent,
+                    text_w - 40,
+                    max_lines=3,
+                    align="center",
+                )
+        else:
+            if visual_img is not None and canvas_img is not None:
+                panel_w = int(width_px * 0.38)
+                panel_x = width_px - panel_w - 64
+                self._paste_visual_frame(
+                    canvas_img,
+                    draw,
+                    visual_img,
+                    (panel_x, 86, panel_x + panel_w, height_px - 86),
+                    theme,
+                    layout_style,
+                    accent_border=True,
+                )
+                text_w = panel_x - margin_x - 48
+            else:
+                panel_w = int(width_px * 0.24)
+                panel_x = width_px - panel_w - 64
+                self._draw_card(
+                    draw,
+                    (panel_x, 100, panel_x + panel_w, height_px - 100),
+                    theme,
+                    layout_style,
+                    fill=theme.surface,
+                    outline=theme.primary_accent,
+                    width=2,
+                    radius=24,
+                )
+                _draw_wrapped(
+                    draw,
+                    (panel_x + 20, height_px // 2 - 60),
+                    f"{request.presentation_type}\n{total} Slides\n{request.tone}",
+                    fonts.get(20, bold=True),
+                    theme.primary_accent,
+                    panel_w - 40,
+                    max_lines=4,
+                    align="center",
+                )
+                text_w = panel_x - margin_x - 48
+
+        # Top pill (dynamically sized so text never clips)
         pill_text = f"{request.category.upper()}  •  {request.presentation_type.upper()}"
-        draw.rounded_rectangle(
-            [margin_x, 118, min(width_px - margin_x, margin_x + 360), 158],
-            radius=16,
+        pill_font = fonts.get(13, bold=True)
+        pb = draw.textbbox((0, 0), pill_text, font=pill_font)
+        pill_w = min(text_w, max(220, (pb[2] - pb[0]) + 40))
+        self._draw_card(
+            draw,
+            (margin_x, 108, margin_x + pill_w, 148),
+            theme,
+            layout_style,
             fill=theme.surface_alt,
             outline=theme.primary_accent,
             width=2,
+            radius=16,
         )
-        draw.text((margin_x + 20, 129), pill_text[:34], font=fonts.get(14, bold=True), fill=theme.primary_accent)
+        draw.text((margin_x + 18, 120), pill_text, font=pill_font, fill=theme.primary_accent)
 
+        title_font = _fit_font_size(
+            draw,
+            slide.title,
+            fonts,
+            start_size=40 if is_portrait else 44,
+            min_size=26,
+            bold=True,
+            max_width=text_w,
+            max_lines=3,
+        )
         y = _draw_wrapped(
             draw,
-            (margin_x, 195),
+            (margin_x, 182),
             slide.title,
-            fonts.get(40 if is_portrait else 46, bold=True),
+            title_font,
             theme.text_primary,
             text_w,
             max_lines=3,
@@ -332,22 +529,24 @@ class PreviewRendererService:
             draw,
             (margin_x, y + 18),
             slide.subtitle or f"Prepared for {request.target_audience}",
-            fonts.get(23, bold=False),
+            fonts.get(21, bold=False),
             theme.text_secondary,
             text_w,
             max_lines=3,
             line_gap=8,
         )
 
-        brand_line = (
-            f"Presented by {request.brand_name}"
-            if request.include_brand_logo and request.brand_name
-            else f"Audience: {request.target_audience}"
-        )
+        # Clean meta line (no duplicate Audience!)
+        meta_parts: List[str] = []
+        if request.include_brand_logo and request.brand_name:
+            meta_parts.append(f"Presented by {request.brand_name}")
+        if request.target_audience:
+            meta_parts.append(f"Audience: {request.target_audience}")
+        meta_parts.append(f"{total} Slides")
         draw.text(
-            (margin_x, height_px - 108),
-            f"{brand_line}   •   Audience: {request.target_audience}",
-            font=fonts.get(16, bold=True),
+            (margin_x, height_px - 98),
+            "   •   ".join(meta_parts),
+            font=fonts.get(15, bold=True),
             fill=theme.secondary_accent,
         )
 
@@ -361,37 +560,91 @@ class PreviewRendererService:
         fonts: _FontCache,
         request: PPTGenerationRequest,
         total: int,
+        canvas_img: Image.Image | None = None,
+        visual_img: Image.Image | None = None,
     ) -> None:
         top_y = self._draw_header(draw, slide, width_px, theme, fonts)
         margin_x = 64
-        card_w = width_px - margin_x * 2
+        usable_w = width_px - margin_x * 2
+        avail_h = height_px - top_y - 68
+        is_portrait = height_px > width_px
+        layout_style = (getattr(request, "layout_style", "") or "Modern Gradient").strip().lower()
+
+        if visual_img is not None and canvas_img is not None:
+            if is_portrait:
+                img_h = min(290, int(avail_h * 0.34))
+                bullets_h = avail_h - img_h - 24
+                card_w = usable_w
+                self._paste_visual_frame(
+                    canvas_img,
+                    draw,
+                    visual_img,
+                    (margin_x, top_y + bullets_h + 20, margin_x + usable_w, top_y + avail_h),
+                    theme,
+                    layout_style,
+                )
+            else:
+                visual_w = int(width_px * 0.33)
+                card_w = usable_w - visual_w - 32
+                bullets_h = avail_h
+                self._paste_visual_frame(
+                    canvas_img,
+                    draw,
+                    visual_img,
+                    (margin_x + card_w + 32, top_y, margin_x + usable_w, top_y + avail_h),
+                    theme,
+                    layout_style,
+                )
+        else:
+            card_w = usable_w
+            bullets_h = avail_h
+
         items = slide.bullets or [slide.subtitle or slide.title]
-        avail_h = height_px - top_y - 65
         gap = 14
-        row_h = min(98, (avail_h - gap * max(0, len(items) - 1)) // max(1, len(items)))
+        row_h = min(98, (bullets_h - gap * max(0, len(items) - 1)) // max(1, len(items)))
+        base_fs = 16 if (visual_img is not None and len(items) >= 4) else 18
 
         for idx, bullet in enumerate(items):
             y = top_y + idx * (row_h + gap)
-            draw.rounded_rectangle(
-                [margin_x, y, margin_x + card_w, y + row_h],
-                radius=16,
+            if "minimal" in layout_style:
+                draw.rectangle([margin_x, y + 12, margin_x + 6, y + row_h - 12], fill=theme.primary_accent)
+                draw.rectangle([margin_x, y + row_h - 2, margin_x + card_w, y + row_h], fill=theme.border)
+                b_font = _fit_font_size(draw, bullet, fonts, base_fs, 13, False, card_w - 32, 3)
+                _draw_wrapped(
+                    draw,
+                    (margin_x + 22, y + max(10, (row_h - 24) // 2 - 4)),
+                    bullet,
+                    b_font,
+                    theme.text_primary,
+                    card_w - 30,
+                    max_lines=3,
+                )
+                continue
+
+            self._draw_card(
+                draw,
+                (margin_x, y, margin_x + card_w, y + row_h),
+                theme,
+                layout_style,
                 fill=theme.surface,
                 outline=theme.border,
-                width=1,
+                radius=16,
             )
-            bx = margin_x + 20
+            bx = margin_x + 18
             by = y + (row_h - 36) // 2
-            draw.rounded_rectangle([bx, by, bx + 36, by + 36], radius=10, fill=theme.primary_accent)
+            badge_col = theme.secondary_accent if ("bold" in layout_style and idx % 2 == 1) else theme.primary_accent
+            draw.rounded_rectangle([bx, by, bx + 36, by + 36], radius=10, fill=badge_col)
             num_color = theme.background if theme.is_dark else (255, 255, 255)
             draw.text((bx + 12, by + 7), str(idx + 1), font=fonts.get(17, bold=True), fill=num_color)
+            b_font = _fit_font_size(draw, bullet, fonts, base_fs, 13, False, card_w - 92, 3)
             _draw_wrapped(
                 draw,
-                (bx + 54, y + max(12, (row_h - 24) // 2 - 4)),
+                (bx + 52, y + max(10, (row_h - 26) // 2 - 5)),
                 bullet,
-                fonts.get(19, bold=False),
+                b_font,
                 theme.text_primary,
-                card_w - 94,
-                max_lines=2,
+                card_w - 92,
+                max_lines=3,
             )
 
     def _draw_two_column_slide(
@@ -813,16 +1066,97 @@ class PreviewRendererService:
         fonts: _FontCache,
         request: PPTGenerationRequest,
         total: int,
+        canvas_img: Image.Image | None = None,
+        visual_img: Image.Image | None = None,
     ) -> None:
+        is_portrait = height_px > width_px
+        layout_style = (getattr(request, "layout_style", "") or "Modern Gradient").strip().lower()
+
+        if visual_img is not None and canvas_img is not None and not is_portrait:
+            margin_x = 64
+            usable_w = width_px - margin_x * 2
+            card_h = height_px - 165
+            top_y = 78
+            visual_w = int(width_px * 0.33)
+            card_w = usable_w - visual_w - 30
+
+            self._draw_card(
+                draw,
+                (margin_x, top_y, margin_x + card_w, top_y + card_h),
+                theme,
+                layout_style,
+                fill=theme.surface,
+                outline=theme.secondary_accent,
+                width=2,
+                radius=24,
+            )
+            self._paste_visual_frame(
+                canvas_img,
+                draw,
+                visual_img,
+                (margin_x + card_w + 30, top_y, margin_x + usable_w, top_y + card_h),
+                theme,
+                layout_style,
+                accent_border=True,
+            )
+            title_font = _fit_font_size(draw, slide.title, fonts, 34, 24, True, card_w - 80, 2)
+            y = _draw_wrapped(
+                draw,
+                (margin_x + 40, top_y + 42),
+                slide.title,
+                title_font,
+                theme.text_primary,
+                card_w - 80,
+                max_lines=2,
+                align="left",
+            )
+            cta_banner = request.cta_text or slide.subtitle
+            if cta_banner and cta_banner.strip().lower() == (slide.title or "").strip().lower():
+                cta_banner = slide.subtitle if (slide.subtitle or "").strip().lower() != (slide.title or "").strip().lower() else ""
+            y += 22
+            if cta_banner:
+                btn_w = min(card_w - 80, 500)
+                bx = margin_x + 40
+                draw.rounded_rectangle([bx, y, bx + btn_w, y + 58], radius=16, fill=theme.primary_accent)
+                btn_fg = theme.background if theme.is_dark else (255, 255, 255)
+                btn_font = _fit_font_size(draw, cta_banner, fonts, 18, 13, True, btn_w - 32, 1)
+                _draw_wrapped(
+                    draw,
+                    (bx + 16, y + 17),
+                    cta_banner,
+                    btn_font,
+                    btn_fg,
+                    btn_w - 32,
+                    max_lines=1,
+                    align="center",
+                )
+                y += 88
+            for bullet in slide.bullets[:4]:
+                draw.ellipse([margin_x + 42, y + 9, margin_x + 51, y + 18], fill=theme.primary_accent)
+                y = _draw_wrapped(
+                    draw,
+                    (margin_x + 66, y),
+                    bullet,
+                    fonts.get(17, bold=False),
+                    theme.text_primary,
+                    card_w - 110,
+                    max_lines=2,
+                )
+                y += 14
+            return
+
         margin_x = 96
         card_w = width_px - margin_x * 2
         card_h = height_px - 175
-        draw.rounded_rectangle(
-            [margin_x, 82, margin_x + card_w, 82 + card_h],
-            radius=24,
+        self._draw_card(
+            draw,
+            (margin_x, 82, margin_x + card_w, 82 + card_h),
+            theme,
+            layout_style,
             fill=theme.surface,
             outline=theme.secondary_accent,
             width=2,
+            radius=24,
         )
         _draw_wrapped(
             draw,
@@ -835,18 +1169,21 @@ class PreviewRendererService:
             align="center",
         )
         cta_banner = request.cta_text or slide.subtitle
+        if cta_banner and cta_banner.strip().lower() == (slide.title or "").strip().lower():
+            cta_banner = slide.subtitle if (slide.subtitle or "").strip().lower() != (slide.title or "").strip().lower() else ""
         if cta_banner:
             btn_w = min(560, card_w - 120)
             bx = margin_x + (card_w - btn_w) // 2
             draw.rounded_rectangle([bx, 232, bx + btn_w, 294], radius=18, fill=theme.primary_accent)
             btn_fg = theme.background if theme.is_dark else (255, 255, 255)
+            btn_font = _fit_font_size(draw, cta_banner, fonts, 20, 14, True, btn_w - 36, 1)
             _draw_wrapped(
                 draw,
-                (bx + 20, 250),
+                (bx + 18, 250),
                 cta_banner,
-                fonts.get(20, bold=True),
+                btn_font,
                 btn_fg,
-                btn_w - 40,
+                btn_w - 36,
                 max_lines=1,
                 align="center",
             )

@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 router = APIRouter()
 
-@router.post("/")
+@router.post("")
 async def create_business(req: BusinessCreate, current_user: CurrentUser = Depends(get_current_user)):
     db = get_database()
     uid = str(current_user["id"])
@@ -69,7 +69,7 @@ async def create_business(req: BusinessCreate, current_user: CurrentUser = Depen
     }
 
 
-@router.get("/")
+@router.get("")
 async def get_businesses(current_user: CurrentUser = Depends(get_current_user)):
     uid = str(current_user["id"])
     db = get_database()
