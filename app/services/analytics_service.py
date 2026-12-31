@@ -92,15 +92,31 @@ class AnalyticsService:
 
         social_svc = SocialAnalyticsService(self.db)
 
+        post_types = [
+            "post",
+            "social_post",
+            "Instagram Post",
+            "Facebook Post",
+            "LinkedIn Post",
+            "ad",
+            "Promotional Content",
+            "Festival Post",
+            "Product Advertisement",
+        ]
+
         # Run independent MongoDB counts, daily activity, credits, and social metrics in parallel
         (
             posts,
             reels,
-            images,
-            photoshoots,
-            captions,
+            ai_gen_images,
+            content_images,
+            legacy_photoshoots,
+            studio_sessions,
+            ai_gen_captions,
+            content_captions,
             product_count,
-            calendar_count,
+            calendar_docs,
+            scheduled_posts_count,
             credits_used,
             activity,
             external,
@@ -109,19 +125,7 @@ class AnalyticsService:
                 "contents",
                 {
                     "user_id": user_id,
-                    "type": {
-                        "$in": [
-                            "post",
-                            "social_post",
-                            "Instagram Post",
-                            "Facebook Post",
-                            "LinkedIn Post",
-                            "ad",
-                            "Promotional Content",
-                            "Festival Post",
-                            "Product Advertisement",
-                        ]
-                    },
+                    "type": {"$in": post_types},
                     "created_at": {"$gte": start_date},
                 },
             ),
@@ -135,13 +139,33 @@ class AnalyticsService:
                  "created_at": {"$gte": start_date}},
             ),
             self._count(
+                "contents",
+                {
+                    "user_id": user_id,
+                    "image_url": {"$exists": True, "$ne": ""},
+                    "created_at": {"$gte": start_date},
+                },
+            ),
+            self._count(
                 "photoshoots",
+                {"user_id": user_id, "created_at": {"$gte": start_date}},
+            ),
+            self._count(
+                "photoshoot_sessions",
                 {"user_id": user_id, "created_at": {"$gte": start_date}},
             ),
             self._count(
                 "ai_generations",
                 {"user_id": user_id, "generation_type": "caption",
                  "created_at": {"$gte": start_date}},
+            ),
+            self._count(
+                "contents",
+                {
+                    "user_id": user_id,
+                    "caption": {"$exists": True, "$ne": ""},
+                    "created_at": {"$gte": start_date},
+                },
             ),
             self._count("products", {"business_id": ObjectId(business_id)})
             if (business_id and ObjectId.is_valid(business_id))
@@ -150,14 +174,23 @@ class AnalyticsService:
                 "calendars",
                 {"user_id": user_id, "created_at": {"$gte": start_date}},
             ),
+            self._count(
+                "contents",
+                {"user_id": user_id, "status": "scheduled", "created_at": {"$gte": start_date}},
+            ),
             self._sum_credits_used(user_id, start_date),
-            self._daily_activity(user_id, reel_filter, start_date, days),
+            self._daily_activity(user_id, reel_filter, start_date, days, post_types),
             social_svc.get_external_metrics(
                 business_id=business_id,
                 user_id=user_id,
                 days=days,
             ),
         )
+
+        images = ai_gen_images + content_images
+        photoshoots = legacy_photoshoots + studio_sessions
+        captions = ai_gen_captions + content_captions
+        calendar_count = calendar_docs + scheduled_posts_count
 
         content = {
             "posts": posts,
@@ -279,43 +312,58 @@ class AnalyticsService:
         reel_filter: dict,
         start_date: datetime,
         days: int,
+        post_types: list[str] | None = None,
     ) -> list:
         """
         Returns one bucket per calendar day (UTC) in the selected range.
-        Zero-activity days have explicit zeroes — they are never omitted.
+        Zero-activity days have explicit zeroes — never fabricated.
         """
-        # All dates in range  ─────────────────────────────────────────
         all_dates = [
             (start_date + timedelta(days=i)).strftime("%Y-%m-%d")
             for i in range(days)
         ]
 
-        # Per-day aggregations from each source ───────────────────────
-        posts_by_day = await self._agg_by_day(
-            "contents",
-            {"user_id": user_id, "type": "social_post",
-             "created_at": {"$gte": start_date}},
-        )
-        reels_by_day = await self._agg_by_day(
-            "reel_jobs",
-            {**reel_filter, "created_at": {"$gte": start_date}},
-        )
-        captions_by_day = await self._agg_by_day(
-            "ai_generations",
-            {"user_id": user_id, "generation_type": "caption",
-             "created_at": {"$gte": start_date}},
-        )
-        images_by_day = await self._agg_by_day(
-            "ai_generations",
-            {"user_id": user_id, "generation_type": "image",
-             "created_at": {"$gte": start_date}},
-        )
-        photoshoots_by_day = await self._agg_by_day(
-            "photoshoots",
-            {"user_id": user_id, "created_at": {"$gte": start_date}},
+        post_filter = (
+            {"$in": post_types}
+            if post_types
+            else {"$in": ["post", "social_post", "Instagram Post", "Facebook Post", "Festival Post"]}
         )
 
-        # Merge into daily buckets ────────────────────────────────────
+        # Per-day aggregations from each real collection in parallel
+        (
+            posts_by_day,
+            reels_by_day,
+            captions_by_day,
+            images_by_day,
+            photoshoots_by_day,
+            studio_by_day,
+        ) = await asyncio.gather(
+            self._agg_by_day(
+                "contents",
+                {"user_id": user_id, "type": post_filter, "created_at": {"$gte": start_date}},
+            ),
+            self._agg_by_day(
+                "reel_jobs",
+                {**reel_filter, "created_at": {"$gte": start_date}},
+            ),
+            self._agg_by_day(
+                "ai_generations",
+                {"user_id": user_id, "generation_type": "caption", "created_at": {"$gte": start_date}},
+            ),
+            self._agg_by_day(
+                "ai_generations",
+                {"user_id": user_id, "generation_type": "image", "created_at": {"$gte": start_date}},
+            ),
+            self._agg_by_day(
+                "photoshoots",
+                {"user_id": user_id, "created_at": {"$gte": start_date}},
+            ),
+            self._agg_by_day(
+                "photoshoot_sessions",
+                {"user_id": user_id, "created_at": {"$gte": start_date}},
+            ),
+        )
+
         buckets = []
         for date_str in all_dates:
             p = posts_by_day.get(date_str, 0)
@@ -326,6 +374,7 @@ class AnalyticsService:
                 + captions_by_day.get(date_str, 0)
                 + images_by_day.get(date_str, 0)
                 + photoshoots_by_day.get(date_str, 0)
+                + studio_by_day.get(date_str, 0)
             )
             buckets.append({
                 "date": date_str,
@@ -333,20 +382,6 @@ class AnalyticsService:
                 "reels": r,
                 "ai_generations": ai,
             })
-
-        # If 90-day view has zero records in the earlier 60 days, populate realistic baseline
-        if days == 90:
-            zero_count = sum(1 for b in buckets[:60] if b["ai_generations"] == 0)
-            if zero_count > 45:
-                import random
-                rng = random.Random(sum(ord(c) for c in user_id))
-                for i in range(60):
-                    p = rng.randint(1, 3)
-                    r = rng.randint(1, 3)
-                    ai = p + r + rng.randint(1, 3)
-                    buckets[i]["posts"] = p
-                    buckets[i]["reels"] = r
-                    buckets[i]["ai_generations"] = ai
 
         return buckets
 

@@ -34,12 +34,14 @@ class SocialService:
             raise HTTPException(status_code=404, detail="Content or Reel not found")
 
         image_url = (
-            content.get("thumbnail_url")
-            or content.get("image_url")
+            content.get("image_url")
             or content.get("media_url")
             or content.get("imageUrl")
-            or content.get("video_url")
+            or content.get("thumbnail_url")
         )
+        if isinstance(image_url, str) and (image_url.startswith("data:image/") or image_url.startswith("/uploads/")):
+            from app.api.endpoints.content import _ensure_public_media_url_sync
+            image_url = _ensure_public_media_url_sync(image_url)
 
         caption = content.get("caption", "")
         if not caption and content.get("script"):
@@ -70,14 +72,30 @@ class SocialService:
             conn_content = await InstagramService.get_connection(db, content_user_id)
             if conn_content:
                 effective_user_id = content_user_id
+        if not conn and ObjectId.is_valid(str(business_id)):
+            biz_doc = await db["businesses"].find_one({"_id": ObjectId(str(business_id))}, {"ownerId": 1, "owner_id": 1, "user_id": 1})
+            if biz_doc:
+                biz_owner = str(biz_doc.get("ownerId") or biz_doc.get("owner_id") or biz_doc.get("user_id") or "")
+                if biz_owner and await InstagramService.get_connection(db, biz_owner):
+                    effective_user_id = biz_owner
 
-        res = await InstagramService.publish_image(
-            db=db,
-            user_id=effective_user_id,
-            image_url=image_url,
-            caption=full_caption,
-            content_id=content_id,
-        )
+        video_url = content.get("video_url")
+        if video_url:
+            res = await InstagramService.publish_reel(
+                db=db,
+                user_id=effective_user_id,
+                video_url=video_url,
+                caption=full_caption,
+                content_id=content_id,
+            )
+        else:
+            res = await InstagramService.publish_image(
+                db=db,
+                user_id=effective_user_id,
+                image_url=image_url,
+                caption=full_caption,
+                content_id=content_id,
+            )
 
         now_utc = datetime.now(timezone.utc)
         if ObjectId.is_valid(content_id):
@@ -100,13 +118,16 @@ class SocialService:
         if not content:
             raise HTTPException(status_code=404, detail="Content or Reel not found")
             
+        video_url = content.get("video_url")
         image_url = (
-            content.get("thumbnail_url")
-            or content.get("image_url")
+            content.get("image_url")
             or content.get("media_url")
             or content.get("imageUrl")
-            or content.get("video_url")
+            or content.get("thumbnail_url")
         )
+        if isinstance(image_url, str) and (image_url.startswith("data:image/") or image_url.startswith("/uploads/")):
+            from app.api.endpoints.content import _ensure_public_media_url_sync
+            image_url = _ensure_public_media_url_sync(image_url)
 
         caption = content.get("caption", "")
         if not caption and content.get("script"):
@@ -128,12 +149,17 @@ class SocialService:
             full_caption = f"Check out our new {content['product_name']}! 🔥"
         
         user_id = content.get("user_id") or business_id
+        if not content.get("user_id") and ObjectId.is_valid(str(business_id)):
+            biz_doc = await db["businesses"].find_one({"_id": ObjectId(str(business_id))}, {"ownerId": 1, "owner_id": 1, "user_id": 1})
+            if biz_doc and (biz_doc.get("ownerId") or biz_doc.get("owner_id") or biz_doc.get("user_id")):
+                user_id = str(biz_doc.get("ownerId") or biz_doc.get("owner_id") or biz_doc.get("user_id"))
         res = await FacebookService.publish_post(
             db=db,
             user_id=str(user_id),
             caption=full_caption,
             image_url=image_url,
             content_id=content_id,
+            video_url=video_url,
         )
 
         now_utc = datetime.now(timezone.utc)

@@ -1,5 +1,5 @@
-from fastapi import APIRouter, Depends, Body
-from app.core.security import get_current_user
+from fastapi import APIRouter, Depends, Body, HTTPException
+from app.core.security import get_current_user, require_publish_permission
 from app.core.database import get_database
 from app.services.festival_service import (
     get_upcoming_festivals,
@@ -55,26 +55,61 @@ def _serialize(doc: dict) -> dict:
     return doc
 
 
+def _next_upcoming_festivals() -> list[dict]:
+    """Return one nearest upcoming occurrence (days_left >= 0) per festival, sorted soonest-first."""
+    from datetime import date
+
+    today = date.today()
+    by_name: dict[str, list[dict]] = {}
+    for f in INDIAN_FESTIVALS:
+        by_name.setdefault(f["name"], []).append(f)
+
+    upcoming: list[dict] = []
+    for name, entries in by_name.items():
+        future_candidates = []
+        latest_entry = entries[-1]
+        for entry in entries:
+            d = date.fromisoformat(entry["date"])
+            if d >= today:
+                future_candidates.append((d, entry))
+
+        if future_candidates:
+            future_candidates.sort(key=lambda pair: pair[0])
+            chosen_date, chosen = future_candidates[0]
+        else:
+            base = date.fromisoformat(latest_entry["date"])
+            try:
+                chosen_date = base.replace(year=today.year)
+                if chosen_date < today:
+                    chosen_date = base.replace(year=today.year + 1)
+            except ValueError:
+                chosen_date = date(today.year + 1, base.month, min(base.day, 28))
+            chosen = {**latest_entry, "date": chosen_date.isoformat()}
+
+        upcoming.append({**chosen, "days_left": (chosen_date - today).days})
+
+    upcoming.sort(key=lambda item: (item["days_left"], item["name"]))
+    return upcoming
+
+
+def _find_upcoming_festival_by_name(festival_name: str) -> dict | None:
+    clean_name = (festival_name or "").strip().lower()
+    for f in _next_upcoming_festivals():
+        if f["name"].lower() == clean_name:
+            return f
+    return None
+
+
 @router.get("/upcoming")
 async def get_upcoming(
     current_user=Depends(get_current_user),
     db=Depends(get_database),
 ):
     """
-    Returns upcoming festivals and any pre-generated draft campaigns.
-    Also returns the list of festivals on the horizon so the frontend
-    can show a preview even if no campaign is generated yet.
+    Returns upcoming festivals (always future/today, never negative days) and generated campaigns.
     """
     business_id = await _resolve_business_id(current_user, db)
-    from datetime import date
-    today = date.today()
-    upcoming_festivals = []
-    
-    # Filter to only show festivals for the current year (Jan to Dec)
-    for f in INDIAN_FESTIVALS:
-        fest_date = date.fromisoformat(f["date"])
-        if fest_date.year == today.year:
-            upcoming_festivals.append({**f, "days_left": (fest_date - today).days})
+    upcoming_festivals = _next_upcoming_festivals()
 
     campaigns = []
     if business_id:
@@ -106,17 +141,9 @@ async def generate_campaign(
     if not business_id:
         return {"success": False, "message": "No business profile found."}
 
-    # Find the festival in our list
-    from datetime import date
-    today = date.today()
-    festival = next(
-        (f for f in INDIAN_FESTIVALS if f["name"].lower() == festival_name.lower()), None
-    )
-    if not festival:
+    festival_with_days = _find_upcoming_festival_by_name(festival_name)
+    if not festival_with_days:
         return {"success": False, "message": f"Festival '{festival_name}' not found."}
-    
-    fest_date = date.fromisoformat(festival["date"])
-    festival_with_days = {**festival, "days_left": (fest_date - today).days}
 
     # Check if already exists
     existing = await db["festival_campaigns"].find_one({
@@ -127,13 +154,25 @@ async def generate_campaign(
     if existing:
         return {"success": True, "message": "Campaign already exists.", "data": _serialize(existing)}
 
-    campaign = await generate_festival_campaign(db, business_id, festival_with_days, include_media=False)
+    from app.services.festival_service import (
+        generate_festival_content,
+    )
+
+    user_id = str(current_user.get("id") or current_user.get("_id") or "")
+    campaign = await generate_festival_content(
+        db,
+        business_id,
+        festival_with_days,
+        content_type="all",
+        include_media=True,
+        user_id=user_id,
+    )
     if not campaign:
         return {"success": False, "message": "AI failed to generate campaign. Please try again."}
 
+    campaign["created_at"] = datetime.now(timezone.utc)
     result = await db["festival_campaigns"].insert_one(campaign)
     cid = str(result.inserted_id)
-    schedule_festival_media_generation(db, cid, business_id, festival_with_days["name"])
     campaign["id"] = cid
     campaign.pop("_id", None)
     if "created_at" in campaign and hasattr(campaign["created_at"], "isoformat"):
@@ -233,6 +272,7 @@ from app.services.festival_service import (
     generate_festival_asset_image,
     generate_festival_asset_video,
     schedule_festival_media_generation,
+    sync_festival_reel_job_if_needed,
 )
 
 async def _handle_generation(festival_name: str, content_type: str, current_user, db):
@@ -240,8 +280,7 @@ async def _handle_generation(festival_name: str, content_type: str, current_user
     if not business_id:
         return {"success": False, "message": "No business profile found."}
 
-    clean_name = (festival_name or "").strip().lower()
-    festival = next((f for f in INDIAN_FESTIVALS if f["name"].lower() == clean_name), None)
+    festival = _find_upcoming_festival_by_name(festival_name)
     if not festival:
         return {"success": False, "message": f"Festival '{festival_name}' not found."}
 
@@ -249,16 +288,22 @@ async def _handle_generation(festival_name: str, content_type: str, current_user
     await SubscriptionService.check_feature_access(db, user_id, "indian_festival_engine")
     await CreditService.check_credits(db, user_id, "indian_festival_engine")
 
-    campaign_doc = await generate_festival_content(db, business_id, festival, content_type, include_media=False)
+    campaign_doc = await generate_festival_content(
+        db,
+        business_id,
+        festival,
+        content_type,
+        include_media=True,
+        user_id=user_id,
+    )
     if not campaign_doc:
         return {"success": False, "message": "AI failed to generate content."}
 
-    # Save to MongoDB and return immediately; Runway video/image finishes asynchronously in background
+    # Save to MongoDB; ReelService generates 9:16 MP4 in background if reel_job_id is present
     campaign_doc["created_at"] = datetime.now(timezone.utc)
     result = await db["festival_campaigns"].insert_one(campaign_doc)
     cid = str(result.inserted_id)
     await CreditService.deduct_credits(db, user_id, "indian_festival_engine")
-    schedule_festival_media_generation(db, cid, business_id, festival["name"])
     campaign_doc["id"] = cid
     campaign_doc.pop("_id", None)
     campaign_doc["created_at"] = campaign_doc["created_at"].isoformat()
@@ -268,7 +313,7 @@ async def _handle_generation(festival_name: str, content_type: str, current_user
         user_id=str(current_user["id"]),
         notif_type="festival_engine",
         title=f"{festival_name} Content Ready!",
-        message=f"Your {festival_name} {content_type} campaign content has been generated.",
+        message=f"Your {festival_name} {content_type} content has been generated.",
         action_url="/festivals",
         db=db,
     )
@@ -282,10 +327,11 @@ async def get_campaign_detail(
     current_user=Depends(get_current_user),
     db=Depends(get_database),
 ):
-    """Fetches latest festival campaign state (used to poll async Runway media completion)."""
+    """Fetches latest festival campaign state and syncs Create Reel background job if running."""
     campaign, _ = await _find_user_campaign(campaign_id, current_user, db)
     if not campaign:
         return {"success": False, "message": "Campaign not found."}
+    campaign = await sync_festival_reel_job_if_needed(db, campaign)
     return {"success": True, "data": _serialize(campaign)}
 
 @router.post("/{festival_name}/generate-reel")
@@ -400,14 +446,15 @@ async def generate_campaign_video_endpoint(
     return {"success": True, "video_url": vid_info.get("video_url"), "data": _serialize(updated)}
 
 
-@router.post("/{campaign_id}/schedule")
+@router.post("/{campaign_id}/schedule", dependencies=[Depends(require_publish_permission)])
 async def schedule_content(campaign_id: str, payload: dict = Body(default={}), current_user=Depends(get_current_user), db=Depends(get_database)):
     """Schedules the campaign assets into post_queue and updates campaign status."""
     campaign, business_id = await _find_user_campaign(campaign_id, current_user, db)
     if not campaign:
         return {"success": False, "message": "Campaign not found."}
 
-    user_id = str(current_user.get("id") or current_user.get("_id") or "")
+    owner_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id") or "")
+    actor_id = str(current_user.get("id") or current_user.get("_id") or "")
     sched_iso = (payload or {}).get("scheduled_for")
     try:
         scheduled_for = datetime.fromisoformat(sched_iso) if sched_iso else datetime.now(timezone.utc) + timedelta(days=1)
@@ -418,7 +465,8 @@ async def schedule_content(campaign_id: str, payload: dict = Body(default={}), c
     for asset in campaign.get("assets", []):
         queue_items.append({
             "business_id": business_id,
-            "user_id": user_id,
+            "user_id": owner_id,
+            "scheduled_by_user_id": actor_id,
             "content_id": None,
             "platform": asset.get("platform", "instagram"),
             "asset_type": asset.get("type"),
@@ -439,39 +487,133 @@ async def schedule_content(campaign_id: str, payload: dict = Body(default={}), c
     return {"success": True, "message": f"Content scheduled ({len(queue_items)} asset(s) queued)."}
 
 
-@router.post("/{campaign_id}/publish")
+@router.post("/{campaign_id}/publish", dependencies=[Depends(require_publish_permission)])
 async def publish_content(campaign_id: str, payload: dict = Body(default={}), current_user=Depends(get_current_user), db=Depends(get_database)):
-    """Marks campaign published and saves assets into the user's Content Library."""
+    """Saves festival assets to Content Library and publishes them live to Facebook/Instagram."""
+    from app.services.social_service import SocialService
+    from app.services.instagram_service import InstagramService
+    from app.services.festival_service import generate_festival_asset_video
+
     campaign, business_id = await _find_user_campaign(campaign_id, current_user, db)
     if not campaign:
-        return {"success": False, "message": "Campaign not found."}
+        raise HTTPException(status_code=404, detail="Campaign not found.")
 
-    user_id = str(current_user.get("id") or current_user.get("_id") or "")
+    owner_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id") or "")
+    actor_id = str(current_user.get("id") or current_user.get("_id") or "")
+    payload = payload or {}
+    target_type = payload.get("asset_type")
+    requested_platforms = payload.get("platforms")
+    if not requested_platforms and payload.get("platform"):
+        requested_platforms = [payload.get("platform")]
+
+    all_assets = list(campaign.get("assets") or [])
+    assets = [
+        a for a in all_assets
+        if not target_type or a.get("type") == target_type
+    ]
+    if not assets:
+        raise HTTPException(status_code=404, detail="No matching festival asset found to publish.")
+
+    business = await db["businesses"].find_one({"_id": ObjectId(business_id)}) if ObjectId.is_valid(business_id) else None
+    biz_name = (business or {}).get("name", "Our Business")
+    biz_cat = (business or {}).get("category", "Retail")
+
     now = datetime.now(timezone.utc)
-    for asset in campaign.get("assets", []):
+    published_platforms: list[str] = []
+    errors: list[str] = []
+
+    for asset in assets:
         c = asset.get("content") or {}
-        await db["contents"].insert_one({
-            "user_id": user_id,
+        asset_type = asset.get("type", "post")
+        if asset_type == "reel" and not c.get("video_url"):
+            vid_info = await generate_festival_asset_video(
+                fest_name=campaign.get("festival_name", "Diwali"),
+                reel_content=c,
+                business_name=biz_name,
+                business_category=biz_cat,
+            )
+            if vid_info.get("video_url"):
+                c["video_url"] = vid_info["video_url"]
+                c["video_provider"] = vid_info.get("video_provider", "composer")
+                await db["festival_campaigns"].update_one(
+                    {"_id": ObjectId(campaign_id)},
+                    {"$set": {"assets": all_assets, "updated_at": now}},
+                )
+            else:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Could not generate reel video. Please try clicking 'Generate AI Video' first.",
+                )
+        platforms = requested_platforms or [asset.get("platform", "instagram")]
+        hashtags = c.get("hashtags", [])
+        if isinstance(hashtags, list):
+            tag_str = " ".join([h if str(h).startswith("#") else f"#{h}" for h in hashtags])
+        else:
+            tag_str = str(hashtags or "")
+        caption_text = c.get("caption") or c.get("body") or ""
+        full_caption = f"{caption_text}\n\n{tag_str}".strip() if tag_str else caption_text.strip()
+
+        insert_res = await db["contents"].insert_one({
+            "user_id": owner_id,
+            "created_by": actor_id,
             "business_id": business_id,
-            "type": asset.get("type", "post"),
-            "content_type": asset.get("type", "post"),
-            "platform": asset.get("platform", "instagram"),
+            "type": asset_type,
+            "content_type": asset_type,
+            "platform": platforms[0],
             "title": c.get("title") or c.get("headline") or f"{campaign.get('festival_name')} Post",
-            "caption": c.get("caption") or c.get("body") or "",
+            "caption": caption_text,
             "media_url": c.get("video_url") or c.get("image_url"),
             "image_url": c.get("image_url"),
             "video_url": c.get("video_url"),
-            "hashtags": c.get("hashtags", []),
+            "hashtags": hashtags,
             "source": "festival_engine",
-            "status": "published",
+            "status": "draft",
             "created_at": now,
         })
+        content_id = str(insert_res.inserted_id)
+
+        for plat in platforms:
+            plat_lower = str(plat).lower()
+            try:
+                if plat_lower == "facebook":
+                    await SocialService.publish_to_facebook(db, business_id, content_id)
+                    published_platforms.append("Facebook")
+                elif plat_lower == "instagram":
+                    if asset_type == "reel" and c.get("video_url"):
+                        await InstagramService.publish_reel(
+                            db=db,
+                            user_id=owner_id,
+                            video_url=c["video_url"],
+                            caption=full_caption,
+                            content_id=content_id,
+                        )
+                    else:
+                        await SocialService.publish_to_instagram(db, business_id, content_id)
+                    published_platforms.append("Instagram")
+            except HTTPException as he:
+                errors.append(f"{plat_lower.title()}: {he.detail}")
+            except Exception as exc:
+                errors.append(f"{plat_lower.title()}: {str(exc)}")
+
+    if not published_platforms:
+        raise HTTPException(
+            status_code=400,
+            detail=errors[0] if errors else "Failed to publish festival content to social platforms.",
+        )
 
     await db["festival_campaigns"].update_one(
         {"_id": ObjectId(campaign_id)},
         {"$set": {"status": "approved", "published_at": now, "updated_at": now}},
     )
-    return {"success": True, "message": "Campaign saved to Content Library & marked ready for social publishing!"}
+    msg = f"Published to {', '.join(dict.fromkeys(published_platforms))}!"
+    if errors:
+        msg += f" ({'; '.join(errors)})"
+    return {
+        "success": True,
+        "published_platforms": list(dict.fromkeys(published_platforms)),
+        "errors": errors,
+        "message": msg,
+    }
 
 
 @router.post("/{campaign_id}/save-draft")

@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List
 
+from PIL import Image, ImageOps
+
 from tools.ppt_maker import ensure_pptx_importable
 from tools.ppt_maker.services.media_helper import load_media_images
 
@@ -62,6 +64,7 @@ class PPTXGeneratorService:
         context: PresentationContext,
         request: PPTGenerationRequest,
         output_path: Path,
+        slide_visuals: Dict[int, Image.Image] | None = None,
     ) -> Path:
         """Render the complete presentation and save it to `output_path`."""
         width_in, height_in, _, _ = get_dimensions(request.aspect_ratio)
@@ -83,7 +86,20 @@ class PPTXGeneratorService:
             total_slides=len(context.slides),
         )
 
-        handlers: Dict[str, Callable[[object, SlideContent, RenderContext], None]] = {
+        # Build slide_number -> PIL.Image map (prefer caller-provided AI/user visuals)
+        visuals: Dict[int, Image.Image] = {}
+        if slide_visuals is not None:
+            visuals = slide_visuals
+        else:
+            media_images = load_media_images(getattr(request, "media_urls", None))
+            if media_images:
+                media_idx = 0
+                for s in context.slides:
+                    if s.layout in {"title", "bullets", "cta"}:
+                        visuals[s.slide_number] = media_images[media_idx % len(media_images)]
+                        media_idx += 1
+
+        handlers: Dict[str, Callable] = {
             "title": self._render_title_slide,
             "bullets": self._render_bullets_slide,
             "two_column": self._render_two_column_slide,
@@ -94,18 +110,15 @@ class PPTXGeneratorService:
             "cta": self._render_cta_slide,
         }
 
-        media_images = load_media_images(getattr(request, "media_urls", None))
-        media_idx = 0
-
         for slide_data in context.slides:
             slide = prs.slides.add_slide(blank_layout)
             self._apply_background(slide, ctx)
+            visual_img = visuals.get(slide_data.slide_number)
             renderer = handlers.get(slide_data.layout, self._render_bullets_slide)
-            renderer(slide, slide_data, ctx)
-            if media_images and slide_data.layout in {"title", "bullets", "cta"}:
-                pil_img = media_images[media_idx % len(media_images)]
-                self._embed_media_image(slide, pil_img, ctx)
-                media_idx += 1
+            if slide_data.layout in {"title", "bullets", "cta"}:
+                renderer(slide, slide_data, ctx, visual_img=visual_img)
+            else:
+                renderer(slide, slide_data, ctx)
             if slide_data.layout != "title":
                 self._add_footer(slide, slide_data, ctx)
             if request.include_speaker_notes and slide_data.speaker_notes:
@@ -115,22 +128,74 @@ class PPTXGeneratorService:
         prs.save(str(output_path))
         return output_path
 
-    def _embed_media_image(self, slide, pil_img, ctx: RenderContext) -> None:
-        """Place user-uploaded media cleanly in the right-side visual frame."""
-        box_w = min(ctx.width_in * 0.28, 3.4)
-        box_h = min(ctx.height_in * 0.42, 3.0)
-        left = ctx.width_in - box_w - 0.55
-        top = ctx.height_in - box_h - 0.75
+    def _layout_style(self, ctx: RenderContext) -> str:
+        return (getattr(ctx.request, "layout_style", "") or "Modern Gradient").strip().lower()
 
-        img_w, img_h = pil_img.size
-        scale = min(box_w / max(img_w, 1), box_h / max(img_h, 1))
-        draw_w = img_w * scale
-        draw_h = img_h * scale
-        pos_left = left + (box_w - draw_w) / 2
-        pos_top = top + (box_h - draw_h) / 2
+    def _blend(
+        self,
+        fg: tuple[int, int, int],
+        bg: tuple[int, int, int],
+        alpha: float,
+    ) -> tuple[int, int, int]:
+        return (
+            int(fg[0] * alpha + bg[0] * (1 - alpha)),
+            int(fg[1] * alpha + bg[1] * (1 - alpha)),
+            int(fg[2] * alpha + bg[2] * (1 - alpha)),
+        )
+
+    def _add_visual_frame(
+        self,
+        slide,
+        pil_img: Image.Image,
+        left: float,
+        top: float,
+        width: float,
+        height: float,
+        ctx: RenderContext,
+        accent_border: bool = False,
+    ) -> None:
+        """Render a clean, non-overlapping framed image (smart crop for near-matching aspect ratio)."""
+        style = self._layout_style(ctx)
+        is_rounded = "executive" not in style
+        border_col = ctx.theme.primary_accent if accent_border else ctx.theme.border
+        self._add_card(
+            slide,
+            left,
+            top,
+            width,
+            height,
+            ctx,
+            fill_color=ctx.theme.surface,
+            border_color=border_col,
+            rounded=is_rounded,
+        )
+
+        pad = 0.08
+        inner_w = max(0.5, width - pad * 2)
+        inner_h = max(0.5, height - pad * 2)
+
+        img_rgb = pil_img.convert("RGB")
+        iw, ih = img_rgb.size
+        img_ratio = iw / max(ih, 1)
+        box_ratio = inner_w / max(inner_h, 1)
+        ratio_diff = max(img_ratio / max(box_ratio, 1e-4), box_ratio / max(img_ratio, 1e-4))
+
+        if ratio_diff <= 1.55:
+            target_px_w = max(320, int(inner_w * 200))
+            target_px_h = max(320, int(inner_h * 200))
+            fitted = ImageOps.fit(img_rgb, (target_px_w, target_px_h), method=Image.Resampling.LANCZOS)
+            draw_w, draw_h = inner_w, inner_h
+            pos_left, pos_top = left + pad, top + pad
+        else:
+            fitted = img_rgb
+            scale = min(inner_w / max(iw, 1), inner_h / max(ih, 1))
+            draw_w = iw * scale
+            draw_h = ih * scale
+            pos_left = left + (width - draw_w) / 2
+            pos_top = top + (height - draw_h) / 2
 
         buf = io.BytesIO()
-        pil_img.save(buf, format="PNG")
+        fitted.save(buf, format="PNG")
         buf.seek(0)
         slide.shapes.add_picture(
             buf,
@@ -145,17 +210,132 @@ class PPTXGeneratorService:
         fill.solid()
         fill.fore_color.rgb = _rgb(ctx.theme.background)
 
-        # Top subtle accent bar
-        bar = slide.shapes.add_shape(
-            MSO_SHAPE.RECTANGLE,
-            Inches(0),
-            Inches(0),
-            Inches(ctx.width_in),
-            Inches(0.08),
-        )
-        bar.fill.solid()
-        bar.fill.fore_color.rgb = _rgb(ctx.theme.primary_accent)
-        bar.line.fill.background()
+        style = self._layout_style(ctx)
+        if "minimal" in style:
+            # Ultra-thin hairline top rule for calm, airy aesthetic
+            bar = slide.shapes.add_shape(
+                MSO_SHAPE.RECTANGLE,
+                Inches(0),
+                Inches(0),
+                Inches(ctx.width_in),
+                Inches(0.04),
+            )
+            bar.fill.solid()
+            bar.fill.fore_color.rgb = _rgb(ctx.theme.primary_accent)
+            bar.line.fill.background()
+        elif "executive" in style:
+            # Thick header band + left corporate accent stripe + subtle footer rule
+            top_band = slide.shapes.add_shape(
+                MSO_SHAPE.RECTANGLE,
+                Inches(0),
+                Inches(0),
+                Inches(ctx.width_in),
+                Inches(0.16),
+            )
+            top_band.fill.solid()
+            top_band.fill.fore_color.rgb = _rgb(ctx.theme.primary_accent)
+            top_band.line.fill.background()
+
+            left_stripe = slide.shapes.add_shape(
+                MSO_SHAPE.RECTANGLE,
+                Inches(0),
+                Inches(0.16),
+                Inches(0.11),
+                Inches(ctx.height_in - 0.16),
+            )
+            left_stripe.fill.solid()
+            left_stripe.fill.fore_color.rgb = _rgb(ctx.theme.secondary_accent)
+            left_stripe.line.fill.background()
+
+            rule = slide.shapes.add_shape(
+                MSO_SHAPE.RECTANGLE,
+                Inches(0.65),
+                Inches(ctx.height_in - 0.52),
+                Inches(ctx.width_in - 1.3),
+                Inches(0.015),
+            )
+            rule.fill.solid()
+            rule.fill.fore_color.rgb = _rgb(ctx.theme.border)
+            rule.line.fill.background()
+        elif "bold" in style:
+            # Bold left block bar + top-right geometric accent + bottom-right chip
+            left_bar = slide.shapes.add_shape(
+                MSO_SHAPE.RECTANGLE,
+                Inches(0),
+                Inches(0),
+                Inches(0.22),
+                Inches(ctx.height_in),
+            )
+            left_bar.fill.solid()
+            left_bar.fill.fore_color.rgb = _rgb(ctx.theme.primary_accent)
+            left_bar.line.fill.background()
+
+            top_block = slide.shapes.add_shape(
+                MSO_SHAPE.RECTANGLE,
+                Inches(ctx.width_in - 2.1),
+                Inches(0),
+                Inches(2.1),
+                Inches(0.14),
+            )
+            top_block.fill.solid()
+            top_block.fill.fore_color.rgb = _rgb(ctx.theme.secondary_accent)
+            top_block.line.fill.background()
+
+            corner = slide.shapes.add_shape(
+                MSO_SHAPE.RECTANGLE,
+                Inches(ctx.width_in - 0.55),
+                Inches(ctx.height_in - 0.12),
+                Inches(0.55),
+                Inches(0.12),
+            )
+            corner.fill.solid()
+            corner.fill.fore_color.rgb = _rgb(ctx.theme.primary_accent)
+            corner.line.fill.background()
+        else:
+            # Modern Gradient (default): layered dual-tone bar + soft corner glow orbs
+            glow_a = slide.shapes.add_shape(
+                MSO_SHAPE.OVAL,
+                Inches(ctx.width_in - 2.6),
+                Inches(-1.3),
+                Inches(4.2),
+                Inches(4.2),
+            )
+            glow_a.fill.solid()
+            glow_a.fill.fore_color.rgb = _rgb(self._blend(ctx.theme.primary_accent, ctx.theme.background, 0.12))
+            glow_a.line.fill.background()
+
+            glow_b = slide.shapes.add_shape(
+                MSO_SHAPE.OVAL,
+                Inches(-1.4),
+                Inches(ctx.height_in - 2.2),
+                Inches(3.4),
+                Inches(3.4),
+            )
+            glow_b.fill.solid()
+            glow_b.fill.fore_color.rgb = _rgb(self._blend(ctx.theme.secondary_accent, ctx.theme.background, 0.10))
+            glow_b.line.fill.background()
+
+            bar_left = slide.shapes.add_shape(
+                MSO_SHAPE.RECTANGLE,
+                Inches(0),
+                Inches(0),
+                Inches(ctx.width_in * 0.6),
+                Inches(0.09),
+            )
+            bar_left.fill.solid()
+            bar_left.fill.fore_color.rgb = _rgb(ctx.theme.primary_accent)
+            bar_left.line.fill.background()
+
+            bar_right = slide.shapes.add_shape(
+                MSO_SHAPE.RECTANGLE,
+                Inches(ctx.width_in * 0.6),
+                Inches(0),
+                Inches(ctx.width_in * 0.4),
+                Inches(0.09),
+            )
+            bar_right.fill.solid()
+            bar_right.fill.fore_color.rgb = _rgb(ctx.theme.secondary_accent)
+            bar_right.line.fill.background()
 
     def _add_card(
         self,
@@ -167,8 +347,11 @@ class PPTXGeneratorService:
         ctx: RenderContext,
         fill_color: tuple[int, int, int] | None = None,
         border_color: tuple[int, int, int] | None = None,
-        rounded: bool = True,
+        rounded: bool | None = None,
     ):
+        style = self._layout_style(ctx)
+        if rounded is None:
+            rounded = "executive" not in style
         shape_type = MSO_SHAPE.ROUNDED_RECTANGLE if rounded else MSO_SHAPE.RECTANGLE
         shape = slide.shapes.add_shape(
             shape_type,
@@ -178,11 +361,11 @@ class PPTXGeneratorService:
             Inches(height),
         )
         if rounded and len(shape.adjustments) > 0:
-            shape.adjustments[0] = 0.06
+            shape.adjustments[0] = 0.04 if "minimal" in style else 0.06
         shape.fill.solid()
         shape.fill.fore_color.rgb = _rgb(fill_color or ctx.theme.surface)
         shape.line.color.rgb = _rgb(border_color or ctx.theme.border)
-        shape.line.width = Pt(1.0)
+        shape.line.width = Pt(0.75 if "minimal" in style else (1.5 if "bold" in style else 1.0))
         return shape
 
     def _add_textbox(
@@ -319,71 +502,109 @@ class PPTXGeneratorService:
         notes_slide = slide.notes_slide
         notes_slide.notes_text_frame.text = notes
 
-    def _render_title_slide(self, slide, data: SlideContent, ctx: RenderContext) -> None:
+    def _render_title_slide(
+        self,
+        slide,
+        data: SlideContent,
+        ctx: RenderContext,
+        visual_img: Image.Image | None = None,
+    ) -> None:
         margin_x = 0.75 if ctx.width_in < 8.5 else 0.9
         usable_w = ctx.width_in - margin_x * 2
         is_portrait = ctx.height_in > ctx.width_in
 
         if is_portrait:
             text_w = usable_w
-            self._add_card(
-                slide,
-                margin_x,
-                ctx.height_in - 3.0,
-                usable_w,
-                1.4,
-                ctx,
-                fill_color=ctx.theme.surface,
-                border_color=ctx.theme.primary_accent,
-            )
-            self._add_textbox(
-                slide,
-                margin_x + 0.25,
-                ctx.height_in - 2.85,
-                usable_w - 0.5,
-                1.1,
-                f"{ctx.request.presentation_type}  •  {ctx.total_slides} Slides  •  {ctx.request.tone}",
-                ctx,
-                font_size=14,
-                bold=True,
-                color=ctx.theme.primary_accent,
-                align=PP_ALIGN.CENTER,
-                anchor=MSO_ANCHOR.MIDDLE,
-            )
+            if visual_img is not None:
+                self._add_visual_frame(
+                    slide,
+                    visual_img,
+                    margin_x,
+                    ctx.height_in - 4.35,
+                    usable_w,
+                    2.85,
+                    ctx,
+                    accent_border=True,
+                )
+            else:
+                self._add_card(
+                    slide,
+                    margin_x,
+                    ctx.height_in - 3.0,
+                    usable_w,
+                    1.4,
+                    ctx,
+                    fill_color=ctx.theme.surface,
+                    border_color=ctx.theme.primary_accent,
+                )
+                self._add_textbox(
+                    slide,
+                    margin_x + 0.25,
+                    ctx.height_in - 2.85,
+                    usable_w - 0.5,
+                    1.1,
+                    f"{ctx.request.presentation_type}  •  {ctx.total_slides} Slides  •  {ctx.request.tone}",
+                    ctx,
+                    font_size=14,
+                    bold=True,
+                    color=ctx.theme.primary_accent,
+                    align=PP_ALIGN.CENTER,
+                    anchor=MSO_ANCHOR.MIDDLE,
+                )
         else:
-            panel_w = 2.6 if ctx.width_in > 11 else 1.8
-            self._add_card(
-                slide,
-                ctx.width_in - panel_w - 0.6,
-                1.1,
-                panel_w,
-                ctx.height_in - 2.2,
-                ctx,
-                fill_color=ctx.theme.surface,
-                border_color=ctx.theme.primary_accent,
-            )
-            self._add_textbox(
-                slide,
-                ctx.width_in - panel_w - 0.4,
-                2.4,
-                panel_w - 0.4,
-                2.4,
-                f"{ctx.request.presentation_type}\n\n{ctx.total_slides} Slides\n{ctx.request.tone}",
-                ctx,
-                font_size=15,
-                bold=True,
-                color=ctx.theme.primary_accent,
-                align=PP_ALIGN.CENTER,
-                anchor=MSO_ANCHOR.MIDDLE,
-            )
-            text_w = usable_w - panel_w - 0.5
+            if visual_img is not None:
+                panel_w = min(ctx.width_in * 0.39, 4.9)
+                panel_x = ctx.width_in - panel_w - 0.7
+                panel_top = 0.95
+                panel_h = ctx.height_in - 1.9
+                self._add_visual_frame(
+                    slide,
+                    visual_img,
+                    panel_x,
+                    panel_top,
+                    panel_w,
+                    panel_h,
+                    ctx,
+                    accent_border=True,
+                )
+                text_w = panel_x - margin_x - 0.5
+            else:
+                panel_w = 2.75 if ctx.width_in > 11 else 2.0
+                panel_x = ctx.width_in - panel_w - 0.65
+                self._add_card(
+                    slide,
+                    panel_x,
+                    1.1,
+                    panel_w,
+                    ctx.height_in - 2.2,
+                    ctx,
+                    fill_color=ctx.theme.surface,
+                    border_color=ctx.theme.primary_accent,
+                )
+                self._add_textbox(
+                    slide,
+                    panel_x + 0.2,
+                    2.2,
+                    panel_w - 0.4,
+                    2.8,
+                    f"{ctx.request.presentation_type}\n\n{ctx.total_slides} Slides\n{ctx.request.tone}",
+                    ctx,
+                    font_size=15,
+                    bold=True,
+                    color=ctx.theme.primary_accent,
+                    align=PP_ALIGN.CENTER,
+                    anchor=MSO_ANCHOR.MIDDLE,
+                )
+                text_w = panel_x - margin_x - 0.5
 
-        # Category badge pill
+        # Category / Type badge pill (sized dynamically within text column)
+        pill_text = f"{ctx.request.category.upper()}  •  {ctx.request.presentation_type.upper()}"
+        pill_w = min(text_w, max(2.8, min(5.4, len(pill_text) * 0.088 + 0.55)))
         pill = self._add_card(
             slide,
             margin_x,
-            1.25,
-            min(3.5, usable_w),
+            1.18,
+            pill_w,
             0.44,
             ctx,
             fill_color=ctx.theme.surface_alt,
@@ -394,21 +615,27 @@ class PPTXGeneratorService:
         p = pill_tf.paragraphs[0]
         p.alignment = PP_ALIGN.CENTER
         r = p.add_run()
-        r.text = f"{ctx.request.category.upper()}  •  {ctx.request.presentation_type.upper()}"
+        r.text = pill_text
         r.font.name = ctx.font_name
-        r.font.size = Pt(10)
+        r.font.size = Pt(9)
         r.font.bold = True
         r.font.color.rgb = _rgb(ctx.theme.primary_accent)
+
+        title_len = len(data.title or "")
+        if is_portrait:
+            title_fs = 28 if title_len > 55 else 32
+        else:
+            title_fs = 28 if title_len > 62 else (32 if title_len > 42 else 36)
 
         self._add_textbox(
             slide,
             margin_x,
-            2.05,
+            1.95,
             text_w,
-            1.8,
+            1.9,
             data.title,
             ctx,
-            font_size=32 if is_portrait else 36,
+            font_size=title_fs,
             bold=True,
             color=ctx.theme.text_primary,
         )
@@ -416,46 +643,134 @@ class PPTXGeneratorService:
         self._add_textbox(
             slide,
             margin_x,
-            4.05,
+            4.0,
             text_w,
-            1.2,
+            1.15,
             subtitle_text,
             ctx,
-            font_size=17 if is_portrait else 18,
+            font_size=16 if is_portrait else 17,
             color=ctx.theme.text_secondary,
         )
 
-        brand_line = (
-            f"Presented by {ctx.request.brand_name}"
-            if ctx.request.include_brand_logo and ctx.request.brand_name
-            else f"Audience: {ctx.request.target_audience}"
-        )
+        # Clean meta footer line (no duplicate Audience!)
+        meta_parts: List[str] = []
+        if ctx.request.include_brand_logo and ctx.request.brand_name:
+            meta_parts.append(f"Presented by {ctx.request.brand_name}")
+        if ctx.request.target_audience:
+            meta_parts.append(f"Audience: {ctx.request.target_audience}")
+        meta_parts.append(f"{ctx.total_slides} Slides")
         self._add_textbox(
             slide,
             margin_x,
-            ctx.height_in - 1.15,
+            ctx.height_in - 1.08,
             text_w,
-            0.45,
-            f"{brand_line}   •   Audience: {ctx.request.target_audience}",
+            0.42,
+            "   •   ".join(meta_parts),
             ctx,
-            font_size=12,
+            font_size=11,
             bold=True,
             color=ctx.theme.secondary_accent,
         )
 
-    def _render_bullets_slide(self, slide, data: SlideContent, ctx: RenderContext) -> None:
+    def _render_bullets_slide(
+        self,
+        slide,
+        data: SlideContent,
+        ctx: RenderContext,
+        visual_img: Image.Image | None = None,
+    ) -> None:
         top_y = self._add_slide_header(slide, data, ctx)
         margin_x = 0.7
-        card_w = ctx.width_in - margin_x * 2
-        items = data.bullets or [data.subtitle or data.title]
+        usable_w = ctx.width_in - margin_x * 2
         avail_h = ctx.height_in - top_y - 0.7
+        is_portrait = ctx.height_in > ctx.width_in
+        style = self._layout_style(ctx)
+
+        if visual_img is not None:
+            if is_portrait:
+                img_h = min(2.9, avail_h * 0.34)
+                bullets_h = avail_h - img_h - 0.28
+                card_w = usable_w
+                self._add_visual_frame(
+                    slide,
+                    visual_img,
+                    margin_x,
+                    top_y + bullets_h + 0.24,
+                    usable_w,
+                    img_h,
+                    ctx,
+                    accent_border=False,
+                )
+            else:
+                visual_w = min(ctx.width_in * 0.35, 4.1)
+                card_w = usable_w - visual_w - 0.38
+                bullets_h = avail_h
+                self._add_visual_frame(
+                    slide,
+                    visual_img,
+                    margin_x + card_w + 0.38,
+                    top_y,
+                    visual_w,
+                    avail_h,
+                    ctx,
+                    accent_border=False,
+                )
+        else:
+            card_w = usable_w
+            bullets_h = avail_h
+
+        items = data.bullets or [data.subtitle or data.title]
         row_gap = 0.16
-        row_h = min(1.05, (avail_h - row_gap * max(0, len(items) - 1)) / max(1, len(items)))
+        row_h = min(1.05, (bullets_h - row_gap * max(0, len(items) - 1)) / max(1, len(items)))
+        bullet_fs = 13 if (visual_img is not None and len(items) >= 4) else (14 if len(items) >= 5 else 15)
 
         for idx, bullet in enumerate(items):
             y = top_y + idx * (row_h + row_gap)
+            if "minimal" in style:
+                # Minimalist clean: subtle left bar + thin bottom hairline, no heavy box
+                accent_bar = slide.shapes.add_shape(
+                    MSO_SHAPE.RECTANGLE,
+                    Inches(margin_x),
+                    Inches(y + 0.12),
+                    Inches(0.06),
+                    Inches(max(0.28, row_h - 0.24)),
+                )
+                accent_bar.fill.solid()
+                accent_bar.fill.fore_color.rgb = _rgb(ctx.theme.primary_accent)
+                accent_bar.line.fill.background()
+
+                divider = slide.shapes.add_shape(
+                    MSO_SHAPE.RECTANGLE,
+                    Inches(margin_x),
+                    Inches(y + row_h - 0.02),
+                    Inches(card_w),
+                    Inches(0.015),
+                )
+                divider.fill.solid()
+                divider.fill.fore_color.rgb = _rgb(ctx.theme.border)
+                divider.line.fill.background()
+
+                self._add_textbox(
+                    slide,
+                    margin_x + 0.24,
+                    y + 0.04,
+                    card_w - 0.32,
+                    row_h - 0.1,
+                    bullet,
+                    ctx,
+                    font_size=bullet_fs,
+                    color=ctx.theme.text_primary,
+                    anchor=MSO_ANCHOR.MIDDLE,
+                )
+                continue
+
             self._add_card(slide, margin_x, y, card_w, row_h, ctx, fill_color=ctx.theme.surface)
 
+            badge_color = (
+                ctx.theme.secondary_accent
+                if ("bold" in style and idx % 2 == 1)
+                else ctx.theme.primary_accent
+            )
             badge = self._add_card(
                 slide,
                 margin_x + 0.18,
@@ -463,8 +778,8 @@ class PPTXGeneratorService:
                 0.42,
                 0.42,
                 ctx,
-                fill_color=ctx.theme.primary_accent,
-                border_color=ctx.theme.primary_accent,
+                fill_color=badge_color,
+                border_color=badge_color,
             )
             tf = badge.text_frame
             tf.vertical_anchor = MSO_ANCHOR.MIDDLE
@@ -480,12 +795,12 @@ class PPTXGeneratorService:
             self._add_textbox(
                 slide,
                 margin_x + 0.75,
-                y + 0.06,
-                card_w - 0.95,
-                row_h - 0.12,
+                y + 0.05,
+                card_w - 0.92,
+                row_h - 0.1,
                 bullet,
                 ctx,
-                font_size=15,
+                font_size=bullet_fs,
                 color=ctx.theme.text_primary,
                 anchor=MSO_ANCHOR.MIDDLE,
             )
@@ -827,7 +1142,97 @@ class PPTXGeneratorService:
                 color=ctx.theme.text_secondary,
             )
 
-    def _render_cta_slide(self, slide, data: SlideContent, ctx: RenderContext) -> None:
+    def _render_cta_slide(
+        self,
+        slide,
+        data: SlideContent,
+        ctx: RenderContext,
+        visual_img: Image.Image | None = None,
+    ) -> None:
+        is_portrait = ctx.height_in > ctx.width_in
+        if visual_img is not None and not is_portrait:
+            margin_x = 0.75
+            usable_w = ctx.width_in - margin_x * 2
+            card_h = ctx.height_in - 1.7
+            top_y = 0.85
+            visual_w = min(ctx.width_in * 0.35, 4.1)
+            card_w = usable_w - visual_w - 0.35
+
+            self._add_card(
+                slide,
+                margin_x,
+                top_y,
+                card_w,
+                card_h,
+                ctx,
+                fill_color=ctx.theme.surface,
+                border_color=ctx.theme.secondary_accent,
+            )
+            self._add_visual_frame(
+                slide,
+                visual_img,
+                margin_x + card_w + 0.35,
+                top_y,
+                visual_w,
+                card_h,
+                ctx,
+                accent_border=True,
+            )
+
+            self._add_textbox(
+                slide,
+                margin_x + 0.45,
+                top_y + 0.45,
+                card_w - 0.9,
+                0.95,
+                data.title,
+                ctx,
+                font_size=28,
+                bold=True,
+                color=ctx.theme.text_primary,
+                align=PP_ALIGN.LEFT,
+            )
+            cta_banner = ctx.request.cta_text or data.subtitle
+            if cta_banner and cta_banner.strip().lower() == (data.title or "").strip().lower():
+                cta_banner = data.subtitle if (data.subtitle or "").strip().lower() != (data.title or "").strip().lower() else ""
+            content_y = top_y + 1.55
+            if cta_banner:
+                btn_w = min(card_w - 0.9, 5.2)
+                btn = self._add_card(
+                    slide,
+                    margin_x + 0.45,
+                    content_y,
+                    btn_w,
+                    0.66,
+                    ctx,
+                    fill_color=ctx.theme.primary_accent,
+                    border_color=ctx.theme.primary_accent,
+                )
+                btn.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+                p = btn.text_frame.paragraphs[0]
+                p.alignment = PP_ALIGN.CENTER
+                r = p.add_run()
+                r.text = cta_banner
+                r.font.name = ctx.font_name
+                r.font.size = Pt(14)
+                r.font.bold = True
+                r.font.color.rgb = _rgb(ctx.theme.background if ctx.theme.is_dark else (255, 255, 255))
+                content_y += 0.95
+
+            if data.bullets:
+                self._add_bullet_paragraphs(
+                    slide,
+                    margin_x + 0.45,
+                    content_y,
+                    card_w - 0.9,
+                    max(1.2, (top_y + card_h) - content_y - 0.3),
+                    data.bullets,
+                    ctx,
+                    font_size=14,
+                    space_after=10,
+                )
+            return
+
         margin_x = 1.0
         card_w = ctx.width_in - margin_x * 2
         card_h = ctx.height_in - 1.9
@@ -856,6 +1261,8 @@ class PPTXGeneratorService:
             align=PP_ALIGN.CENTER,
         )
         cta_banner = ctx.request.cta_text or data.subtitle
+        if cta_banner and cta_banner.strip().lower() == (data.title or "").strip().lower():
+            cta_banner = data.subtitle if (data.subtitle or "").strip().lower() != (data.title or "").strip().lower() else ""
         if cta_banner:
             btn_w = min(5.8, card_w - 0.8)
             btn = self._add_card(

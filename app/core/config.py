@@ -81,6 +81,7 @@ class Settings(BaseSettings):
     FACEBOOK_API_VERSION: str = "v19.0"
     FACEBOOK_REDIRECT_URI: str = "https://api.dhandagrow.com/api/facebook/callback"
     FACEBOOK_SCOPES: str = "public_profile,email,pages_show_list,pages_read_engagement,pages_manage_posts,instagram_basic,instagram_content_publish"
+    FACEBOOK_IG_CONFIG_ID: Optional[str] = None
     GOOGLE_CLIENT_ID: Optional[str] = None
     GOOGLE_CLIENT_SECRET: Optional[str] = None
     GOOGLE_REDIRECT_URI: str = "https://api.dhandagrow.com/api/v1/auth/google/callback"

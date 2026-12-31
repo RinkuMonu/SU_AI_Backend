@@ -346,6 +346,7 @@ class ContentValidatorService:
                 table=table_obj,
                 timeline=timeline_items,
                 speaker_notes=speaker_notes,
+                image_query=_clean_text(raw_slide.get("image_query"), 200),
             )
         except ValidationError as exc:
             errors.append(f"Slide {idx} validation error: {exc.errors()[0]['msg']}")
