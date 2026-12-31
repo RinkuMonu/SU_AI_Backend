@@ -28,7 +28,7 @@ INDIAN_FESTIVALS = [
     {"name": "Diwali",             "date": "2025-10-20", "emoji": "🪔"},
     {"name": "Bhai Dooj",          "date": "2025-10-23", "emoji": "🎊"},
     {"name": "Christmas",          "date": "2025-12-25", "emoji": "🎄"},
-    {"name": "New Year",           "date": "2025-12-31", "emoji": "🎊"},
+    {"name": "New Year",           "date": "2026-01-01", "emoji": "🎊"},
     # 2026
     {"name": "Makar Sankranti",   "date": "2026-01-14", "emoji": "🪁"},
     {"name": "Republic Day",       "date": "2026-01-26", "emoji": "🇮🇳"},
@@ -45,7 +45,7 @@ INDIAN_FESTIVALS = [
     {"name": "Dhanteras",          "date": "2026-10-08", "emoji": "💰"},
     {"name": "Diwali",             "date": "2026-10-09", "emoji": "🪔"},
     {"name": "Christmas",          "date": "2026-12-25", "emoji": "🎄"},
-    {"name": "New Year",           "date": "2026-12-31", "emoji": "🎊"},
+    {"name": "New Year",           "date": "2027-01-01", "emoji": "🎊"},
     # 2027
     {"name": "Makar Sankranti",   "date": "2027-01-14", "emoji": "🪁"},
     {"name": "Republic Day",       "date": "2027-01-26", "emoji": "🇮🇳"},
@@ -55,7 +55,7 @@ INDIAN_FESTIVALS = [
     {"name": "Raksha Bandhan",     "date": "2027-08-17", "emoji": "🎁"},
     {"name": "Diwali",             "date": "2027-10-29", "emoji": "🪔"},
     {"name": "Christmas",          "date": "2027-12-25", "emoji": "🎄"},
-    {"name": "New Year",           "date": "2027-12-31", "emoji": "🎊"},
+    {"name": "New Year",           "date": "2028-01-01", "emoji": "🎊"},
 ]
 
 
@@ -293,7 +293,318 @@ async def generate_all_upcoming_campaigns(db) -> int:
 
     return count
 
-async def generate_festival_content(db, business_id: str, festival: dict, content_type: str, include_media: bool = True) -> dict:
+def _rich_festival_caption(fest_name: str, biz_name: str) -> tuple[str, list[str]]:
+    """Rich, festival-authentic fallback/initial caption when AI video or text is pending/unavailable."""
+    lower = (fest_name or "").strip().lower()
+    tag_base = f"#{fest_name.replace(' ', '')}"
+    if "makar sankranti" in lower:
+        return (
+            f"🪁 Soar high into new beginnings this Makar Sankranti!\n\n"
+            f"May the warmth of til-gul, colorful kites in the sky, and moments with loved ones bring sweetness and prosperity to your home. "
+            f"Celebrate the harvest of joy with {biz_name}! ✨",
+            [tag_base, "#HappyMakarSankranti", "#KiteFestival", "#FestiveVibes", "#TilGul"],
+        )
+    if "new year" in lower:
+        return (
+            f"🎊 Cheers to fresh starts, bold dreams, and unforgettable moments!\n\n"
+            f"Thank you for being part of our journey. Wishing you and your family a joyful, prosperous New Year from all of us at {biz_name}! ✨🥂",
+            [tag_base, "#HappyNewYear", "#NewBeginnings", "#CelebrateTogether"],
+        )
+    if "holi" in lower:
+        return (
+            f"🎨 Splash into happiness and vibrant colors this Holi!\n\n"
+            f"May your life be painted with joy, laughter, and sweet festive memories. Happy Holi from {biz_name}! ✨",
+            [tag_base, "#HappyHoli", "#FestivalOfColors", "#FestiveVibes"],
+        )
+    if "diwali" in lower:
+        return (
+            f"🪔 May every diya light up your path with peace, joy, and prosperity!\n\n"
+            f"Celebrate the Festival of Lights with warmth, togetherness, and special festive cheer from {biz_name}. Happy Diwali! ✨",
+            [tag_base, "#HappyDiwali", "#FestivalOfLights", "#DiwaliCelebration"],
+        )
+    return (
+        f"✨ Celebrating the spirit of {fest_name} with warmth, joy, and togetherness!\n\n"
+        f"Wishing you and your loved ones happiness and prosperity on this special occasion from {biz_name}. 🎉",
+        [tag_base, "#IndianFestivals", "#FestiveCelebration", "#CelebrateTogether"],
+    )
+
+
+def _festival_slug(fest_name: str) -> str:
+    lower = (fest_name or "").strip().lower()
+    mapping = {
+        "diwali": "diwali",
+        "holi": "holi",
+        "eid ul-fitr": "eid",
+        "eid": "eid",
+        "christmas": "christmas",
+        "new year": "new_year",
+    }
+    for key, val in mapping.items():
+        if key in lower:
+            return val
+    return lower.replace(" ", "_") or "festive"
+
+
+async def generate_festival_post_via_create_post(
+    db,
+    business_id: str,
+    user_id: str,
+    festival: dict,
+) -> Optional[dict]:
+    """Use the Create Post pipeline (`PostGenerationService`) locked strictly to `festival`."""
+    from app.ai.services.post_generation import PostGenerationService
+    from app.services.business_service import BusinessService
+
+    fest_name = festival["name"]
+    fest_date = festival["date"]
+    business = await BusinessService.get_business_by_owner(user_id)
+    if not business:
+        raw_biz = await db["businesses"].find_one({"_id": ObjectId(business_id)}) if ObjectId.is_valid(business_id) else None
+        biz_dict = dict(raw_biz or {"name": "Our Business", "category": "General"})
+        if "_id" in biz_dict:
+            biz_dict["id"] = str(biz_dict.pop("_id"))
+    else:
+        biz_dict = business.model_dump(mode="json") if hasattr(business, "model_dump") else dict(business)
+
+    biz_name = biz_dict.get("name") or "Our Business"
+    biz_cat = biz_dict.get("category") or "General"
+    language = biz_dict.get("language") or "English"
+
+    product_ctx = {
+        "id": f"festival_{_festival_slug(fest_name)}",
+        "name": f"{fest_name} Celebration",
+        "category": biz_cat,
+        "description": (
+            f"Strictly celebrate ONLY {fest_name} ({fest_date}) for {biz_name}. "
+            f"Capture authentic {fest_name} vibes, festive wishes, and a subtle brand connection."
+        ),
+    }
+    strict_instruction = (
+        f"CRITICAL: This post is STRICTLY and EXCLUSIVELY for the festival '{fest_name}' ({fest_date}). "
+        f"Do NOT mention or depict any other festival. "
+        f"Write a warm, engaging 2-3 sentence {fest_name} caption with natural festive emotion, relevant emojis, and 4-5 {fest_name} hashtags for {biz_name}. "
+        f"Also generate a vibrant, realistic {fest_name} festival photo (no text on image)."
+    )
+
+    service = PostGenerationService()
+    generated = await service.generate_post(
+        business=biz_dict,
+        brand=None,
+        product=product_ctx,
+        products=[product_ctx],
+        platform="instagram",
+        objective="festival_special",
+        language=language,
+        additional_instruction=strict_instruction,
+        reference_images=[],
+        product_images=[],
+        use_brand_kit=False,
+        manual_brand=None,
+        content_type="post",
+        aspect_ratio="1:1",
+    )
+
+    hashtags = generated.get("hashtags") or [f"#{fest_name.replace(' ', '')}", "#Celebration"]
+    return {
+        "id": "post_1",
+        "type": "post",
+        "platform": "instagram",
+        "scheduled_date": fest_date,
+        "content": {
+            "title": generated.get("headline") or f"Happy {fest_name}!",
+            "headline": generated.get("headline") or f"Happy {fest_name}!",
+            "caption": generated.get("caption") or "",
+            "hashtags": hashtags,
+            "cta": generated.get("cta") or "",
+            "image_url": generated.get("image_url") or generated.get("media_url") or get_festival_image_url(fest_name),
+            "image_prompt": generated.get("image_prompt") or f"Photorealistic {fest_name} celebration scene, no text",
+        },
+    }
+
+
+async def start_festival_reel_via_create_reel(
+    db,
+    business_id: str,
+    user_id: str,
+    festival: dict,
+) -> tuple[dict, str]:
+    """Start the Create Reel pipeline (`ReelService`) locked strictly to `festival`."""
+    from app.schemas.reel import GenerateReelRequest
+    from app.services.reel_service import ReelService
+
+    fest_name = festival["name"]
+    fest_date = festival["date"]
+    raw_biz = await db["businesses"].find_one({"_id": ObjectId(business_id)}) if ObjectId.is_valid(business_id) else None
+    biz_name = (raw_biz or {}).get("name") or "Our Business"
+    biz_cat = (raw_biz or {}).get("category") or "General"
+    language = (raw_biz or {}).get("language") or "Hinglish"
+
+    strict_prompt = (
+        f"Strictly celebrate ONLY {fest_name} ({fest_date}) for {biz_name} ({biz_cat}). "
+        f"Do NOT mention or show any other festival. "
+        f"Create a joyful 9:16 {fest_name} celebration reel with festive caption and hashtags."
+    )
+
+    reel_req = GenerateReelRequest(
+        creation_mode="text_prompt",
+        product_id=f"festival_{_festival_slug(fest_name)}",
+        product_name=f"{fest_name} Celebration",
+        product_description=strict_prompt,
+        category=biz_cat,
+        aspect_ratio="9:16",
+        duration=15,
+        language=language,
+        festival_theme=_festival_slug(fest_name),
+        campaign_objective="festival_special",
+        music_style="festive",
+        custom_prompt=strict_prompt,
+        use_brand_kit=False,
+    )
+
+    product_ctx = {
+        "id": f"festival_{_festival_slug(fest_name)}",
+        "name": f"{fest_name} Celebration",
+        "category": biz_cat,
+        "description": strict_prompt,
+        "price": 0,
+        "image_url": None,
+        "images": [],
+    }
+
+    reel_svc = ReelService(db)
+    job_id = await reel_svc.create_reel_job(
+        user_id=user_id,
+        business_id=business_id,
+        request=reel_req,
+        product=product_ctx,
+        brand={},
+    )
+
+    rich_cap, rich_tags = _rich_festival_caption(fest_name, biz_name)
+    initial_asset = {
+        "id": "reel_1",
+        "type": "reel",
+        "platform": "instagram",
+        "scheduled_date": fest_date,
+        "content": {
+            "title": f"{fest_name} Reel",
+            "caption": rich_cap,
+            "hashtags": rich_tags,
+            "image_url": get_festival_image_url(fest_name),
+            "reel_job_id": job_id,
+        },
+    }
+    return initial_asset, job_id
+
+
+async def sync_festival_reel_job_if_needed(db, campaign_doc: dict) -> dict:
+    """Sync `reel_job_id` status/video/caption from `ReelService` into `festival_campaigns`."""
+    if not campaign_doc:
+        return campaign_doc
+    reel_job_id = campaign_doc.get("reel_job_id")
+    if not reel_job_id or campaign_doc.get("media_status") in {"completed", "failed"}:
+        return campaign_doc
+
+    try:
+        from app.services.reel_service import ReelService
+
+        status_obj = await ReelService(db).get_job_status(str(reel_job_id))
+        if not status_obj:
+            return campaign_doc
+
+        st = (status_obj.status or "").lower()
+        assets = list(campaign_doc.get("assets") or [])
+        reel_caption = status_obj.caption or (status_obj.script.caption if status_obj.script else "") or ""
+        reel_hashtags = status_obj.hashtags or (status_obj.script.hashtags if status_obj.script else []) or []
+
+        if st in {"completed", "failed"}:
+            for asset in assets:
+                if asset.get("type") == "reel" and isinstance(asset.get("content"), dict):
+                    if st == "completed" and status_obj.video_url:
+                        asset["content"]["video_url"] = status_obj.video_url
+                        asset["content"]["video_provider"] = "create_reel"
+                    if reel_caption:
+                        asset["content"]["caption"] = reel_caption
+                    if reel_hashtags:
+                        asset["content"]["hashtags"] = reel_hashtags
+                    asset["content"].pop("script", None)
+                    asset["content"].pop("scenes", None)
+
+            new_media_status = "completed" if st == "completed" else "failed"
+            campaign_doc["assets"] = assets
+            campaign_doc["media_status"] = new_media_status
+            cid = campaign_doc.get("_id") or campaign_doc.get("id")
+            if cid and ObjectId.is_valid(str(cid)):
+                await db["festival_campaigns"].update_one(
+                    {"_id": ObjectId(str(cid))},
+                    {
+                        "$set": {
+                            "assets": assets,
+                            "media_status": new_media_status,
+                            "updated_at": datetime.now(timezone.utc),
+                        }
+                    },
+                )
+    except Exception as exc:
+        logger.warning(f"Festival reel sync error: {exc}")
+
+    return campaign_doc
+
+
+async def generate_festival_content(
+    db,
+    business_id: str,
+    festival: dict,
+    content_type: str,
+    include_media: bool = True,
+    user_id: Optional[str] = None,
+) -> dict:
+    """
+    Default Festival Engine generator wired directly to Create Post (`PostGenerationService`)
+    and Create Reel (`ReelService`) so outputs match Create Post / Create Reel quality
+    while locking strictly onto `festival`.
+    """
+    import asyncio
+
+    fest_name = festival["name"]
+    fest_date = festival["date"]
+    fest_emoji = festival.get("emoji", "🎉")
+    resolved_uid = user_id or business_id
+
+    assets: List[dict] = []
+    reel_job_id: Optional[str] = None
+
+    if content_type == "post":
+        post_asset = await generate_festival_post_via_create_post(db, business_id, resolved_uid, festival)
+        if post_asset:
+            assets.append(post_asset)
+        media_status = "completed"
+    elif content_type == "reel":
+        reel_asset, reel_job_id = await start_festival_reel_via_create_reel(db, business_id, resolved_uid, festival)
+        assets.append(reel_asset)
+        media_status = "generating"
+    else:
+        post_task = generate_festival_post_via_create_post(db, business_id, resolved_uid, festival)
+        reel_task = start_festival_reel_via_create_reel(db, business_id, resolved_uid, festival)
+        post_asset, (reel_asset, reel_job_id) = await asyncio.gather(post_task, reel_task)
+        if reel_asset:
+            assets.append(reel_asset)
+        if post_asset:
+            assets.append(post_asset)
+        media_status = "generating"
+
+    return {
+        "business_id": business_id,
+        "festival_name": fest_name,
+        "festival_emoji": fest_emoji,
+        "festival_date": fest_date,
+        "content_type": content_type,
+        "reel_job_id": reel_job_id,
+        "assets": assets,
+        "media_status": media_status,
+        "offer_strategy": f"{fest_name} Celebration",
+        "status": "generated",
+    }
     from app.ai.factory import AIProviderFactory
     import json
     import re

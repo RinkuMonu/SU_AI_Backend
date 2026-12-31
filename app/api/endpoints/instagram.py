@@ -109,6 +109,12 @@ async def instagram_connect(
     from app.services.facebook_service import FacebookService, FACEBOOK_LOGIN_PERMISSIONS
     from app.api.endpoints.facebook import resolve_frontend_url as fb_resolve_frontend_url
 
+    if current_user and current_user.get("is_team_member"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the Business Owner can connect or modify social accounts.",
+        )
+
     user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id")) if current_user else "pending_login"
     effective_frontend = fb_resolve_frontend_url({"frontend_url": frontend_url}) if frontend_url else resolve_frontend_url(None)
 
@@ -326,7 +332,7 @@ async def instagram_callback(
         )
 
 
-@router.post("/exchange-token", response_model=InstagramTokenResponse)
+@router.post("/exchange-token", response_model=InstagramTokenResponse, dependencies=[Depends(require_workspace_owner)])
 async def exchange_instagram_code(
     payload: InstagramExchangeCodeRequest,
     current_user=Depends(get_current_user),
@@ -410,7 +416,7 @@ async def get_instagram_access_token(
         raise
 
 
-@router.post("/save-token", response_model=InstagramTokenResponse)
+@router.post("/save-token", response_model=InstagramTokenResponse, dependencies=[Depends(require_workspace_owner)])
 async def instagram_save_token(
     payload: InstagramSaveTokenRequest,
     current_user=Depends(get_current_user),

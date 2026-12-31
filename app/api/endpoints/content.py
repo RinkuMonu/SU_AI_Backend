@@ -217,8 +217,8 @@ async def generate_post(
     try:
         db = get_database()
         user_id = str(current_user.id if hasattr(current_user, "id") else current_user["id"])
-        workspace_owner_id = str(current_user.get("workspace_owner_id") or user_id)
-        actor_name = str(current_user.get("fullName") or current_user.get("name") or "User")
+        workspace_owner_id = str(current_user.get("workspace_owner_id") or user_id) if isinstance(current_user, dict) else user_id
+        actor_name = str(current_user.get("fullName") or current_user.get("name") or "User") if isinstance(current_user, dict) else "User"
 
         # ---------------------------------
         # 0. Credit Check
@@ -228,6 +228,9 @@ async def generate_post(
             "reel": "ai_reel",
             "ad": "ai_ad",
             "caption": "ai_caption",
+            "micro_copy": "ai_caption",
+            "reel_script": "ai_caption",
+            "social_copy": "ai_caption",
         }.get(content_type, "ai_post")
         subscription = await SubscriptionService.get_or_create_subscription(db, workspace_owner_id)
         plan_id = (subscription.get("plan_id") or "FREE").upper().strip()
@@ -597,6 +600,177 @@ async def reframe_post_aspect_ratio(
 # 3. CONTENT LIBRARY MANAGEMENT
 # ============================================================================
 
+def _ensure_public_media_url_sync(raw_url: str) -> str:
+    """Converts base64 data:image URLs or relative/PNG/WebP /uploads paths into public HTTPS JPEG URLs."""
+    url = str(raw_url or "").strip()
+    if not url:
+        return ""
+    from app.core.config import settings
+    if url.startswith("data:image/"):
+        try:
+            import base64 as _b64
+            import io as _io
+            from PIL import Image as _PILImage
+            _, b64_part = url.split(",", 1)
+            img = _PILImage.open(_io.BytesIO(_b64.b64decode(b64_part))).convert("RGB")
+            img.thumbnail((1920, 1920))
+            rel_dir = os.path.join("uploads", "scheduled")
+            os.makedirs(rel_dir, exist_ok=True)
+            filename = f"sched_{uuid.uuid4().hex[:12]}.jpg"
+            file_path = os.path.join(rel_dir, filename)
+            img.save(file_path, format="JPEG", quality=88, optimize=True)
+            return settings.get_public_url(f"/uploads/scheduled/{filename}")
+        except Exception as conv_err:
+            logger.warning(f"Failed converting data URL to public JPEG: {conv_err}")
+            return url
+    if "/uploads/" in url and url.lower().endswith((".png", ".webp")):
+        try:
+            from PIL import Image as _PILImage
+            rel_sub = url.split("/uploads/", 1)[1]
+            local_src = os.path.join("uploads", rel_sub.replace("/", os.sep))
+            if os.path.exists(local_src):
+                img = _PILImage.open(local_src).convert("RGB")
+                img.thumbnail((1920, 1920))
+                rel_dir = os.path.join("uploads", "scheduled")
+                os.makedirs(rel_dir, exist_ok=True)
+                filename = f"sched_{uuid.uuid4().hex[:12]}.jpg"
+                file_path = os.path.join(rel_dir, filename)
+                img.save(file_path, format="JPEG", quality=88, optimize=True)
+                return settings.get_public_url(f"/uploads/scheduled/{filename}")
+        except Exception as conv_err:
+            logger.warning(f"Failed converting local image to JPEG: {conv_err}")
+    if url.startswith("/uploads/"):
+        return settings.get_public_url(url)
+    return url
+
+
+async def _sync_scheduled_post_queue(db, doc: dict, user_id: str, business_id: str):
+    """Syncs Scheduled `contents` entries into `post_queue` and registers exact-time DateTriggers."""
+    from datetime import datetime, timezone
+    from app.services.scheduler_service import scheduler_service
+
+    content_id = str(doc.get("_id") or doc.get("id") or "").strip()
+    if not content_id:
+        return
+
+    status_val = str(doc.get("status") or "").strip().lower()
+    raw_dt = doc.get("scheduledAt") or doc.get("scheduled_at") or doc.get("scheduled_for")
+
+    if status_val == "scheduled" and raw_dt:
+        try:
+            if isinstance(raw_dt, datetime):
+                scheduled_for = raw_dt if raw_dt.tzinfo else raw_dt.replace(tzinfo=timezone.utc)
+            else:
+                scheduled_for = datetime.fromisoformat(str(raw_dt).replace("Z", "+00:00"))
+                if scheduled_for.tzinfo is None:
+                    scheduled_for = scheduled_for.replace(tzinfo=timezone.utc)
+        except Exception:
+            return
+
+        platform = str(doc.get("platform") or "instagram").strip().lower()
+        doc_type = str(doc.get("type") or doc.get("content_type") or "").lower()
+        raw_media_url = str(doc.get("video_url") or doc.get("media_url") or doc.get("imageUrl") or doc.get("image_url") or "").strip()
+        is_video = (
+            "reel" in doc_type
+            or "video" in doc_type
+            or raw_media_url.lower().endswith((".mp4", ".mov", ".webm", ".mkv"))
+        )
+        media_url = raw_media_url if is_video else _ensure_public_media_url_sync(raw_media_url)
+        media_type = "reel" if is_video else "image"
+        hashtags = doc.get("hashtags") or []
+        tags_str = " ".join(t if str(t).startswith("#") else f"#{t}" for t in hashtags if t) if isinstance(hashtags, list) else ""
+        caption = str(doc.get("caption") or "").strip()
+        full_caption = f"{caption}\n\n{tags_str}".strip() if tags_str and tags_str not in caption else caption
+
+        now = datetime.now(timezone.utc)
+        queue_payload = {
+            "content_id": content_id,
+            "user_id": user_id,
+            "business_id": business_id or user_id,
+            "platform": platform,
+            "media_type": media_type,
+            "caption": full_caption,
+            "image_url": "" if is_video else media_url,
+            "video_url": media_url if is_video else "",
+            "scheduled_for": scheduled_for,
+            "status": "pending",
+            "error_message": None,
+            "updated_at": now,
+        }
+
+        existing_q = await db["post_queue"].find_one({"content_id": content_id})
+        if existing_q:
+            await db["post_queue"].update_one(
+                {"_id": existing_q["_id"]},
+                {"$set": queue_payload},
+            )
+            queue_id = str(existing_q["_id"])
+        else:
+            queue_payload["created_at"] = now
+            res_q = await db["post_queue"].insert_one(queue_payload)
+            queue_id = str(res_q.inserted_id)
+
+        scheduler_service.schedule_exact_post(queue_id, scheduled_for)
+    else:
+        existing_q = await db["post_queue"].find_one({"content_id": content_id, "status": "pending"})
+        if existing_q:
+            await db["post_queue"].delete_one({"_id": existing_q["_id"]})
+            scheduler_service.cancel_exact_post(str(existing_q["_id"]))
+
+
+@router.post("/upload-media")
+async def upload_scheduled_media(
+    file: UploadFile = File(...),
+    current_user=Depends(get_current_user),
+):
+    """Uploads an image or video for scheduled posting and returns a public URL."""
+    from app.core.config import settings
+    from app.services.media_store import save_file_to_db
+
+    ext = Path(file.filename or "media.bin").suffix.lower()
+    allowed_exts = {".jpg", ".jpeg", ".png", ".webp", ".mp4", ".mov", ".webm", ".mkv"}
+    if ext not in allowed_exts:
+        raise HTTPException(status_code=400, detail="Unsupported media format.")
+
+    data = await file.read()
+    if len(data) > 60 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File size exceeds 60MB limit.")
+
+    rel_dir = os.path.join("uploads", "scheduled")
+    os.makedirs(rel_dir, exist_ok=True)
+    image_exts = {".jpg", ".jpeg", ".png", ".webp"}
+    if ext in image_exts:
+        try:
+            import io as _io
+            from PIL import Image as _PILImage
+            img = _PILImage.open(_io.BytesIO(data)).convert("RGB")
+            img.thumbnail((1920, 1920))
+            filename = f"sched_{uuid.uuid4().hex[:12]}.jpg"
+            file_path = os.path.join(rel_dir, filename)
+            img.save(file_path, format="JPEG", quality=88, optimize=True)
+            saved_ct = "image/jpeg"
+        except Exception:
+            filename = f"sched_{uuid.uuid4().hex[:12]}{ext}"
+            file_path = os.path.join(rel_dir, filename)
+            with open(file_path, "wb") as f:
+                f.write(data)
+            saved_ct = file.content_type or "application/octet-stream"
+    else:
+        filename = f"sched_{uuid.uuid4().hex[:12]}{ext}"
+        file_path = os.path.join(rel_dir, filename)
+        with open(file_path, "wb") as f:
+            f.write(data)
+        saved_ct = file.content_type or "application/octet-stream"
+
+    try:
+        await save_file_to_db(file_path, content_type=saved_ct)
+    except Exception:
+        pass
+
+    public_url = settings.get_public_url(f"/uploads/scheduled/{filename}")
+    return {"success": True, "url": public_url}
+
+
 @router.put("/update")
 @router.put("/{content_id}")
 @router.patch("/{content_id}")
@@ -611,7 +785,8 @@ async def save_content(
     """
     db = get_database()
     user_id = str(current_user.id if hasattr(current_user, "id") else current_user["id"])
-    business = await BusinessService.get_business_by_owner(user_id)
+    workspace_owner_id = str(current_user.get("workspace_owner_id") or user_id) if isinstance(current_user, dict) else user_id
+    business = await BusinessService.get_business_by_owner(workspace_owner_id)
     business_id = str(business.id) if business else None
 
     now = datetime.now(timezone.utc)
@@ -636,16 +811,21 @@ async def save_content(
         if not existing:
             raise HTTPException(status_code=404, detail="Post not found")
 
-        # Strict ownership authorization: ensure user owns this post
+        # Strict ownership authorization: ensure user or workspace owns this post
         doc_user_id = str(existing.get("user_id", ""))
+        doc_creator_id = str(existing.get("created_by_user_id", ""))
         doc_business_id = str(existing.get("business_id", ""))
-        is_owner = (doc_user_id == user_id) or (business_id and doc_business_id == business_id)
+        is_owner = (
+            (doc_user_id in {user_id, workspace_owner_id})
+            or (doc_creator_id == user_id)
+            or (business_id and doc_business_id == business_id)
+        )
         if not is_owner:
             raise HTTPException(status_code=403, detail="You do not have permission to modify this post.")
 
         # Entitlement check: if post is locked, user must have an active paid plan
         if existing.get("is_locked", False):
-            sub = await SubscriptionService.get_or_create_subscription(db, user_id)
+            sub = await SubscriptionService.get_or_create_subscription(db, workspace_owner_id)
             plan_id = str(sub.get("plan_id", "FREE")).upper()
             sub_status = sub.get("status", "active")
             is_paid = (plan_id in QUALIFYING_PAID_PLANS) and (sub_status == "active")
@@ -660,7 +840,20 @@ async def save_content(
         for k in ["_id", "id", "content_id", "post_id"]:
             update_fields.pop(k, None)
 
+        next_status = str(update_fields.get("status") if "status" in update_fields else existing.get("status") or "").strip().lower()
+        if next_status == "scheduled" and isinstance(current_user, dict) and current_user.get("is_team_member") and not current_user.get("can_publish"):
+            raise HTTPException(
+                status_code=403,
+                detail="Draft-Only mode: Ask your Business Owner to enable publishing permission.",
+            )
+
         update_fields["updated_at"] = now
+        # Normalize base64/relative image URLs to public HTTPS JPEG URLs
+        for img_key in ("image_url", "imageUrl", "media_url"):
+            val = update_fields.get(img_key)
+            if isinstance(val, str) and (val.startswith("data:image/") or val.startswith("/uploads/")):
+                update_fields[img_key] = _ensure_public_media_url_sync(val)
+
         # Keep media_url and image_url in sync
         if update_fields.get("image_url") and not update_fields.get("media_url"):
             update_fields["media_url"] = update_fields["image_url"]
@@ -675,6 +868,7 @@ async def save_content(
         existing.update(update_fields)
         existing["_id"] = str(obj_id)
         existing["id"] = str(obj_id)
+        await _sync_scheduled_post_queue(db, existing, workspace_owner_id, business_id or "")
         return {"success": True, "data": existing, "message": "Post updated successfully"}
 
     else:
@@ -683,12 +877,24 @@ async def save_content(
         for k in ["_id", "id", "content_id", "post_id"]:
             clean_doc.pop(k, None)
 
+        next_status = str(clean_doc.get("status") or "").strip().lower()
+        if next_status == "scheduled" and isinstance(current_user, dict) and current_user.get("is_team_member") and not current_user.get("can_publish"):
+            raise HTTPException(
+                status_code=403,
+                detail="Draft-Only mode: Ask your Business Owner to enable publishing permission.",
+            )
+
         clean_doc["user_id"] = str(current_user.get("workspace_owner_id") or user_id)
         clean_doc["created_by_user_id"] = user_id
         clean_doc["created_by_name"] = str(current_user.get("fullName") or current_user.get("name") or "User")
         clean_doc["business_id"] = business_id or ""
         clean_doc["created_at"] = now
         clean_doc["updated_at"] = now
+        for img_key in ("image_url", "imageUrl", "media_url"):
+            val = clean_doc.get(img_key)
+            if isinstance(val, str) and (val.startswith("data:image/") or val.startswith("/uploads/")):
+                clean_doc[img_key] = _ensure_public_media_url_sync(val)
+
         if clean_doc.get("image_url") and not clean_doc.get("media_url"):
             clean_doc["media_url"] = clean_doc["image_url"]
         elif clean_doc.get("media_url") and not clean_doc.get("image_url"):
@@ -697,6 +903,7 @@ async def save_content(
         res = await db["contents"].insert_one(clean_doc)
         clean_doc["_id"] = str(res.inserted_id)
         clean_doc["id"] = str(res.inserted_id)
+        await _sync_scheduled_post_queue(db, clean_doc, clean_doc["user_id"], business_id or "")
         return {"success": True, "data": clean_doc, "message": "Post created successfully"}
 
 
@@ -737,7 +944,8 @@ async def get_single_content(
     """
     db = get_database()
     user_id = str(current_user.id if hasattr(current_user, "id") else current_user["id"])
-    business = await BusinessService.get_business_by_owner(user_id)
+    workspace_owner_id = str(current_user.get("workspace_owner_id") or user_id) if isinstance(current_user, dict) else user_id
+    business = await BusinessService.get_business_by_owner(workspace_owner_id)
     business_id = str(business.id) if business else None
 
     content_svc = ContentService(db)
@@ -782,7 +990,8 @@ async def delete_content(
 ):
     db = get_database()
     user_id = str(current_user.id if hasattr(current_user, "id") else current_user["id"])
-    business = await BusinessService.get_business_by_owner(user_id)
+    workspace_owner_id = str(current_user.get("workspace_owner_id") or user_id) if isinstance(current_user, dict) else user_id
+    business = await BusinessService.get_business_by_owner(workspace_owner_id)
     business_id = str(business.id) if business else None
 
     if not ObjectId.is_valid(content_id):
@@ -800,4 +1009,12 @@ async def delete_content(
         raise HTTPException(status_code=403, detail="You do not have permission to delete this post.")
 
     await db["contents"].delete_one({"_id": obj_id})
+    try:
+        from app.services.scheduler_service import scheduler_service
+        existing_q = await db["post_queue"].find_one({"content_id": str(obj_id)})
+        if existing_q:
+            await db["post_queue"].delete_one({"_id": existing_q["_id"]})
+            scheduler_service.cancel_exact_post(str(existing_q["_id"]))
+    except Exception:
+        pass
     return {"success": True, "message": "Content deleted"}

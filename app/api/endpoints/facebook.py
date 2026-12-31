@@ -127,6 +127,12 @@ async def facebook_connect(
     'public_profile', 'email', 'pages_show_list', 'pages_read_engagement',
     'pages_manage_posts', 'instagram_basic', 'instagram_content_publish'.
     """
+    if current_user and current_user.get("is_team_member"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the Business Owner can connect or modify social accounts.",
+        )
+
     user_id = str(current_user.get("workspace_owner_id") or current_user.get("id") or current_user.get("_id")) if current_user else "pending_login"
     state = secrets.token_urlsafe(32)
 
@@ -271,7 +277,7 @@ async def facebook_callback(
         friendly_err = sanitize_facebook_error("exception", str(e))
         return RedirectResponse(build_facebook_redirect(frontend_url, f"error={urllib.parse.quote(friendly_err)}"))
 
-@router.post("/exchange-token", response_model=FacebookTokenResponse)
+@router.post("/exchange-token", response_model=FacebookTokenResponse, dependencies=[Depends(require_workspace_owner)])
 async def exchange_facebook_code(
     payload: FacebookExchangeCodeRequest,
     current_user=Depends(get_current_user),
@@ -473,7 +479,7 @@ async def facebook_disconnect(
     )
 
 
-@router.post("/save-token", response_model=FacebookTokenResponse)
+@router.post("/save-token", response_model=FacebookTokenResponse, dependencies=[Depends(require_workspace_owner)])
 async def facebook_save_token(
     payload: FacebookSaveTokenRequest,
     current_user=Depends(get_current_user),
@@ -527,7 +533,7 @@ async def facebook_save_token(
         pages=pages,
     )
 
-@router.post("/quick-connect", response_model=FacebookTokenResponse)
+@router.post("/quick-connect", response_model=FacebookTokenResponse, dependencies=[Depends(require_workspace_owner)])
 async def facebook_quick_connect(
     current_user=Depends(get_current_user),
     db=Depends(get_database),

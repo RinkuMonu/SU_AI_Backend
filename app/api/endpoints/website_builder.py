@@ -17,6 +17,7 @@ from app.services.credit_service import CreditService
 from app.core.database import get_database
 from app.core.security import get_current_user
 from app.models.user import User
+from app.models.website_builder import WebsiteProject
 
 router = APIRouter()
 
@@ -563,16 +564,88 @@ async def get_site(
             site = WebsiteProject(**valid_proj)
 
     payload = format_site_payload(site)
+    if not payload:
+        raise HTTPException(
+            status_code=404,
+            detail="Website has no generated pages yet."
+        )
 
     return {
         "id": str(site.id),
         "business_id": site.business_id,
         "business_name": site.business_name,
+        "business_category": payload.get("business_category"),
         "template_id": site.template_id,
         "pages": payload["pages"],
         "theme": payload["theme"],
         "logo": payload["logo"],
     }
+
+
+@router.get("/public-site/{site_id}")
+async def get_public_site(site_id: str):
+    """Public read-only website preview endpoint (supports shared /preview/[id] links)."""
+    if not ObjectId.is_valid(site_id):
+        raise HTTPException(status_code=404, detail="Website not found")
+
+    p_coll = await WebsiteBuilderService.get_project_collection()
+    doc = await p_coll.find_one({"_id": ObjectId(site_id)})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Website not found")
+
+    site = WebsiteProject(**doc)
+    payload = format_site_payload(site)
+    if not payload:
+        raise HTTPException(status_code=404, detail="Website has no generated pages yet.")
+
+    return {
+        "id": str(site.id),
+        "business_id": site.business_id,
+        "business_name": site.business_name,
+        "business_category": payload.get("business_category"),
+        "template_id": site.template_id,
+        "pages": payload["pages"],
+        "theme": payload["theme"],
+        "logo": payload["logo"],
+    }
+
+
+@router.get("/history")
+async def get_website_history(current_user: User = Depends(get_current_user)):
+    """Returns all generated websites for the authenticated user."""
+    user_id = str(current_user.id)
+    p_coll = await WebsiteBuilderService.get_project_collection()
+    docs = (
+        await p_coll.find({"user_id": user_id, "pages.0": {"$exists": True}})
+        .sort("_id", -1)
+        .limit(30)
+        .to_list(30)
+    )
+    items = []
+    for d in docs:
+        wd = d.get("website_data") if isinstance(d.get("website_data"), dict) else {}
+        pages = d.get("pages") or wd.get("pages") or []
+        created_at = d.get("created_at")
+        items.append({
+            "id": str(d["_id"]),
+            "session_id": d.get("session_id") or "",
+            "business_name": d.get("business_name") or "Untitled Website",
+            "business_category": wd.get("business_category") or "",
+            "template_id": d.get("template_id") or wd.get("template_id") or "",
+            "status": d.get("status") or "draft",
+            "pages_count": len(pages) if isinstance(pages, list) else 0,
+            "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else str(created_at or ""),
+        })
+    return {"success": True, "items": items}
+
+
+@router.delete("/site/{site_id}")
+async def delete_site(site_id: str, current_user: User = Depends(get_current_user)):
+    """Deletes a generated website project owned by the user."""
+    site = await get_owned_site(site_id, str(current_user.id))
+    p_coll = await WebsiteBuilderService.get_project_collection()
+    await p_coll.delete_one({"_id": ObjectId(str(site.id)), "user_id": str(current_user.id)})
+    return {"success": True, "message": "Website deleted from history."}
 
 
 # ---------------------------------------------------------
@@ -781,22 +854,30 @@ async def finalize_website(
     session_id: str,
     current_user: User = Depends(get_current_user)
 ):
+    from datetime import datetime, timezone
 
-    session = await WebsiteBuilderService.get_session(
-        session_id,
-        str(current_user.id)
+    user_id = str(current_user.id)
+    session, site = await get_session_and_site(session_id, user_id)
+    if not site:
+        raise HTTPException(status_code=400, detail="No generated website found to finalize.")
+
+    now = datetime.now(timezone.utc)
+    session.status = "finalized"
+    session.updated_at = now
+    await WebsiteBuilderService.save_session(session)
+
+    p_coll = await WebsiteBuilderService.get_project_collection()
+    await p_coll.update_one(
+        {"_id": ObjectId(str(site.id)), "user_id": user_id},
+        {"$set": {"status": "finalized", "updated_at": now}},
     )
 
-    if not session:
-        raise HTTPException(
-            status_code=404,
-            detail="Session not found"
-        )
-
-    raise HTTPException(
-        status_code=501,
-        detail="Website finalization is not implemented yet."
-    )
+    return {
+        "success": True,
+        "site_id": str(site.id),
+        "status": "finalized",
+        "message": "Website finalized and locked successfully.",
+    }
 
 
 # ---------------------------------------------------------

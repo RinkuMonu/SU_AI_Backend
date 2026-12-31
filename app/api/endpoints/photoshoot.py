@@ -5,9 +5,14 @@ Supports both model-based commercial catalog photography and product-only commer
 
 import io
 import json
+import logging
 import zipfile
 from pathlib import Path
 from typing import Optional, List
+
+from pydantic import BaseModel
+
+logger = logging.getLogger(__name__)
 
 from fastapi import (
     APIRouter,
@@ -410,6 +415,24 @@ async def get_gallery(
     return GalleryResponse(**result)
 
 
+@router.get("/studio-history", summary="Get recent generated AI Avatar or Virtual Try-On history")
+async def get_studio_history_endpoint(
+    image_type: str = Query("ai_avatar", description="ai_avatar or virtual_tryon"),
+    limit: int = Query(30, ge=1, le=50),
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_database),
+):
+    from app.services.tryon_avatar_service import TryOnAvatarService
+
+    user_id = _get_user_id(current_user)
+    return await TryOnAvatarService.get_studio_history(
+        db=db,
+        user_id=user_id,
+        image_type=image_type,
+        limit=limit,
+    )
+
+
 @router.get("/{session_id}", summary="Get detailed metadata for a single photoshoot session")
 async def get_session(
     session_id: str,
@@ -557,4 +580,95 @@ async def download_session_zip(
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{zip_filename}"'},
     )
+
+
+# ---------------------------------------------------------------------------
+# 9. New 1-Screen AI Avatar & Virtual Try-On Endpoints
+# ---------------------------------------------------------------------------
+class SaveToLibraryRequest(BaseModel):
+    image_id: str
+    title: Optional[str] = None
+    caption: Optional[str] = None
+
+
+@router.post("/avatar/generate", summary="Generate face-locked AI Avatar from selfie + prompt")
+async def generate_ai_avatar_endpoint(
+    person_image: UploadFile = File(...),
+    prompt: str = Form(...),
+    aspect_ratio: str = Form("1:1"),
+    style_mode: str = Form("realistic"),
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_database),
+):
+    from app.services.tryon_avatar_service import TryOnAvatarService
+
+    user_id = _get_user_id(current_user)
+    person_bytes = await person_image.read()
+    if not person_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded photo is empty.")
+    return await TryOnAvatarService.generate_ai_avatar(
+        db=db,
+        user_id=user_id,
+        person_bytes=person_bytes,
+        prompt_text=prompt,
+        aspect_ratio=aspect_ratio,
+        style_mode=style_mode,
+    )
+
+
+@router.post("/try-on/validate-garment", summary="Validate that uploaded product image is clothing/apparel")
+async def validate_garment_endpoint(
+    garment_image: UploadFile = File(...),
+    current_user: dict = Depends(get_current_user),
+):
+    from app.services.tryon_avatar_service import TryOnAvatarService
+
+    _get_user_id(current_user)
+    garment_bytes = await garment_image.read()
+    if not garment_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded garment image is empty.")
+    return await TryOnAvatarService.validate_garment_image(garment_bytes)
+
+
+@router.post("/try-on/generate", summary="Generate Virtual Try-On from user photo + clothing photo")
+async def generate_virtual_tryon_endpoint(
+    person_image: UploadFile = File(...),
+    garment_image: UploadFile = File(...),
+    custom_prompt: Optional[str] = Form(None),
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_database),
+):
+    from app.services.tryon_avatar_service import TryOnAvatarService
+
+    user_id = _get_user_id(current_user)
+    person_bytes = await person_image.read()
+    garment_bytes = await garment_image.read()
+    if not person_bytes or not garment_bytes:
+        raise HTTPException(status_code=400, detail="Both photos (your photo and the clothing photo) are required.")
+    return await TryOnAvatarService.generate_virtual_tryon(
+        db=db,
+        user_id=user_id,
+        person_bytes=person_bytes,
+        garment_bytes=garment_bytes,
+        custom_prompt=custom_prompt,
+    )
+
+
+@router.post("/save-to-library", summary="Save generated AI Avatar / Virtual Try-On image to Content Library")
+async def save_studio_to_library_endpoint(
+    payload: SaveToLibraryRequest,
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_database),
+):
+    from app.services.tryon_avatar_service import TryOnAvatarService
+
+    user_id = _get_user_id(current_user)
+    return await TryOnAvatarService.save_to_content_library(
+        db=db,
+        user_id=user_id,
+        image_id=payload.image_id,
+        title=payload.title,
+        caption=payload.caption,
+    )
+
 

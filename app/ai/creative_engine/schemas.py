@@ -1,5 +1,5 @@
 from typing import List, Optional, Dict, Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class CreativeIntent(BaseModel):
@@ -38,6 +38,20 @@ class ExtractedFacts(BaseModel):
     target_audience: Optional[str] = None
     reference_subject: Optional[str] = None
     reference_traits: Optional[str] = None
+
+    @field_validator("reference_subject", "reference_traits", mode="before")
+    @classmethod
+    def _coerce_list_to_str(cls, v: Any) -> Optional[str]:
+        if v is None:
+            return None
+        if isinstance(v, (list, tuple)):
+            parts = [str(item).strip() for item in v if item is not None and str(item).strip()]
+            return ", ".join(parts) if parts else None
+        if isinstance(v, dict):
+            parts = [f"{k}: {val}".strip() for k, val in v.items() if val is not None and str(val).strip()]
+            return ", ".join(parts) if parts else None
+        text = str(v).strip()
+        return text or None
 
 
 class AiAssumptions(BaseModel):

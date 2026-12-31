@@ -87,6 +87,146 @@ class PostGenerationService:
         loaded = await asyncio.gather(*[_load_one(r) for r in refs])
         return [im for im in loaded if im is not None]
 
+    async def _generate_text_only_content(
+        self,
+        provider,
+        *,
+        clean_type: str,
+        business: dict,
+        brand: dict,
+        product: dict,
+        platform: str,
+        objective: str,
+        language: str,
+        additional_instruction: str,
+        all_refs: list,
+        pil_refs: list,
+        use_brand_kit: bool,
+    ) -> dict:
+        """Fast Vision + Text LLM path for caption, micro_copy, and reel_script (no image generation)."""
+        brand_name = (brand.get("brand_name") or brand.get("business_name") or business.get("name") or "My Brand") if use_brand_kit else (business.get("name") or "My Brand")
+        brand_tone = (brand.get("brand_voice") or brand.get("tone") or "Engaging & authentic") if use_brand_kit else "Engaging & authentic"
+        product_name = product.get("name") or ""
+        product_desc = product.get("description") or ""
+        image_note = (
+            "One or more product/reference images are attached. Inspect what is actually visible in the image(s) "
+            "(subject, colors, style, mood, packaging/product details) and tailor your copy directly to the image."
+            if pil_refs
+            else "No image is attached; write purely from the business, product, and user instructions."
+        )
+
+        if clean_type == "reel_script":
+            format_spec = """Return STRICT JSON with ONLY these keys (do NOT include caption or hashtags):
+{
+  "headline": "Catchy Reel Title",
+  "hook": "0-3s thumb-stopping spoken/visual hook",
+  "scenes": [
+    {"scene_number": 1, "duration_seconds": 3, "visual": "What to show on camera", "voiceover": "Exact spoken line", "on_screen_text": "Short text overlay"},
+    {"scene_number": 2, "duration_seconds": 5, "visual": "...", "voiceover": "...", "on_screen_text": "..."},
+    {"scene_number": 3, "duration_seconds": 4, "visual": "...", "voiceover": "...", "on_screen_text": "..."}
+  ],
+  "call_to_action": "Clear short CTA"
+}"""
+        elif clean_type == "micro_copy":
+            format_spec = """Return STRICT JSON with ONLY these keys (do NOT include long caption or hashtags):
+{
+  "headline": "Best 1-line punchy hook",
+  "copy_variants": [
+    {"label": "Scroll-Stopping Hook", "text": "1 crisp punchy line"},
+    {"label": "Story / Reel Sticker", "text": "4-7 words max"},
+    {"label": "WhatsApp / Ad One-Liner", "text": "Short 1-2 line promo + offer"},
+    {"label": "Urgency CTA", "text": "Short action-driven line"}
+  ],
+  "call_to_action": "Short CTA"
+}"""
+        else:
+            platform_hint = (
+                "Tailor specifically for LinkedIn (insightful business tone, clean spacing, 3-5 niche hashtags)."
+                if "linkedin" in (platform or "").lower()
+                else "Tailor specifically for Facebook (warm community-driven story, clear CTA, 4-6 hashtags)."
+                if "facebook" in (platform or "").lower()
+                else "Tailor specifically for Instagram (scroll-stopping hook, natural emojis, 8-12 relevant hashtags)."
+            )
+            format_spec = f"""{platform_hint}
+Return STRICT JSON with keys:
+{{
+  "headline": "Strong 1-line opening hook",
+  "caption": "Engaging social caption with natural emojis, spacing, and CTA",
+  "call_to_action": "Short CTA",
+  "hashtags": ["#tag1", "#tag2", "..."]
+}}"""
+
+        # Cost-saving: downscale Vision copies to 512px max for ~50-60% fewer image tokens
+        compact_refs = []
+        for im in (pil_refs or [])[:2]:
+            c = im.copy()
+            c.thumbnail((512, 512), Image.Resampling.BILINEAR)
+            compact_refs.append(c)
+
+        prompt = f"""Business: {brand_name}
+Tone: {brand_tone}
+Platform: {platform}
+Objective: {objective}
+Output Language: {language}
+Product Name: {product_name}
+Product Details: {product_desc}
+User Instructions: {additional_instruction or 'Create high-converting content'}
+
+{image_note}
+
+{format_spec}"""
+
+        system_prompt = (
+            "You are an expert social media copywriter and creative strategist. "
+            "Respond ONLY with valid JSON matching the exact schema requested. No markdown fences."
+        )
+
+        token_budget = 300 if clean_type == "micro_copy" else (420 if clean_type == "reel_script" else 500)
+        res = await provider.generate_json(
+            prompt=prompt,
+            system_prompt=system_prompt,
+            images=compact_refs if compact_refs else None,
+            max_tokens=token_budget,
+        )
+        if not isinstance(res, dict) or res.get("error"):
+            res = {}
+
+        if clean_type in {"reel_script", "micro_copy"}:
+            hashtags = []
+        else:
+            hashtags = res.get("hashtags") or ["#brand", "#trending", "#marketing"]
+            if isinstance(hashtags, str):
+                hashtags = [t.strip() for t in hashtags.split() if t.strip()]
+
+        # Keep user's own uploaded/product image as optional preview only; never generate a new AI image
+        preview_img = all_refs[0] if all_refs else ""
+
+        output: dict = {
+            "headline": res.get("headline") or (f"{product_name} • {clean_type.replace('_', ' ').title()}" if product_name else "Generated Copy"),
+            "caption": "" if clean_type in {"reel_script", "micro_copy"} else (res.get("caption") or ""),
+            "call_to_action": res.get("call_to_action") or "Shop Now",
+            "hashtags": hashtags,
+            "content_type": clean_type,
+            "image_url": preview_img,
+            "media_url": preview_img,
+            "use_brand_kit": use_brand_kit,
+            "brand_kit_applied": bool(use_brand_kit and brand and any(brand.values())),
+        }
+        if clean_type == "micro_copy":
+            variants = res.get("copy_variants")
+            if isinstance(variants, list):
+                output["copy_variants"] = [
+                    {"label": str(v.get("label") or "Option"), "text": str(v.get("text") or "")}
+                    for v in variants
+                    if isinstance(v, dict) and v.get("text")
+                ]
+        elif clean_type == "reel_script":
+            output["hook"] = res.get("hook") or output["headline"]
+            scenes = res.get("scenes")
+            output["scenes"] = scenes if isinstance(scenes, list) else []
+
+        return output
+
     async def generate_post(
         self,
         business: dict,
@@ -136,6 +276,23 @@ class PostGenerationService:
         pil_refs = await self._load_reference_images(all_refs)
         has_refs = len(pil_refs) > 0
         provider = self._get_ai_provider()
+
+        clean_type = (content_type or "post").strip().lower()
+        if clean_type in {"caption", "micro_copy", "reel_script", "social_copy"}:
+            return await self._generate_text_only_content(
+                provider,
+                clean_type=clean_type,
+                business=business,
+                brand=brand,
+                product=product,
+                platform=platform,
+                objective=objective,
+                language=language,
+                additional_instruction=additional_instruction or "",
+                all_refs=all_refs,
+                pil_refs=pil_refs,
+                use_brand_kit=use_brand_kit,
+            )
 
         # ---------------------------------------------------------------------
         # Stages 1-4 (Single Fast Call): Intent, Facts/Assumptions, Intelligence & Direction
