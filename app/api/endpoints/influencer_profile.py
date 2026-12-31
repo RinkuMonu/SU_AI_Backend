@@ -2396,45 +2396,108 @@ async def get_influencer_analytics(current_user: CurrentUser = Depends(require_i
         total_followers = int(profile_doc.get("follower_count") or profile_doc.get("followers") or 0)
     avg_engagement = round(sum(eng_values) / len(eng_values), 2) if eng_values else round(float(profile_doc.get("engagement_rate") or 0.0), 2)
 
-    # Monthly growth over last 6 months from real collaborations & earnings
+    # Monthly growth over last 12 calendar months + weekly_growth for Last 30 Days
     now = datetime.now(timezone.utc)
     month_buckets = []
-    for i in range(5, -1, -1):
-        m_dt = (now.replace(day=1) - timedelta(days=28 * i)).replace(day=1)
+    for offset in range(11, -1, -1):
+        total_months = (now.year * 12 + (now.month - 1)) - offset
+        yr, mo = divmod(total_months, 12)
+        m_dt = datetime(yr, mo + 1, 1, tzinfo=timezone.utc)
         month_buckets.append({
             "key": m_dt.strftime("%Y-%m"),
+            "month": m_dt.strftime("%b"),
             "label": m_dt.strftime("%b %Y"),
             "collaborations": 0,
+            "active_deal_value": 0.0,
             "earnings": 0.0,
             "portfolio_items": 0,
+            "followers": total_followers if offset == 0 else 0,
+            "engagement": avg_engagement if offset == 0 else 0.0,
         })
     bucket_map = {b["key"]: b for b in month_buckets}
 
+    weekly_buckets = []
+    for w_idx in range(3, -1, -1):
+        w_end = now - timedelta(days=w_idx * 7)
+        w_start = w_end - timedelta(days=7)
+        weekly_buckets.append({
+            "start": w_start,
+            "end": w_end,
+            "label": f"Wk {4 - w_idx}",
+            "month": w_end.strftime("%d %b"),
+            "collaborations": 0,
+            "active_deal_value": 0.0,
+            "earnings": 0.0,
+            "portfolio_items": 0,
+            "followers": total_followers if w_idx == 0 else 0,
+            "engagement": avg_engagement if w_idx == 0 else 0.0,
+        })
+
+    def _as_utc(dt_val: Any) -> Optional[datetime]:
+        if isinstance(dt_val, datetime):
+            return dt_val if dt_val.tzinfo else dt_val.replace(tzinfo=timezone.utc)
+        if isinstance(dt_val, str):
+            try:
+                parsed = datetime.fromisoformat(dt_val.replace("Z", "+00:00"))
+                return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+            except Exception:
+                return None
+        return None
+
+    active_deal_value_total = 0.0
     for c in stats.get("raw_collabs") or []:
-        dt = c.get("created_at") or c.get("updated_at")
-        if isinstance(dt, datetime):
+        c_status = str(c.get("status") or "").lower()
+        c_val = float(c.get("agreed_price") or c.get("budget") or 0.0)
+        if c_status not in {"cancelled", "declined", "rejected"}:
+            active_deal_value_total += c_val
+        dt = _as_utc(c.get("created_at") or c.get("updated_at"))
+        if dt:
             k = dt.strftime("%Y-%m")
             if k in bucket_map:
                 bucket_map[k]["collaborations"] += 1
-                if str(c.get("status") or "").lower() in {"completed", "paid", "approved"}:
-                    bucket_map[k]["earnings"] += float(c.get("agreed_price") or c.get("budget") or 0.0)
+                if c_status not in {"cancelled", "declined", "rejected"}:
+                    bucket_map[k]["active_deal_value"] += c_val
+                if c_status in {"completed", "paid", "approved"}:
+                    bucket_map[k]["earnings"] += c_val
+            for wb in weekly_buckets:
+                if wb["start"] <= dt <= wb["end"]:
+                    wb["collaborations"] += 1
+                    if c_status not in {"cancelled", "declined", "rejected"}:
+                        wb["active_deal_value"] += c_val
+                    if c_status in {"completed", "paid", "approved"}:
+                        wb["earnings"] += c_val
 
     # Populate real earnings from influencer_earnings payouts when recorded
     earn_docs = await db["influencer_earnings"].find(
         {"influencer_id": {"$in": [str(current_user.id)] + ([str(profile_doc["_id"])] if profile_doc.get("_id") else [])}}
     ).to_list(length=500)
     for ed in earn_docs:
-        dt = ed.get("paid_at") or ed.get("created_at") or ed.get("updated_at")
-        if isinstance(dt, datetime):
+        dt = _as_utc(ed.get("paid_at") or ed.get("created_at") or ed.get("updated_at"))
+        if dt and str(ed.get("status") or "").lower() in {"paid", "completed", "settled", "credited"}:
+            amt = float(ed.get("net_amount") or ed.get("amount") or 0.0)
             k = dt.strftime("%Y-%m")
-            if k in bucket_map and str(ed.get("status") or "").lower() in {"paid", "completed", "settled", "credited"}:
-                bucket_map[k]["earnings"] += float(ed.get("net_amount") or ed.get("amount") or 0.0)
+            if k in bucket_map:
+                bucket_map[k]["earnings"] += amt
+            for wb in weekly_buckets:
+                if wb["start"] <= dt <= wb["end"]:
+                    wb["earnings"] += amt
 
     for p in portfolio:
         if isinstance(p, dict) and p.get("created_at"):
             k = str(p["created_at"])[:7]
             if k in bucket_map:
                 bucket_map[k]["portfolio_items"] += 1
+            p_dt = _as_utc(p.get("created_at"))
+            if p_dt:
+                for wb in weekly_buckets:
+                    if wb["start"] <= p_dt <= wb["end"]:
+                        wb["portfolio_items"] += 1
+
+    weekly_clean = [
+        {k: v for k, v in wb.items() if k not in {"start", "end"}}
+        for wb in weekly_buckets
+    ]
+    comp_pct = calculate_profile_completion_details(profile_doc, None, conns).get("completion_percentage", 0)
 
     return {
         "success": True,
@@ -2452,6 +2515,10 @@ async def get_influencer_analytics(current_user: CurrentUser = Depends(require_i
                 "location": profile_doc.get("location") or "",
                 "niches": profile_doc.get("niches") or [],
                 "has_verified_metrics": bool(total_followers > 0 or avg_engagement > 0),
+                "verification_status": ver_info.get("verification_status", "UNVERIFIED"),
+                "completion_percentage": comp_pct,
+                "average_rating": float(profile_doc.get("average_rating") or 0.0),
+                "total_reviews": int(profile_doc.get("total_reviews") or 0),
             },
             "collaboration_performance": {
                 "active_collaborations": stats.get("active_collaborations", 0),
@@ -2459,8 +2526,10 @@ async def get_influencer_analytics(current_user: CurrentUser = Depends(require_i
                 "collaboration_requests": stats.get("collaboration_requests", 0),
                 "total_earnings": stats.get("total_earnings", 0.0),
                 "pending_payouts": stats.get("pending_payouts", 0.0),
+                "active_deal_value": active_deal_value_total,
             },
             "monthly_growth": month_buckets,
+            "weekly_growth": weekly_clean,
         },
     }
 
@@ -2665,6 +2734,150 @@ class AIStudioGenerateRequest(BaseModel):
     niche: Optional[str] = "Lifestyle"
     tool: Optional[str] = "hooks"
     content_type: Optional[str] = "reel"
+    language: Optional[str] = "English"
+
+
+class AIStudioVisualRequest(BaseModel):
+    topic: str = Field(..., min_length=2, max_length=500)
+    niche: Optional[str] = "Lifestyle"
+    card_type: Optional[str] = "Instagram Post"
+    history_id: Optional[str] = None
+    card_key: Optional[str] = None
+
+
+@router.get("/influencer/ai-studio/history")
+async def list_creator_ai_studio_history(
+    limit: int = Query(10, ge=1, le=25),
+    current_user: CurrentUser = Depends(require_influencer),
+):
+    """Returns recent saved AI Content Studio generations for the signed-in creator."""
+    db = get_database()
+    uid = str(current_user.id)
+    docs = await db["influencer_ai_studio_outputs"].find(
+        {"user_id": uid}
+    ).sort("created_at", -1).limit(limit).to_list(length=limit)
+
+    items = []
+    for d in docs:
+        items.append({
+            "id": str(d["_id"]),
+            "topic": d.get("topic") or "",
+            "niche": d.get("niche") or "Lifestyle",
+            "tool": d.get("tool") or "hooks",
+            "content_type": d.get("content_type") or "reel",
+            "language": d.get("language") or "English",
+            "data": d.get("data") or {},
+            "created_at": to_iso(d.get("created_at")),
+        })
+    return {"success": True, "data": items}
+
+
+@router.get("/influencer/ai-studio/recommendation")
+async def get_creator_ai_studio_recommendation(
+    niche: Optional[str] = Query(None),
+    language: Optional[str] = Query("Hinglish"),
+    content_type: Optional[str] = Query("reel"),
+    exclude: Optional[str] = Query(None),
+    current_user: CurrentUser = Depends(require_influencer),
+):
+    """Generates a fresh, non-repeating AI content plan recommendation tailored to the creator's profile and past history."""
+    import random
+    from app.ai.factory import AIProviderFactory
+
+    db = get_database()
+    uid = str(current_user.id)
+    prof = await db["influencer_profiles"].find_one({"user_id": uid}) or {}
+    recent_docs = await db["influencer_ai_studio_outputs"].find(
+        {"user_id": uid},
+        {"topic": 1},
+    ).sort("created_at", -1).limit(12).to_list(length=12)
+
+    recent_topics = [str(d.get("topic") or "").strip() for d in recent_docs if d.get("topic")]
+    if exclude:
+        recent_topics.extend([t.strip() for t in exclude.split("|") if t.strip()])
+    avoid_list = list(dict.fromkeys(recent_topics))[:12]
+
+    chosen_niche = (niche or prof.get("primary_niche") or prof.get("category") or "Lifestyle").strip()
+    chosen_lang = (language or "Hinglish").strip()
+    chosen_type = (content_type or "reel").strip()
+    followers = int(prof.get("follower_count") or prof.get("followers") or 0)
+    eng_rate = float(prof.get("engagement_rate") or 0.0)
+    seed_angle = random.choice([
+        "myth-buster comparison",
+        "budget challenge or dupe test",
+        "behind-the-scenes 3-step transformation",
+        "creator secret & mistake fix",
+        "7-day experiment result",
+        "trending audio storytime + brand integration",
+        "POV problem-solution hook",
+    ])
+
+    ai = AIProviderFactory.get_provider(preferred="openai", tier="fast")
+    prompt = f"""Suggest ONE brand-new, high-performing social media content plan for an Indian creator so they never get stale repeated ideas.
+- Niche / Tone: {chosen_niche}
+- Preferred Language: {chosen_lang}
+- Preferred Format Focus: {chosen_type}
+- Creative Angle Seed: {seed_angle}
+- Creator Context: {followers} followers, {eng_rate}% engagement
+- DO NOT repeat or closely paraphrase any of these already-used topics: {avoid_list}
+
+Return STRICT JSON:
+{{
+  "topic": "fresh, specific, actionable content topic (5 to 12 words)",
+  "reason": "1 crisp sentence explaining why this angle converts well right now",
+  "tool": "hooks" | "scripts" | "captions" | "pitches",
+  "content_type": "reel" | "post" | "pitch" | "ideas",
+  "language": "{chosen_lang}",
+  "format_label": "short label like '30s Reel Script · {chosen_lang}'",
+  "peak_window": "realistic IST posting window e.g. '7:30 PM – 9:30 PM IST'"
+}}"""
+
+    rec_data = None
+    try:
+        res = await ai.generate_json(prompt=prompt, temperature=0.9, max_tokens=300)
+        if isinstance(res, dict) and not res.get("error") and res.get("topic"):
+            rec_data = res
+    except Exception as rec_err:
+        logger.warning(f"AI Studio recommendation fallback for {uid}: {rec_err}")
+
+    if not rec_data:
+        fallback_topics = [
+            f"{chosen_niche.split(' ')[0]} 3-Minute Mistake Fix + Better Routine",
+            f"Honest {chosen_niche.split(' ')[0]} Under ₹499 vs Luxury Test",
+            f"3 Secrets Brands Look For in {chosen_niche.split(' ')[0]} Creators",
+            f"My Real 7-Day {chosen_niche.split(' ')[0]} Challenge Results",
+        ]
+        avail = [t for t in fallback_topics if t not in avoid_list] or fallback_topics
+        pick = random.choice(avail)
+        rec_data = {
+            "topic": pick,
+            "reason": f"Fresh {seed_angle} tailored for your {chosen_niche} audience.",
+            "tool": "scripts",
+            "content_type": chosen_type if chosen_type in {"reel", "post", "pitch", "ideas"} else "reel",
+            "language": chosen_lang,
+            "format_label": f"30s Reel Script · {chosen_lang}",
+            "peak_window": "7:00 PM – 9:30 PM IST",
+        }
+
+    tool_val = str(rec_data.get("tool") or "scripts").lower()
+    if tool_val not in {"hooks", "scripts", "captions", "pitches"}:
+        tool_val = "scripts"
+    ctype_val = str(rec_data.get("content_type") or chosen_type or "reel").lower()
+    if ctype_val not in {"reel", "post", "pitch", "ideas"}:
+        ctype_val = "reel"
+
+    return {
+        "success": True,
+        "data": {
+            "topic": str(rec_data.get("topic") or "").strip(),
+            "reason": str(rec_data.get("reason") or "").strip(),
+            "tool": tool_val,
+            "content_type": ctype_val,
+            "language": chosen_lang,
+            "format_label": str(rec_data.get("format_label") or f"30s Reel Script · {chosen_lang}"),
+            "peak_window": str(rec_data.get("peak_window") or "7:00 PM – 9:30 PM IST"),
+        },
+    }
 
 
 @router.post("/influencer/ai-studio/generate")
@@ -2672,64 +2885,220 @@ async def generate_creator_ai_studio_content(
     payload: AIStudioGenerateRequest,
     current_user: CurrentUser = Depends(require_influencer),
 ):
-    """Generates tailored Reel Scripts, Instagram Posts, Brand Pitches, and Content Ideas for an influencer."""
+    """Generates tailored Reel Scripts, Instagram Posts, Brand Pitches, and Content Ideas for an influencer and saves history."""
     from app.ai.factory import AIProviderFactory
 
     db = get_database()
     uid = str(current_user.id)
     prof = await db["influencer_profiles"].find_one({"user_id": uid}) or {}
     creator_name = prof.get("full_name") or prof.get("name") or getattr(current_user, "fullName", None) or getattr(current_user, "name", None) or "Creator"
+    handle = (prof.get("username") or "creator").lstrip("@")
     followers = int(prof.get("follower_count") or prof.get("followers") or 0)
     eng_rate = float(prof.get("engagement_rate") or 0.0)
+    lang = (payload.language or "English").strip()
 
     ai = AIProviderFactory.get_provider(preferred="openai", tier="fast")
-    prompt = f"""Generate 4 concise, engaging creator assets for {creator_name} in JSON format:
+    prompt = f"""Generate 4 original, creator-ready social media marketing assets for Indian creator {creator_name} (@{handle}) in STRICT JSON format.
 - Topic: {payload.topic}
-- Creator Niche: {payload.niche}
-- Primary Focus Tool: {payload.tool} ({payload.content_type})
+- Creator Niche & Tone: {payload.niche}
+- Focus Tool: {payload.tool} ({payload.content_type})
+- Output Language Style: {lang} (if Hinglish, write crisp natural Roman-script Hinglish used on Indian Instagram; if Hindi, write natural Devanagari Hindi; if English, write crisp modern English)
 - Creator Reach Context: {followers} followers, {eng_rate}% engagement
 
-Return STRICT JSON:
+Return STRICT JSON matching this schema:
 {{
-  "reel_script": {{"title": "short punchy title", "description": "1-line teaser", "tags": ["#tag1", "#tag2", "#tag3"], "duration": "0:30", "fullContent": "full 30s hook + body + CTA script"}},
-  "instagram_post": {{"title": "short title", "description": "1-line teaser", "tags": ["#tag1", "#tag2", "#tag3"], "fullContent": "complete caption with emojis and hashtags"}},
-  "brand_pitch": {{"title": "Collab Proposal - ...", "description": "1-line teaser", "fullContent": "professional outreach email signed by {creator_name}"}},
-  "content_idea": {{"title": "Top 5 ... Ideas", "description": "1-line teaser", "fullContent": "5 numbered actionable carousel/video bullet points"}}
+  "reel_script": {{
+    "title": "short punchy title (max 55 chars)",
+    "description": "1-sentence teaser describing the hook & angle",
+    "tags": ["#tag1", "#tag2", "#tag3", "#tag4"],
+    "duration": "0:30",
+    "acts": [
+      {{"label": "Hook (Scroll Stopper)", "time": "0:00 - 0:04", "line": "spoken opening line + visual cue"}},
+      {{"label": "Value / Demo", "time": "0:04 - 0:22", "line": "3 clear value points or steps"}},
+      {{"label": "Call To Action", "time": "0:22 - 0:30", "line": "engagement CTA & follow prompt"}}
+    ],
+    "fullContent": "complete formatted 30-second shooting script with cues, dialogue, and CTA"
+  }},
+  "instagram_post": {{
+    "title": "short punchy post title",
+    "description": "1-sentence caption preview",
+    "tags": ["#tag1", "#tag2", "#tag3", "#tag4"],
+    "fullContent": "complete publish-ready caption with hook line, body, question CTA, and hashtags"
+  }},
+  "brand_pitch": {{
+    "title": "Collab Proposal - {payload.topic[:36]}",
+    "description": "1-sentence pitch angle summary",
+    "tags": ["#BrandCollab", "#Sponsorship"],
+    "fullContent": "complete brand pitch email/DM with Subject line, creator metrics ({followers} followers, {eng_rate}% engagement), creative concept, deliverables, and sign-off by {creator_name}"
+  }},
+  "content_idea": {{
+    "title": "5 Content Angles for {payload.topic[:30]}",
+    "description": "1-sentence overview of carousel and short-form video hooks",
+    "tags": ["#ContentPlan", "#ViralHooks"],
+    "fullContent": "5 numbered actionable content ideas with format (Reel/Carousel), hook, and visual tip"
+  }}
 }}"""
+
+    generated_data: Optional[Dict[str, Any]] = None
     try:
-        res = await ai.generate_json(prompt=prompt, temperature=0.7, max_tokens=1100)
-        if isinstance(res, dict) and not res.get("error"):
-            return {"success": True, "data": res}
+        res = await ai.generate_json(prompt=prompt, temperature=0.75, max_tokens=1600)
+        if isinstance(res, dict) and not res.get("error") and any(
+            k in res for k in ("reel_script", "instagram_post", "brand_pitch", "content_idea")
+        ):
+            generated_data = res
     except Exception as exc:
         logger.warning(f"AI Studio provider fallback for {uid}: {exc}")
 
     topic = payload.topic.strip()
     niche_tag = (payload.niche or "Creator").split(" ")[0].replace("&", "").strip() or "Creator"
-    return {
-        "success": True,
-        "data": {
+    if not generated_data:
+        generated_data = {
             "reel_script": {
-                "title": f"{topic} in 30 Seconds!",
+                "title": f"{topic[:38]} in 30 Seconds!",
                 "description": f"High-retention hook & 3-step breakdown for {niche_tag}.",
                 "tags": [f"#{niche_tag}", "#ReelsIndia", "#CreatorTips"],
                 "duration": "0:30",
-                "fullContent": f"[0:00-0:04] HOOK: Stop scrolling if you're trying {topic}!\n[0:05-0:22] VALUE: Show your 3 real-world tips step by step.\n[0:23-0:30] CTA: Save this reel & follow @{prof.get('username') or 'creator'} for more!",
+                "acts": [
+                    {"label": "Hook (Scroll Stopper)", "time": "0:00 - 0:04", "line": f"Stop scrolling if you care about {topic}!"},
+                    {"label": "Value / Demo", "time": "0:04 - 0:22", "line": f"Break down 3 actionable secrets for {topic} with close-up B-roll."},
+                    {"label": "Call To Action", "time": "0:22 - 0:30", "line": f"Save this reel and follow @{handle} for part 2!"},
+                ],
+                "fullContent": f"[0:00-0:04] HOOK: Stop scrolling if you're trying {topic}!\n[0:05-0:22] VALUE: Show your 3 real-world tips step by step with dynamic cuts.\n[0:23-0:30] CTA: Save this reel & follow @{handle} for more!",
             },
             "instagram_post": {
-                "title": f"{topic} ✨",
+                "title": f"{topic[:42]} ✨",
                 "description": "Save-worthy caption & niche hashtag set.",
                 "tags": [f"#{niche_tag}", "#DailyRoutine", "#CreatorCommunity"],
                 "fullContent": f"{topic} ✨\n\nHere is my honest breakdown after testing what actually works in {payload.niche}.\n\nDrop a comment if you want part 2!\n#{niche_tag} #CreatorTips #IndiaCreators",
             },
             "brand_pitch": {
-                "title": f"Collab Proposal – {topic}",
+                "title": f"Collab Proposal – {topic[:34]}",
                 "description": f"Personalized brand partnership outreach by {creator_name}.",
-                "fullContent": f"Subject: Partnership Concept: {topic} x {creator_name}\n\nHi Partnerships Team,\n\nI would love to collaborate on a campaign around {topic} tailored for my {niche_tag} audience.\n\nHappy to share deliverables and availability!\nBest,\n{creator_name}",
+                "tags": ["#BrandCollab", "#CreatorPartnership"],
+                "fullContent": f"Subject: Partnership Concept: {topic} x {creator_name}\n\nHi Partnerships Team,\n\nI would love to collaborate on a campaign around {topic} tailored for my {niche_tag} audience (@{handle}).\n\nHappy to share deliverables and availability!\nBest,\n{creator_name}",
             },
             "content_idea": {
-                "title": f"5 Content Angles for {topic}",
+                "title": f"5 Content Angles for {topic[:30]}",
                 "description": "Carousel & short-form video hooks ready to shoot.",
+                "tags": ["#ContentIdeas", "#ReelsStrategy"],
                 "fullContent": f"1. Common myths about {topic}\n2. Beginner vs Pro checklist\n3. Behind-the-scenes setup\n4. 60-second honest review\n5. Q&A from follower comments",
             },
-        },
+        }
+
+    now = utc_now()
+
+    # Automatically generate tailored AI cover visuals for all 4 cards in parallel based on each generated script
+    if hasattr(ai, "generate_image"):
+        import asyncio
+        card_specs = [
+            ("reel_script", "Vertical 9:16 lifestyle/reel video cover scene"),
+            ("instagram_post", "Editorial Instagram post photography"),
+            ("brand_pitch", "Sleek brand collaboration moodboard aesthetic"),
+            ("content_idea", "Vibrant creator flatlay / studio production visual"),
+        ]
+
+        async def _safe_card_visual(ckey: str, style_hint: str):
+            card_obj = generated_data.get(ckey) if isinstance(generated_data.get(ckey), dict) else {}
+            if card_obj.get("image"):
+                return ckey, card_obj["image"]
+            card_title = str(card_obj.get("title") or topic)
+            card_desc = str(card_obj.get("description") or "")
+            prompt_text = (
+                f"{style_hint} matching this concept: {card_title}. {card_desc}. "
+                f"Topic: {topic}. Niche: {payload.niche}. Ultra-clean aesthetic photography, natural lighting, zero text, no words, no watermarks."
+            )
+            try:
+                url = await asyncio.wait_for(
+                    _render_and_save_studio_visual(ai=ai, uid=uid, prompt=prompt_text),
+                    timeout=45.0,
+                )
+                return ckey, url
+            except Exception as vis_err:
+                logger.warning(f"AI Studio auto-visual skipped for {ckey}: {vis_err}")
+                return ckey, None
+
+        vis_results = await asyncio.gather(
+            *(_safe_card_visual(ckey, hint) for ckey, hint in card_specs),
+            return_exceptions=True,
+        )
+        for item in vis_results:
+            if isinstance(item, tuple) and len(item) == 2 and item[1]:
+                ckey, img_url = item
+                if isinstance(generated_data.get(ckey), dict):
+                    generated_data[ckey]["image"] = img_url
+
+    history_doc = {
+        "user_id": uid,
+        "topic": topic,
+        "niche": payload.niche or "Lifestyle",
+        "tool": payload.tool or "hooks",
+        "content_type": payload.content_type or "reel",
+        "language": lang,
+        "data": generated_data,
+        "created_at": now,
     }
+    insert_res = await db["influencer_ai_studio_outputs"].insert_one(history_doc)
+    history_id = str(insert_res.inserted_id)
+
+    return {
+        "success": True,
+        "history_id": history_id,
+        "created_at": to_iso(now),
+        "data": generated_data,
+    }
+
+
+async def _render_and_save_studio_visual(ai: Any, uid: str, prompt: str) -> Optional[str]:
+    """Generate a single AI Studio card image and persist it locally under uploads/ai_studio."""
+    import base64
+
+    model_name = str(getattr(ai, "image_model", "") or "").lower()
+    fast_quality = "low" if "gpt-image" in model_name else "standard"
+    img_res = await ai.generate_image(prompt=prompt, size="1024x1024", quality=fast_quality, n=1)
+    saved_url = img_res.get("url") or img_res.get("image_url")
+    b64_data = img_res.get("b64_json")
+    if not saved_url and b64_data:
+        save_dir = Path("uploads") / "ai_studio"
+        save_dir.mkdir(parents=True, exist_ok=True)
+        fname = f"studio_{uid[:8]}_{uuid.uuid4().hex[:10]}.png"
+        with open(save_dir / fname, "wb") as f:
+            f.write(base64.b64decode(b64_data))
+        saved_url = f"/uploads/ai_studio/{fname}"
+    return saved_url
+
+
+@router.post("/influencer/ai-studio/generate-visual")
+async def generate_creator_ai_studio_visual(
+    payload: AIStudioVisualRequest,
+    current_user: CurrentUser = Depends(require_influencer),
+):
+    """Generates a custom AI cover visual for an AI Studio card and persists it on the saved generation."""
+    from app.ai.factory import AIProviderFactory
+
+    db = get_database()
+    uid = str(current_user.id)
+    ai = AIProviderFactory.get_provider(preferred="openai", tier="fast")
+    if not hasattr(ai, "generate_image"):
+        raise HTTPException(status_code=501, detail="Image generation provider unavailable.")
+
+    img_prompt = (
+        f"Clean, high-aesthetic vertical social media cover visual for {payload.card_type}: {payload.topic}. "
+        f"Style: {payload.niche}. Modern editorial photography, vibrant lighting, zero text overlays, no watermarks."
+    )
+    try:
+        saved_url = await _render_and_save_studio_visual(ai=ai, uid=uid, prompt=img_prompt)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Visual generation failed: {exc}")
+
+    if not saved_url:
+        raise HTTPException(status_code=502, detail="Could not retrieve generated image.")
+
+    if payload.history_id and ObjectId.is_valid(payload.history_id) and payload.card_key in {
+        "reel_script", "instagram_post", "brand_pitch", "content_idea"
+    }:
+        await db["influencer_ai_studio_outputs"].update_one(
+            {"_id": ObjectId(payload.history_id), "user_id": uid},
+            {"$set": {f"data.{payload.card_key}.image": saved_url}},
+        )
+
+    return {"success": True, "image_url": saved_url}
