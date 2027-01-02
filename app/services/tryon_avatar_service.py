@@ -249,6 +249,8 @@ class TryOnAvatarService:
 
             raw_bytes = await _extract_image_bytes_from_result(res)
             filename, rel_url = await _save_generated_jpeg(raw_bytes, "tryon")
+            _, person_rel_url = await _save_generated_jpeg(person_png, "tryon_person")
+            _, garment_rel_url = await _save_generated_jpeg(garment_png, "tryon_garment")
             public_url = settings.get_public_url(rel_url)
 
             image_id = f"tryon_{uuid.uuid4().hex[:12]}"
@@ -262,6 +264,8 @@ class TryOnAvatarService:
                 "filename": filename,
                 "url": rel_url,
                 "public_url": public_url,
+                "person_image_url": person_rel_url,
+                "garment_image_url": garment_rel_url,
                 "is_saved": False,
                 "created_at": now,
             })
@@ -360,6 +364,7 @@ class TryOnAvatarService:
 
             raw_bytes = await _extract_image_bytes_from_result(res)
             filename, rel_url = await _save_generated_jpeg(raw_bytes, "avatar")
+            _, person_rel_url = await _save_generated_jpeg(person_png, "avatar_person")
             public_url = settings.get_public_url(rel_url)
 
             image_id = f"avatar_{uuid.uuid4().hex[:12]}"
@@ -373,6 +378,7 @@ class TryOnAvatarService:
                 "filename": filename,
                 "url": rel_url,
                 "public_url": public_url,
+                "person_image_url": person_rel_url,
                 "is_saved": False,
                 "created_at": now,
             })
@@ -486,7 +492,9 @@ class TryOnAvatarService:
         docs = await cursor.to_list(length=cap)
         items = []
         for d in docs:
-            rel_or_pub = d.get("public_url") or d.get("url") or ""
+            rel_or_pub = d.get("url") or d.get("public_url") or ""
+            if isinstance(rel_or_pub, str) and "ngrok" in rel_or_pub and "/uploads/" in rel_or_pub:
+                rel_or_pub = "/uploads/" + rel_or_pub.split("/uploads/", 1)[1]
             pub_url = settings.get_public_url(rel_or_pub) if rel_or_pub.startswith("/") else rel_or_pub
             created_at = d.get("created_at")
             items.append({
