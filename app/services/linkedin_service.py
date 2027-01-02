@@ -226,7 +226,9 @@ class LinkedInService:
             result = await db["users"].insert_one(doc)
             user.id = str(result.inserted_id)
 
-        jwt_access_token, jwt_refresh_token = await AuthService.create_session(db, user.id, request=request)
+        jwt_access_token, jwt_refresh_token = await AuthService.create_session(
+            db, user.id, request=request, login_method="LinkedIn"
+        )
         return user, jwt_access_token, jwt_refresh_token
 
     @staticmethod

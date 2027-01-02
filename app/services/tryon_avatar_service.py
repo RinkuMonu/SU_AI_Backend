@@ -261,6 +261,8 @@ class TryOnAvatarService:
                 "session_id": job_id,
                 "image_type": "virtual_tryon",
                 "style_applied": garment_info["garment_type"],
+                "prompt": (custom_prompt or garment_info.get("garment_summary") or "").strip(),
+                "aspect_ratio": "3:4" if framing in ("face_only", "full_body") else "1:1",
                 "filename": filename,
                 "url": rel_url,
                 "public_url": public_url,
@@ -269,6 +271,12 @@ class TryOnAvatarService:
                 "is_saved": False,
                 "created_at": now,
             })
+
+            try:
+                from app.api.endpoints.admin_suite import _clear_admin_cache
+                _clear_admin_cache("photoshoot_full")
+            except Exception:
+                pass
 
             return {
                 "success": True,
@@ -375,6 +383,9 @@ class TryOnAvatarService:
                 "session_id": job_id,
                 "image_type": "ai_avatar",
                 "style_applied": clean_prompt[:80],
+                "prompt": clean_prompt,
+                "aspect_ratio": aspect_ratio or "1:1",
+                "style_mode": style_mode or "realistic",
                 "filename": filename,
                 "url": rel_url,
                 "public_url": public_url,
@@ -382,6 +393,12 @@ class TryOnAvatarService:
                 "is_saved": False,
                 "created_at": now,
             })
+
+            try:
+                from app.api.endpoints.admin_suite import _clear_admin_cache
+                _clear_admin_cache("photoshoot_full")
+            except Exception:
+                pass
 
             return {
                 "success": True,

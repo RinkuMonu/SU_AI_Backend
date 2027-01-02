@@ -397,7 +397,9 @@ async def verify_otp(request: OTPVerifyRequest, http_request: Request = None, re
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Verification failed.")
 
     db = get_database()
-    jwt_access_token, jwt_refresh_token = await AuthService.create_session(db, str(user.id), request=http_request)
+    jwt_access_token, jwt_refresh_token = await AuthService.create_session(
+        db, str(user.id), request=http_request, login_method="OTP"
+    )
     # [OLD] if response:
     # [OLD]     set_refresh_cookie(response, jwt_refresh_token)
     # [NEW] Set BOTH cookies.
@@ -619,7 +621,9 @@ async def login(request: Request, response: Response):
         raise auth_exc
 
     db = get_database()
-    access_token, refresh_token = await AuthService.create_session(db, str(user.id), request=request)
+    access_token, refresh_token = await AuthService.create_session(
+        db, str(user.id), request=request, login_method="Password"
+    )
     u_phone = getattr(user, "phone_number", None) or getattr(user, "phone", None)
     u_role = getattr(user, "role", None)
     u_pv = getattr(user, "phone_verified", False)
@@ -766,7 +770,9 @@ async def login_for_access_token(request: Request = None, form_data: OAuth2Passw
         )
 
     db = get_database()
-    access_token, _ = await AuthService.create_session(db, str(user.id), request=request)
+    access_token, _ = await AuthService.create_session(
+        db, str(user.id), request=request, login_method="OAuth Token"
+    )
     return {"access_token": access_token, "token_type": "bearer"}
 
 
@@ -2032,7 +2038,7 @@ from app.services.instagram_service import InstagramService
 
 
 @router.post("/instagram/login")
-async def instagram_login(req: InstagramAuthLoginRequest, response: Response):
+async def instagram_login(req: InstagramAuthLoginRequest, response: Response, request: Request = None):
     """Authenticate or register user using Instagram Login."""
     db = get_database()
     access_token = req.access_token
@@ -2048,6 +2054,7 @@ async def instagram_login(req: InstagramAuthLoginRequest, response: Response):
         db=db,
         access_token=access_token,
         account_type=req.accountType or "business",
+        request=request,
     )
     # [OLD] set_refresh_cookie(response, refresh_token_jwt)
     # [NEW] Set BOTH cookies.
@@ -2462,6 +2469,7 @@ async def auth_facebook_login(
         db=db,
         access_token=access_token,
         account_type=req.accountType or "user",
+        request=request,
     )
     set_refresh_cookie(response, refresh_token_jwt)
 
@@ -2551,6 +2559,7 @@ async def auth_instagram_login(
         db=db,
         access_token=access_token,
         account_type=req.accountType or "user",
+        request=request,
     )
     set_refresh_cookie(response, refresh_token_jwt)
 

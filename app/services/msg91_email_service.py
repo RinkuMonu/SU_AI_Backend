@@ -521,10 +521,13 @@ class Msg91EmailService:
                 "ip": "127.0.0.1",
                 "ipAddress": "127.0.0.1",
                 "device": "Web Browser",
+                "browser": "Web Browser",
+                "deviceType": "Desktop",
                 "deviceName": "Web Browser",
                 "os": "Unknown OS",
                 "location": "Location unavailable",
                 "deviceLocation": "Location unavailable",
+                "userAgent": "",
                 "lat": "",
                 "long": "",
                 "pincode": ""
@@ -545,6 +548,13 @@ class Msg91EmailService:
         user_agent = headers.get("user-agent", "")
         custom_device = headers.get("x-device-name") or headers.get("x-device-model") or headers.get("x-platform")
         device_name, os_name = cls.parse_device_and_os(user_agent, custom_device)
+        ua_low = (user_agent or "").lower()
+        if "ipad" in ua_low or "tablet" in ua_low:
+            device_type = "Tablet"
+        elif any(tok in ua_low for tok in ("iphone", "android", "mobile", "okhttp", "dart")) or custom_device:
+            device_type = "Mobile"
+        else:
+            device_type = "Desktop"
 
         # 3. Location from verified headers if present
         city = headers.get("cf-ipcity") or headers.get("x-geo-city") or ""
@@ -569,10 +579,13 @@ class Msg91EmailService:
             "ip": ip,
             "ipAddress": ip,
             "device": device_name,
+            "browser": device_name,
+            "deviceType": device_type,
             "deviceName": f"{device_name} on {os_name}",
             "os": os_name,
             "location": location_str,
             "deviceLocation": location_str,
+            "userAgent": (user_agent or "")[:300],
             "lat": lat,
             "long": lon,
             "pincode": pincode

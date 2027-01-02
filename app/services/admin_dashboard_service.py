@@ -10,7 +10,9 @@ from app.core.billing_config import PLANS
 
 def _safe_iso(val: Any) -> Optional[str]:
     if isinstance(val, datetime):
-        return val.isoformat()
+        if val.tzinfo is None:
+            val = val.replace(tzinfo=timezone.utc)
+        return val.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     if val is None:
         return None
     return str(val)
@@ -325,6 +327,28 @@ class AdminDashboardService:
             doc["created_at"] = _safe_iso(doc.get("created_at"))
             doc["updated_at"] = _safe_iso(doc.get("updated_at"))
             doc["last_login_at"] = _safe_iso(doc.get("last_login_at"))
+
+            raw_history = doc.get("login_history")
+            clean_history: List[Dict[str, Any]] = []
+            if isinstance(raw_history, list):
+                for entry in raw_history:
+                    if isinstance(entry, dict):
+                        item = dict(entry)
+                        if item.get("loggedInAt") is not None:
+                            item["loggedInAt"] = _safe_iso(item.get("loggedInAt"))
+                        clean_history.append(item)
+            doc["login_history"] = clean_history
+
+            raw_active_dev = doc.get("active_device")
+            if isinstance(raw_active_dev, dict):
+                dev_copy = dict(raw_active_dev)
+                if dev_copy.get("loggedInAt") is not None:
+                    dev_copy["loggedInAt"] = _safe_iso(dev_copy.get("loggedInAt"))
+                doc["active_device"] = dev_copy
+            elif clean_history:
+                doc["active_device"] = clean_history[0]
+            else:
+                doc["active_device"] = None
 
             enriched.append(doc)
 

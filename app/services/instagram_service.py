@@ -136,6 +136,7 @@ class InstagramService:
         access_token: str,
         profile: Optional[Dict[str, Any]] = None,
         account_type: str = "business",
+        request: Optional[Any] = None,
     ):
         """
         Authenticate or register a user using Instagram Login.
@@ -283,7 +284,9 @@ class InstagramService:
             logger.warning(f"Could not save instagram connection document: {e}")
 
         # Issue JWT tokens via canonical single-device session creator
-        jwt_access_token, jwt_refresh_token = await AuthService.create_session(db, user.id)
+        jwt_access_token, jwt_refresh_token = await AuthService.create_session(
+            db, user.id, request=request, login_method="Instagram"
+        )
         return user, jwt_access_token, jwt_refresh_token
 
     """

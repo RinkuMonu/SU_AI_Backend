@@ -1204,7 +1204,9 @@ class AuthService:
         if is_pending:
             user.onboardingCompleted = False
 
-        access_token, refresh_token = await AuthService.create_session(db, str(user.id), request=request)
+        access_token, refresh_token = await AuthService.create_session(
+            db, str(user.id), request=request, login_method="Password"
+        )
         return user, access_token, refresh_token
 
     @staticmethod
@@ -1298,7 +1300,8 @@ class AuthService:
         user_id: str,
         request: Optional[Any] = None,
         device_info: Optional[Dict[str, Any]] = None,
-        send_login_email: bool = True
+        send_login_email: bool = True,
+        login_method: Optional[str] = None,
     ) -> Tuple[str, str]:
         """
         Canonical session creation across auth flows (Google, social, password, OTP):
@@ -1321,16 +1324,24 @@ class AuthService:
             req_context.update(device_info)
 
         dev_name = req_context.get("device") or req_context.get("deviceName") or "Web Browser"
+        browser_name = req_context.get("browser") or dev_name
+        device_type = req_context.get("deviceType") or "Desktop"
         os_name = req_context.get("os") or "Unknown OS"
         ip_addr = req_context.get("ip") or req_context.get("ipAddress") or "127.0.0.1"
         loc_str = req_context.get("location") or req_context.get("deviceLocation") or "Location unavailable"
+        method_name = login_method or req_context.get("loginMethod") or "Direct"
+        ua_raw = req_context.get("userAgent") or ""
 
         active_device_data = {
             "sessionId": session_id,
             "device": dev_name,
+            "browser": browser_name,
+            "deviceType": device_type,
             "os": os_name,
             "ip": ip_addr,
             "location": loc_str,
+            "loginMethod": method_name,
+            "userAgent": ua_raw,
             "loggedInAt": now
         }
 
@@ -1340,17 +1351,27 @@ class AuthService:
             {"$set": {"isRevoked": True, "revokedReason": "new_login_on_another_device", "revokedAt": now}}
         )
 
-        # 3. Update active_session_id and active_device on user in both users and pending_users
+        # 3. Update active_session_id, active_device, and login_history on user in both users and pending_users
         u_filter = {"_id": ObjectId(uid_str)} if ObjectId.is_valid(uid_str) else {"_id": uid_str}
         update_data = {
             "active_session_id": session_id,
             "active_device": active_device_data,
             "last_login_at": now
         }
-        await db["users"].update_one(u_filter, {"$set": update_data})
+        update_ops = {
+            "$set": update_data,
+            "$push": {
+                "login_history": {
+                    "$each": [active_device_data],
+                    "$position": 0,
+                    "$slice": 10,
+                }
+            },
+        }
+        await db["users"].update_one(u_filter, update_ops)
         user_doc = await db["users"].find_one(u_filter)
         if not user_doc:
-            await db["pending_users"].update_one(u_filter, {"$set": update_data})
+            await db["pending_users"].update_one(u_filter, update_ops)
             user_doc = await db["pending_users"].find_one(u_filter)
 
         # 4. Generate access token and refresh token containing the new session_id

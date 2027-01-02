@@ -743,6 +743,12 @@ class PhotoshootService:
             }
             await db["photoshoot_sessions"].insert_one(session_payload)
 
+        try:
+            from app.api.endpoints.admin_suite import _clear_admin_cache
+            _clear_admin_cache("photoshoot_full")
+        except Exception:
+            pass
+
         return {
             "success": True,
             "session_id": actual_session_id,
@@ -2295,6 +2301,12 @@ class PhotoshootService:
                         "$set": {"status": final_status, "updated_at": now}
                     }
                 )
+
+            try:
+                from app.api.endpoints.admin_suite import _clear_admin_cache
+                _clear_admin_cache("photoshoot_full")
+            except Exception:
+                pass
 
             # If all failed, refund credits
             if final_status == "failed":

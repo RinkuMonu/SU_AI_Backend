@@ -260,7 +260,9 @@ class GoogleService:
                             user = User.from_mongo(user_doc)
                             user.phone_verified = True
                             user.id = user_id
-                            jwt_access_token, jwt_refresh_token = await AuthService.create_session(db, user.id, request=request)
+                            jwt_access_token, jwt_refresh_token = await AuthService.create_session(
+                                db, user.id, request=request, login_method="Google"
+                            )
                             return user, jwt_access_token, jwt_refresh_token
                         else:
                             raise HTTPException(
@@ -320,6 +322,8 @@ class GoogleService:
             logger.info(f"New user registered directly into users via Google: id={user.id}, email={email}")
 
         # Issue access & refresh tokens via canonical session creator
-        jwt_access_token, jwt_refresh_token = await AuthService.create_session(db, user.id, request=request)
+        jwt_access_token, jwt_refresh_token = await AuthService.create_session(
+            db, user.id, request=request, login_method="Google"
+        )
         return user, jwt_access_token, jwt_refresh_token
 

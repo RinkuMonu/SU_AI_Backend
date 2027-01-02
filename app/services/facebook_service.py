@@ -781,6 +781,7 @@ class FacebookService:
         db,
         access_token: str,
         account_type: str = "user",
+        request: Optional[Any] = None,
     ):
         """
         Authenticate or register a user using Facebook Login.
@@ -891,7 +892,9 @@ class FacebookService:
             logger.warning(f"Could not auto-link Facebook pages during login: {e}")
 
         # Generate JWT session tokens via canonical single-device session creator
-        jwt_access_token, jwt_refresh_token = await AuthService.create_session(db, user.id)
+        jwt_access_token, jwt_refresh_token = await AuthService.create_session(
+            db, user.id, request=request, login_method="Facebook"
+        )
         return user, jwt_access_token, jwt_refresh_token
 
     @staticmethod
