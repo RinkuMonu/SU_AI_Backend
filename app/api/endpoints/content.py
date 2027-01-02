@@ -928,6 +928,13 @@ async def get_contents(
         if "_id" in item:
             item["_id"] = str(item["_id"])
             item["id"] = str(item["_id"])
+        for field in ("image_url", "imageUrl", "media_url"):
+            val = item.get(field)
+            if isinstance(val, str) and val:
+                if "ngrok" in val and "/uploads/" in val:
+                    val = "/uploads/" + val.split("/uploads/", 1)[1]
+                if val.startswith("/"):
+                    item[field] = settings.get_public_url(val)
         contents.append(item)
 
     return {"success": True, "data": contents}

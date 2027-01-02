@@ -138,9 +138,11 @@ class Settings(BaseSettings):
             return ""
         import re
         base = (self.BACKEND_URL or "https://untapped-petite-shallot.ngrok-free.dev").rstrip("/")
-        # If path points to localhost/127.0.0.1, rewrite to public BACKEND_URL
+        # If path points to localhost/127.0.0.1 or a stale ngrok URL for local media, rewrite to active BACKEND_URL
         if "localhost" in path or "127.0.0.1" in path:
             return re.sub(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?", base, path)
+        if "ngrok" in path and any(seg in path for seg in ("/uploads/", "/media/", "/assets/", "/static/")):
+            path = re.sub(r"^https?://[^/]+", "", path)
         if path.startswith("http://") or path.startswith("https://"):
             return path
         clean_path = path if path.startswith("/") else f"/{path}"
