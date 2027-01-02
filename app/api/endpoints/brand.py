@@ -182,6 +182,10 @@ async def list_my_brand_kits(
     """
     owner_id = str(current_user.get("workspace_owner_id") or current_user["id"])
     brands = await get_brand_kits_by_owner(db, owner_id)
+    if current_user.get("is_team_member"):
+        allowed_ids = set(str(x) for x in (current_user.get("allowed_brand_kit_ids") or []) if x)
+        if allowed_ids:
+            brands = [b for b in brands if str(b.get("id") or b.get("_id") or "") in allowed_ids]
     brands = [_normalize_brand_media(b) for b in brands]
     return {
         "success": True,
@@ -199,7 +203,16 @@ async def get_my_brand_kit(
     Retrieves the Brand Kit for the authenticated user.
     """
     owner_id = str(current_user.get("workspace_owner_id") or current_user["id"])
-    brand = await get_brand_kit_by_owner(db, owner_id)
+    if current_user.get("is_team_member"):
+        allowed_ids = set(str(x) for x in (current_user.get("allowed_brand_kit_ids") or []) if x)
+        if allowed_ids:
+            all_brands = await get_brand_kits_by_owner(db, owner_id)
+            filtered = [b for b in all_brands if str(b.get("id") or b.get("_id") or "") in allowed_ids]
+            brand = filtered[0] if filtered else None
+        else:
+            brand = await get_brand_kit_by_owner(db, owner_id)
+    else:
+        brand = await get_brand_kit_by_owner(db, owner_id)
     brand = _normalize_brand_media(brand)
     return {
         "success": True,

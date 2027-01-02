@@ -107,6 +107,7 @@ class TeamService:
                 "used_credits": used,
                 "remaining_credits": rem,
                 "can_publish": bool(d.get("can_publish", False)),
+                "allowed_brand_kit_ids": [str(x) for x in (d.get("allowed_brand_kit_ids") or []) if x],
                 "created_at": d.get("created_at").isoformat() if d.get("created_at") else None,
             })
 
@@ -124,6 +125,7 @@ class TeamService:
         name: str,
         allocated_credits: int,
         can_publish: bool = False,
+        allowed_brand_kit_ids: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         norm_phone = normalize_phone_10(phone)
         if len(norm_phone) != 10:
@@ -209,6 +211,7 @@ class TeamService:
             "allocated_credits": int(allocated_credits),
             "used_credits": 0,
             "can_publish": bool(can_publish),
+            "allowed_brand_kit_ids": [str(x) for x in (allowed_brand_kit_ids or []) if x],
             "created_at": now,
             "updated_at": now,
         }
@@ -238,6 +241,7 @@ class TeamService:
             "used_credits": 0,
             "remaining_credits": min(int(allocated_credits), owner_credits),
             "can_publish": bool(can_publish),
+            "allowed_brand_kit_ids": [str(x) for x in (allowed_brand_kit_ids or []) if x],
         }
 
     @staticmethod
@@ -367,6 +371,7 @@ class TeamService:
         add_credits: Optional[int] = None,
         member_status: Optional[str] = None,
         can_publish: Optional[bool] = None,
+        allowed_brand_kit_ids: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         if not ObjectId.is_valid(member_id):
             raise HTTPException(status_code=400, detail="Invalid member ID")
@@ -418,6 +423,8 @@ class TeamService:
 
         if can_publish is not None:
             updates["can_publish"] = bool(can_publish)
+        if allowed_brand_kit_ids is not None:
+            updates["allowed_brand_kit_ids"] = [str(x) for x in allowed_brand_kit_ids if x]
 
         await db["team_members"].update_one({"_id": doc["_id"]}, {"$set": updates})
         updated = await db["team_members"].find_one({"_id": doc["_id"]})
@@ -453,6 +460,7 @@ class TeamService:
             "used_credits": used,
             "remaining_credits": min(max(0, alloc - used), owner_credits),
             "can_publish": bool(updated.get("can_publish", False)),
+            "allowed_brand_kit_ids": [str(x) for x in (updated.get("allowed_brand_kit_ids") or []) if x],
         }
 
     @staticmethod

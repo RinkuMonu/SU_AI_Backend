@@ -231,6 +231,7 @@ async def get_current_user(
         "is_team_member": is_team_member,
         "team_role": membership.get("role", "employee") if membership else "owner",
         "can_publish": bool(membership.get("can_publish", False)) if membership else True,
+        "allowed_brand_kit_ids": [str(x) for x in (membership.get("allowed_brand_kit_ids") or []) if x] if membership else None,
         "team_allocated_credits": int(membership.get("allocated_credits") or 0) if membership else 0,
         "team_used_credits": int(membership.get("used_credits") or 0) if membership else 0,
         "name": user_doc.get("name") or user_doc.get("fullName", "Unknown"),

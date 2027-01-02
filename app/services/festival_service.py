@@ -404,18 +404,50 @@ async def generate_festival_post_via_create_post(
         aspect_ratio="1:1",
     )
 
-    hashtags = generated.get("hashtags") or [f"#{fest_name.replace(' ', '')}", "#Celebration"]
+    raw_headline = str(generated.get("headline") or "").strip()
+    raw_caption = str(generated.get("caption") or "").strip()
+    raw_cta = str(generated.get("cta") or "").strip()
+    raw_tags = generated.get("hashtags") or []
+
+    def _is_leaked_prompt(txt: str) -> bool:
+        low = txt.lower()
+        return (
+            not txt
+            or "critical:" in low
+            or "strictly and exclusively" in low
+            or "do not mention" in low
+            or "crafted to stand out." in low
+        )
+
+    clean_tag = "#" + "".join(ch for ch in fest_name if ch.isalnum())
+    biz_tag = "#" + "".join(ch for ch in biz_name if ch.isalnum())
+    final_headline = (
+        f"Happy {fest_name} from {biz_name}!"
+        if _is_leaked_prompt(raw_headline)
+        else raw_headline
+    )
+    final_caption = (
+        f"Wishing you a joyful and prosperous {fest_name}! ✨ Celebrate this special occasion with {biz_name} and explore our festive specials today."
+        if _is_leaked_prompt(raw_caption)
+        else raw_caption
+    )
+    final_cta = raw_cta or f"Celebrate {fest_name} with {biz_name}!"
+    if not raw_tags or raw_tags == ["#trending", "#creative", "#quality"]:
+        hashtags = [t for t in (clean_tag, biz_tag, "#FestiveVibes", "#Celebration") if len(t) > 1]
+    else:
+        hashtags = raw_tags
+
     return {
         "id": "post_1",
         "type": "post",
         "platform": "instagram",
         "scheduled_date": fest_date,
         "content": {
-            "title": generated.get("headline") or f"Happy {fest_name}!",
-            "headline": generated.get("headline") or f"Happy {fest_name}!",
-            "caption": generated.get("caption") or "",
+            "title": final_headline,
+            "headline": final_headline,
+            "caption": final_caption,
             "hashtags": hashtags,
-            "cta": generated.get("cta") or "",
+            "cta": final_cta,
             "image_url": generated.get("image_url") or generated.get("media_url") or get_festival_image_url(fest_name),
             "image_prompt": generated.get("image_prompt") or f"Photorealistic {fest_name} celebration scene, no text",
         },

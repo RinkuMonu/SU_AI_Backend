@@ -550,8 +550,13 @@ async def publish_content(campaign_id: str, payload: dict = Body(default={}), cu
             tag_str = " ".join([h if str(h).startswith("#") else f"#{h}" for h in hashtags])
         else:
             tag_str = str(hashtags or "")
-        caption_text = c.get("caption") or c.get("body") or ""
-        full_caption = f"{caption_text}\n\n{tag_str}".strip() if tag_str else caption_text.strip()
+        headline_text = str(c.get("headline") or c.get("title") or "").strip()
+        caption_text = str(c.get("caption") or c.get("body") or "").strip()
+        if headline_text and not caption_text.lower().startswith(headline_text.lower()):
+            combined_caption = f"{headline_text}\n\n{caption_text}".strip() if caption_text else headline_text
+        else:
+            combined_caption = caption_text or headline_text
+        full_caption = f"{combined_caption}\n\n{tag_str}".strip() if tag_str else combined_caption
 
         insert_res = await db["contents"].insert_one({
             "user_id": owner_id,
@@ -560,8 +565,8 @@ async def publish_content(campaign_id: str, payload: dict = Body(default={}), cu
             "type": asset_type,
             "content_type": asset_type,
             "platform": platforms[0],
-            "title": c.get("title") or c.get("headline") or f"{campaign.get('festival_name')} Post",
-            "caption": caption_text,
+            "title": headline_text or f"{campaign.get('festival_name')} Post",
+            "caption": combined_caption,
             "media_url": c.get("video_url") or c.get("image_url"),
             "image_url": c.get("image_url"),
             "video_url": c.get("video_url"),

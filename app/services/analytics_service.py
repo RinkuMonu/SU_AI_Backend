@@ -113,6 +113,9 @@ class AnalyticsService:
             legacy_photoshoots,
             studio_sessions,
             avatar_tryon_images,
+            ai_avatar_count,
+            tryon_count,
+            ppt_count,
             ai_gen_captions,
             content_captions,
             product_count,
@@ -160,6 +163,30 @@ class AnalyticsService:
                 {
                     "user_id": user_id,
                     "image_type": {"$in": ["virtual_tryon", "ai_avatar"]},
+                    "created_at": {"$gte": start_date},
+                },
+            ),
+            self._count(
+                "photoshoot_images",
+                {
+                    "user_id": user_id,
+                    "image_type": "ai_avatar",
+                    "created_at": {"$gte": start_date},
+                },
+            ),
+            self._count(
+                "photoshoot_images",
+                {
+                    "user_id": user_id,
+                    "image_type": "virtual_tryon",
+                    "created_at": {"$gte": start_date},
+                },
+            ),
+            self._count(
+                "credit_transactions",
+                {
+                    "user_id": user_id,
+                    "action": {"$in": ["ppt_maker", "ai_ppt", "ppt"]},
                     "created_at": {"$gte": start_date},
                 },
             ),
@@ -230,11 +257,21 @@ class AnalyticsService:
             posts, reels, total_generations, product_count, calendar_count, range_param,
         )
 
-        # ── Recommendation ───────────────────────────────────────────
+        # ── Recommendation & Top Used Tool ───────────────────────────
         recommendation = self._recommendation(
             posts, reels, images, photoshoots, captions,
             product_count,
         )
+
+        tool_candidates = [
+            {"key": "ai_post", "label": "Open AI Post", "route": "/ai-post", "count": posts},
+            {"key": "ai_reel", "label": "Create Reel", "route": "/create/reel", "count": reels},
+            {"key": "ai_avatar", "label": "Open AI Avatar", "route": "/ai-photoshoot/avatar", "count": ai_avatar_count},
+            {"key": "virtual_tryon", "label": "Open Virtual Try-On", "route": "/ai-photoshoot/product", "count": tryon_count},
+            {"key": "ppt_maker", "label": "Open PPT Maker", "route": "/ppt-maker", "count": ppt_count},
+            {"key": "ai_content", "label": "Open AI Content", "route": "/content", "count": ai_gen_captions},
+        ]
+        top_tool = max(tool_candidates, key=lambda t: t["count"])
 
         return {
             "range": range_param,
@@ -249,6 +286,7 @@ class AnalyticsService:
             "external": external,
             "marketing_score": marketing_score,
             "recommendation": recommendation,
+            "top_tool": top_tool,
         }
 
     # ------------------------------------------------------------------
