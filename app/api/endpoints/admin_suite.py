@@ -2485,6 +2485,9 @@ async def admin_get_photoshoot(
             models_by_id[str(m.get("id"))] = m
 
         sessions = await db["photoshoot_sessions"].find({}).sort("created_at", -1).to_list(length=200)
+        studio_images = await db["photoshoot_images"].find(
+            {"image_type": {"$in": ["virtual_tryon", "ai_avatar"]}}
+        ).sort("created_at", -1).to_list(length=300)
         users_docs = await db["users"].find(
             {}, {"email": 1, "name": 1, "full_name": 1, "business_name": 1, "avatar": 1}
         ).to_list(length=5000)
@@ -2500,6 +2503,17 @@ async def admin_get_photoshoot(
                 return u
             return f"{base_url}{u if u.startswith('/') else '/' + u}"
 
+        def _parse_dt(dt_raw: Any) -> datetime:
+            if isinstance(dt_raw, datetime):
+                return dt_raw.replace(tzinfo=timezone.utc) if dt_raw.tzinfo is None else dt_raw
+            if isinstance(dt_raw, str):
+                try:
+                    parsed = datetime.fromisoformat(dt_raw.replace("Z", "+00:00"))
+                    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+                except ValueError:
+                    return now
+            return now
+
         def _map_status(raw: Any) -> str:
             s = str(raw or "").lower()
             if s in ("completed", "done", "success", "ready"):
@@ -2508,20 +2522,81 @@ async def admin_get_photoshoot(
                 return "Processing"
             return "Pending Review"
 
-        items: List[Dict[str, Any]] = []
+        merged_records: List[tuple[float, Dict[str, Any]]] = []
+        seen_ids: set[str] = set()
         default_img = "https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=400&auto=format&fit=crop&q=80"
+
+        for img_doc in studio_images:
+            dt = _parse_dt(img_doc.get("created_at"))
+            rec_id = str(img_doc.get("image_id") or img_doc.get("_id") or "")
+            if not rec_id or rec_id in seen_ids:
+                continue
+            seen_ids.add(rec_id)
+
+            uid = str(img_doc.get("user_id") or "")
+            user_doc = users_by_id.get(uid) or {}
+            user_name = str(user_doc.get("full_name") or user_doc.get("name") or "Active User")
+            business_name = str(user_doc.get("business_name") or f"{user_name} Studio")
+            is_tryon = str(img_doc.get("image_type") or "") == "virtual_tryon"
+
+            raw_out = img_doc.get("url") or img_doc.get("public_url")
+            if isinstance(raw_out, str) and "ngrok" in raw_out and "/uploads/" in raw_out:
+                raw_out = "/uploads/" + raw_out.split("/uploads/", 1)[1]
+            out_img = _abs_url(raw_out, default_img)
+            raw_person = img_doc.get("person_image_url")
+            raw_garment = img_doc.get("garment_image_url") or img_doc.get("original_image_url")
+            person_img = _abs_url(raw_person, "") if raw_person else None
+            garment_img = _abs_url(raw_garment, "") if raw_garment else None
+            raw_img = garment_img or person_img or out_img
+            style_label = str(
+                img_doc.get("style_applied")
+                or ("Apparel Try-On" if is_tryon else "Custom AI Avatar")
+            )
+            title_label = str(
+                img_doc.get("title")
+                or style_label
+                or ("Virtual Try-On" if is_tryon else "AI Avatar Portrait")
+            )
+
+            merged_records.append(
+                (
+                    dt.timestamp(),
+                    {
+                        "id": rec_id,
+                        "businessName": business_name,
+                        "userName": user_name,
+                        "userAvatar": str(
+                            user_doc.get("avatar")
+                            or f"https://ui-avatars.com/api/?name={user_name.replace(' ', '+')}&background=7d36fa&color=fff"
+                        ),
+                        "productName": title_label,
+                        "productCategory": "Virtual Try-On" if is_tryon else "AI Avatar",
+                        "productRawImage": raw_img,
+                        "personImage": person_img,
+                        "garmentImage": garment_img,
+                        "photoshootType": "virtual_tryon" if is_tryon else "ai_avatar",
+                        "selectedModelId": "virtual_tryon_studio" if is_tryon else "ai_avatar_studio",
+                        "selectedModelName": "Virtual Try-On Studio" if is_tryon else "AI Avatar Studio",
+                        "selectedModelAvatar": out_img,
+                        "modelPoseOrBackdrop": style_label,
+                        "lightingOrEnvironment": "AI Studio Render",
+                        "aspectRatio": str(img_doc.get("aspect_ratio") or ("3:4 Portrait" if is_tryon else "1:1 Square")),
+                        "resolution": "HD Studio",
+                        "promptDirectives": style_label,
+                        "renderedOutputImage": out_img,
+                        "status": _map_status(img_doc.get("status") or "completed"),
+                        "createdAt": dt.strftime("%d %b %Y, %I:%M %p"),
+                        "creditsUsed": int(img_doc.get("credits_used") or 1),
+                    },
+                )
+            )
+
         for idx, s in enumerate(sessions):
-            dt_raw = s.get("created_at")
-            if isinstance(dt_raw, datetime):
-                dt = dt_raw.replace(tzinfo=timezone.utc) if dt_raw.tzinfo is None else dt_raw
-            elif isinstance(dt_raw, str):
-                try:
-                    parsed = datetime.fromisoformat(dt_raw.replace("Z", "+00:00"))
-                    dt = parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
-                except ValueError:
-                    dt = now
-            else:
-                dt = now
+            dt = _parse_dt(s.get("created_at"))
+            rec_id = str(s.get("session_id") or s.get("_id") or f"PS-{idx + 1}")
+            if rec_id in seen_ids:
+                continue
+            seen_ids.add(rec_id)
 
             uid = str(s.get("user_id") or "")
             user_doc = users_by_id.get(uid) or {}
@@ -2537,38 +2612,45 @@ async def admin_get_photoshoot(
             out_img = _abs_url(gen_imgs[0].get("url") if gen_imgs and isinstance(gen_imgs[0], dict) else "", raw_img)
 
             styles = s.get("selected_styles") or []
-            style_label = ", ".join(str(x) for x in styles) if styles else ("Studio Portrait" if is_avatar else "Clean Commercial Backdrop")
+            style_label = ", ".join(str(x) for x in styles) if styles else ("Studio Portrait" if is_avatar else "Virtual Try-On Look")
 
-            items.append(
-                {
-                    "id": str(s.get("session_id") or s.get("_id") or f"PS-{idx + 1}"),
-                    "businessName": business_name,
-                    "userName": user_name,
-                    "userAvatar": str(user_doc.get("avatar") or f"https://ui-avatars.com/api/?name={user_name.replace(' ', '+')}&background=7d36fa&color=fff"),
-                    "productName": str(s.get("title") or s.get("product_type") or "Commercial Photoshoot"),
-                    "productCategory": str(s.get("product_category") or "General"),
-                    "productRawImage": raw_img,
-                    "photoshootType": "avatar" if is_avatar else "product",
-                    "selectedModelId": model_id,
-                    "selectedModelName": str(model_info.get("name") or ("Studio Minimalist" if not is_avatar else "Priya (Mumbai)")),
-                    "selectedModelAvatar": str(model_info.get("avatarImg") or default_img),
-                    "modelPoseOrBackdrop": style_label,
-                    "lightingOrEnvironment": "Studio Softbox",
-                    "aspectRatio": "3:4 Portrait" if is_avatar else "1:1 Square",
-                    "resolution": "4K Ultra HD",
-                    "promptDirectives": str(s.get("custom_prompt") or s.get("prepared_prompt") or "Commercial studio lighting, sharp focus"),
-                    "renderedOutputImage": out_img,
-                    "status": _map_status(s.get("status")),
-                    "createdAt": dt.strftime("%d %b %Y, %I:%M %p"),
-                    "creditsUsed": 25 if is_avatar else 15,
-                }
+            merged_records.append(
+                (
+                    dt.timestamp(),
+                    {
+                        "id": rec_id,
+                        "businessName": business_name,
+                        "userName": user_name,
+                        "userAvatar": str(user_doc.get("avatar") or f"https://ui-avatars.com/api/?name={user_name.replace(' ', '+')}&background=7d36fa&color=fff"),
+                        "productName": str(s.get("title") or s.get("product_type") or ("AI Avatar Session" if is_avatar else "Virtual Try-On Session")),
+                        "productCategory": str(s.get("product_category") or ("AI Avatar" if is_avatar else "Virtual Try-On")),
+                        "productRawImage": raw_img,
+                        "photoshootType": "ai_avatar" if is_avatar else "virtual_tryon",
+                        "selectedModelId": model_id,
+                        "selectedModelName": str(model_info.get("name") or ("Priya (Mumbai)" if is_avatar else "Virtual Try-On Studio")),
+                        "selectedModelAvatar": str(model_info.get("avatarImg") or default_img),
+                        "modelPoseOrBackdrop": style_label,
+                        "lightingOrEnvironment": "Studio Softbox",
+                        "aspectRatio": "3:4 Portrait" if is_avatar else "1:1 Square",
+                        "resolution": "4K Ultra HD",
+                        "promptDirectives": str(s.get("custom_prompt") or s.get("prepared_prompt") or "Commercial studio lighting, sharp focus"),
+                        "renderedOutputImage": out_img,
+                        "status": _map_status(s.get("status")),
+                        "createdAt": dt.strftime("%d %b %Y, %I:%M %p"),
+                        "creditsUsed": 25 if is_avatar else 15,
+                    },
+                )
             )
+
+        merged_records.sort(key=lambda pair: pair[0], reverse=True)
+        items: List[Dict[str, Any]] = [pair[1] for pair in merged_records]
 
         all_businesses = sorted({x["businessName"] for x in items})
         stats = {
             "totalSessions": len(items),
-            "avatarCount": sum(1 for x in items if x["photoshootType"] == "avatar"),
-            "productCount": sum(1 for x in items if x["photoshootType"] == "product"),
+            "avatarCount": sum(1 for x in items if x["photoshootType"] == "ai_avatar"),
+            "tryonCount": sum(1 for x in items if x["photoshootType"] == "virtual_tryon"),
+            "productCount": sum(1 for x in items if x["photoshootType"] == "virtual_tryon"),
             "completedCount": sum(1 for x in items if x["status"] == "Completed"),
         }
 
@@ -2576,7 +2658,12 @@ async def admin_get_photoshoot(
 
     filtered = items
     if photoshoot_type and photoshoot_type != "all":
-        filtered = [x for x in filtered if x["photoshootType"] == photoshoot_type]
+        norm_type = (
+            "ai_avatar"
+            if photoshoot_type in ("avatar", "ai_avatar")
+            else ("virtual_tryon" if photoshoot_type in ("product", "tryon", "try_on", "virtual_tryon") else photoshoot_type)
+        )
+        filtered = [x for x in filtered if x["photoshootType"] == norm_type]
     if business and business != "All":
         filtered = [x for x in filtered if x["businessName"] == business]
     if status and status != "All":
@@ -2648,7 +2735,21 @@ async def admin_update_photoshoot_session(
 
     res = await db["photoshoot_sessions"].update_one(query, {"$set": update_fields})
     if res.matched_count == 0:
-        raise HTTPException(status_code=404, detail="Photoshoot session not found")
+        img_update: Dict[str, Any] = {"updated_at": datetime.now(timezone.utc)}
+        if body.get("productName") is not None:
+            img_update["title"] = str(body["productName"])
+        if body.get("status") is not None:
+            st = str(body["status"]).lower()
+            img_update["status"] = "completed" if "complet" in st else ("processing" if "process" in st else "pending")
+        if body.get("promptDirectives") is not None:
+            img_update["style_applied"] = str(body["promptDirectives"])
+        img_or: List[Dict[str, Any]] = [{"image_id": session_id}, {"session_id": session_id}]
+        if ObjectId.is_valid(session_id):
+            img_or.append({"_id": ObjectId(session_id)})
+        img_res = await db["photoshoot_images"].update_one({"$or": img_or}, {"$set": img_update})
+        if img_res.matched_count == 0:
+            raise HTTPException(status_code=404, detail="Photoshoot session not found")
+    _clear_admin_cache("photoshoot_full")
     return {"success": True}
 
 
@@ -2664,7 +2765,13 @@ async def admin_delete_photoshoot_session(
 
     res = await db["photoshoot_sessions"].delete_one(query)
     if res.deleted_count == 0:
-        raise HTTPException(status_code=404, detail="Photoshoot session not found")
+        img_or: List[Dict[str, Any]] = [{"image_id": id}, {"session_id": id}]
+        if ObjectId.is_valid(id):
+            img_or.append({"_id": ObjectId(id)})
+        img_res = await db["photoshoot_images"].delete_one({"$or": img_or})
+        if img_res.deleted_count == 0:
+            raise HTTPException(status_code=404, detail="Photoshoot session not found")
+    _clear_admin_cache("photoshoot_full")
     return {"success": True}
 
 
@@ -2689,6 +2796,7 @@ async def admin_update_photoshoot_model(
     if not updated:
         raise HTTPException(status_code=404, detail="Model not found")
     updated.pop("_id", None)
+    _clear_admin_cache("photoshoot_full")
     return {"success": True, "model": updated}
 
 
