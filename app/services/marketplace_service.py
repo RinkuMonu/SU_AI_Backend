@@ -1930,9 +1930,16 @@ class MarketplaceService:
             logger.warning("Data integrity: missing business profile for hiring_request %s (business_id=%s, hirer_id=%s)", hr_id, biz_id, hirer_id)
             resolved_biz_name = "Unavailable Business"
 
+        owner_uid = cls._extract_business_owner_id(biz_raw) if biz_raw else hirer_id
+        owner_avatar = None
+        if owner_uid and ObjectId.is_valid(owner_uid):
+            owner_user = await db["users"].find_one({"_id": ObjectId(owner_uid)}, {"profile_image": 1, "profileImageUrl": 1, "avatar": 1})
+            if owner_user:
+                owner_avatar = owner_user.get("profile_image") or owner_user.get("profileImageUrl") or owner_user.get("avatar")
+
         biz_info = {
             "id": str(biz_raw["_id"]) if biz_raw else biz_id,
-            "owner_id": cls._extract_business_owner_id(biz_raw) if biz_raw else hirer_id,
+            "owner_id": owner_uid,
             "business_name": resolved_biz_name,
             "category": normalize_business_category(
                 (kit.get("business_category") if kit else None)
@@ -1944,7 +1951,9 @@ class MarketplaceService:
                 (kit.get("logo_url") if kit else None)
                 or (biz_raw.get("logo_url") if biz_raw else None)
                 or (biz_raw.get("logo") if biz_raw else None)
+                or (biz_raw.get("profile_image") if biz_raw else None)
                 or hr_doc.get("business_logo")
+                or owner_avatar
             ),
             "location": (
                 (biz_raw.get("location") if biz_raw else None)
@@ -2031,11 +2040,16 @@ class MarketplaceService:
             "hirer_name": hr_doc.get("hirer_name") or biz_info["business_name"],
             "hirer_email": hr_doc.get("hirer_email") or "",
             "business_name": biz_info["business_name"],
+            "business_logo": biz_info["logo_url"],
+            "business_category": biz_info["category"],
+            "business_location": biz_info["location"],
+            "business_verified": biz_info["is_verified"],
             "business": biz_info,
             "influencer_id": str(hr_doc.get("influencer_id") or inf_uid),
             "influencer_user_id": inf_info["user_id"],
             "influencer_name": inf_info["full_name"],
             "influencer_username": inf_info["username"],
+            "influencer_avatar": inf_info["profile_image"],
             "influencer": inf_info,
             "campaign_id": hr_doc.get("campaign_id"),
             "campaign_title": hr_doc.get("campaign_title") or hr_doc.get("campaign_name") or "",
