@@ -431,7 +431,7 @@ def build_minirag_context(command: str, credits_info: Dict[str, Any]) -> str:
     else:
         lines.append(
             "Key Tool Credit Costs: AI Post=20 credits, AI Reel=40 credits, AI Content/Caption=3 credits, "
-            "Festival Engine=3 credits, AI Calendar=5 credits, Website Builder=2 credits."
+            "Festival Engine=3 credits, AI Calendar=5 credits, Website Builder=15 credits."
         )
     return "\n".join(lines)
 
@@ -622,7 +622,7 @@ async def try_tier1_instant_response(
             f"- **AI Content / Caption / PPT:** {FEATURE_PRICING.get('ai_content', 3)} Credits\n"
             f"- **Festival Engine:** {FEATURE_PRICING.get('indian_festival_engine', 3)} Credits\n"
             f"- **AI Calendar:** {FEATURE_PRICING.get('social_media_calendar', 5)} Credits\n"
-            f"- **Website Builder:** {FEATURE_PRICING.get('website_builder', 2)} Credits"
+            f"- **Website Builder:** {FEATURE_PRICING.get('website_builder', 15)} Credits"
         )
         return {
             "success": True,

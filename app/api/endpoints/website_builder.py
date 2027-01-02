@@ -311,7 +311,8 @@ async def session_message(
         # ---------------------------------------------
 
         else:
-            await CreditService.check_credits(db, user_id, "website_builder")
+            if action not in ("upload_logo", "remove_logo"):
+                await CreditService.check_credits(db, user_id, "website_builder")
             previous_session = await WebsiteBuilderService.get_session(
                 session_id,
                 user_id
@@ -350,7 +351,8 @@ async def session_message(
                 )
                 updated_version = getattr(updated_site, "version", None)
                 generated_or_revised_site = bool(
-                    updated_site
+                    action not in ("upload_logo", "remove_logo")
+                    and updated_site
                     and (
                         str(session.website_project_id) != previous_project_id
                         or updated_version != previous_version
@@ -426,9 +428,6 @@ async def session_message(
 # ---------------------------------------------------------
 # REVISE WEBSITE
 # ---------------------------------------------------------
-
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=str(e))
 
 
 # ---------------------------------------------------------------------------

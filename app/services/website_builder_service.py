@@ -1134,6 +1134,11 @@ Return ONLY valid JSON:
         data = data or {}
         action = data.get("action")
 
+        incoming_logo = data.get("base64") or data.get("logo") or data.get("logoUrl")
+        if incoming_logo and action not in ("remove_logo", "generate_logo", "monogram_logo", "skip_logo"):
+            session.collected_data["Logo"] = incoming_logo
+            session.collected_data["logo_status"] = "uploaded"
+
         session_lang = getattr(session, "language", None) or "en"
         base_lang = session_lang if (session_lang != "en" and (not language or str(language).lower() in ("english", "en"))) else (language or session_lang)
         lang = WebsiteBuilderService.detect_language_mode(
@@ -1228,22 +1233,81 @@ Return ONLY valid JSON:
             logo_base64 = data.get("base64") or data.get("logo") or data.get("logoUrl")
             WebsiteBuilderService.add_user_message(session, message or "I uploaded my logo")
             b_name_local = session.collected_data.get("Business Name", "Brand")
+            current_step_name = session.collected_data.get("onboarding_step", "business_details")
 
             if logo_base64:
                 session.collected_data["Logo"] = logo_base64
                 session.collected_data["logo_status"] = "uploaded"
-                session.collected_data["onboarding_step"] = "confirmation"
-                session.current_step = 7
 
-                ack_msg = (
-                    f"Your logo for {b_name_local} has been uploaded successfully!"
-                    if lang == "en" else
-                    f"Aapki dukaan '{b_name_local}' ka logo upload ho gaya hai!"
-                    if lang == "hinglish" else
-                    f"आपकी दुकान '{b_name_local}' का लोगो सफलतापूर्वक अपलोड हो गया है!"
-                )
-                await WebsiteBuilderService.reply(session, ack_msg)
-                await WebsiteBuilderService.show_confirmation_summary(session)
+                target_proj_id = session.website_project_id or data.get("siteId") or data.get("site_id")
+                if target_proj_id and ObjectId.is_valid(str(target_proj_id)):
+                    p_coll = await WebsiteBuilderService.get_project_collection()
+                    existing_proj = await p_coll.find_one({
+                        "_id": ObjectId(str(target_proj_id)),
+                        "user_id": user_id,
+                    })
+                    if existing_proj:
+                        session.website_project_id = str(existing_proj["_id"])
+                        updated_pages = existing_proj.get("pages") or []
+                        updated_wd = dict(existing_proj.get("website_data") or {})
+                        wd_pages = updated_wd.get("pages") or updated_pages
+
+                        for page_list in (updated_pages, wd_pages):
+                            if isinstance(page_list, list):
+                                for pg in page_list:
+                                    if isinstance(pg, dict) and isinstance(pg.get("sections"), list):
+                                        for sec in pg["sections"]:
+                                            if isinstance(sec, dict) and sec.get("type") in ("navbar", "footer"):
+                                                sec["logo"] = logo_base64
+
+                        updated_wd["logo"] = logo_base64
+                        updated_wd["pages"] = wd_pages
+
+                        await p_coll.update_one(
+                            {"_id": ObjectId(str(target_proj_id)), "user_id": user_id},
+                            {
+                                "$set": {
+                                    "logo": logo_base64,
+                                    "pages": updated_pages,
+                                    "website_data": updated_wd,
+                                    "updated_at": datetime.now(timezone.utc),
+                                },
+                                "$inc": {"version": 1},
+                            },
+                        )
+
+                    session.collected_data["onboarding_step"] = "generated"
+                    session.current_step = 8
+                    ack_live = (
+                        f"Your logo for {b_name_local} has been uploaded and automatically applied to your website header & footer!"
+                        if lang == "en" else
+                        f"Aapki dukaan '{b_name_local}' ka logo upload hokar website ke header aur footer me apne aap set ho gaya hai!"
+                        if lang == "hinglish" else
+                        f"आपकी दुकान '{b_name_local}' का लोगो अपलोड होकर वेबसाइट के हेडर और फुटर में अपने आप सेट हो गया है!"
+                    )
+                    await WebsiteBuilderService.reply(session, ack_live)
+                elif current_step_name in ("logo_check", "confirmation") or int(getattr(session, "current_step", 1) or 1) >= 6:
+                    session.collected_data["onboarding_step"] = "confirmation"
+                    session.current_step = 7
+
+                    ack_msg = (
+                        f"Your logo for {b_name_local} has been uploaded successfully!"
+                        if lang == "en" else
+                        f"Aapki dukaan '{b_name_local}' ka logo upload ho gaya hai!"
+                        if lang == "hinglish" else
+                        f"आपकी दुकान '{b_name_local}' का लोगो सफलतापूर्वक अपलोड हो गया है!"
+                    )
+                    await WebsiteBuilderService.reply(session, ack_msg)
+                    await WebsiteBuilderService.show_confirmation_summary(session)
+                else:
+                    ack_early = (
+                        f"Great! Your logo has been attached and will automatically be placed on your {b_name_local} website once generated."
+                        if lang == "en" else
+                        "Bahut badhiya! Aapka logo save ho gaya hai aur website generate hote hi apne aap header aur footer me set ho jayega."
+                        if lang == "hinglish" else
+                        "बहुत बढ़िया! आपका लोगो सेव हो गया है और वेबसाइट बनते ही अपने आप हेडर और फुटर में लग जाएगा।"
+                    )
+                    await WebsiteBuilderService.reply(session, ack_early)
             else:
                 session.collected_data["onboarding_step"] = "logo_check"
                 session.current_step = 6
@@ -1263,6 +1327,16 @@ Return ONLY valid JSON:
             return type("Result", (), {
                 "message": session.messages[-1]["content"],
                 "quick_actions": session.messages[-1].get("options", []),
+                "session": session
+            })
+
+        if action == "remove_logo":
+            session.collected_data.pop("Logo", None)
+            session.collected_data.pop("logo_status", None)
+            await WebsiteBuilderService.save_session(session)
+            return type("Result", (), {
+                "message": session.messages[-1]["content"] if session.messages else "Custom logo removed.",
+                "quick_actions": [],
                 "session": session
             })
 
@@ -3121,7 +3195,15 @@ Rules:
                     "updated_state": current_state
                 }
 
-        if target_theme.get("primary") and theme_modified:
+        has_uploaded_logo = (
+            session.collected_data.get("logo_status") == "uploaded"
+            or (
+                isinstance(current_state.get("logo"), str)
+                and current_state["logo"].startswith("data:image/")
+                and not current_state["logo"].startswith("data:image/svg+xml")
+            )
+        )
+        if target_theme.get("primary") and theme_modified and not has_uploaded_logo:
             new_theme_logo = WebsiteBuilderService.generate_dynamic_logo(b_name, category, target_theme["primary"])
             current_state["logo"] = new_theme_logo
             session.collected_data["Logo"] = new_theme_logo
