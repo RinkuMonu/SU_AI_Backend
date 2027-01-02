@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
@@ -15,6 +15,7 @@ class AddTeamMemberRequest(BaseModel):
     name: str = Field(default="Employee", max_length=80)
     allocated_credits: int = Field(..., ge=0, le=1000000)
     can_publish: bool = False
+    allowed_brand_kit_ids: Optional[List[str]] = None
 
 
 class UpdateTeamMemberRequest(BaseModel):
@@ -22,6 +23,7 @@ class UpdateTeamMemberRequest(BaseModel):
     add_credits: Optional[int] = Field(default=None, ge=1, le=1000000)
     status: Optional[str] = None
     can_publish: Optional[bool] = None
+    allowed_brand_kit_ids: Optional[List[str]] = None
 
 
 class RespondInviteRequest(BaseModel):
@@ -72,6 +74,7 @@ async def get_my_workspace(
             "can_manage_billing": False,
             "can_manage_team": False,
             "can_publish": bool(current_user.get("can_publish", False)),
+            "allowed_brand_kit_ids": current_user.get("allowed_brand_kit_ids") or [],
             "allocated_credits": alloc,
             "used_credits": used,
             "remaining_credits": rem,
@@ -157,6 +160,7 @@ async def add_team_member(
         name=payload.name,
         allocated_credits=payload.allocated_credits,
         can_publish=payload.can_publish,
+        allowed_brand_kit_ids=payload.allowed_brand_kit_ids,
     )
     return {"success": True, "member": member}
 
@@ -177,6 +181,7 @@ async def update_team_member(
         add_credits=payload.add_credits,
         member_status=payload.status,
         can_publish=payload.can_publish,
+        allowed_brand_kit_ids=payload.allowed_brand_kit_ids,
     )
     return {"success": True, "member": member}
 
