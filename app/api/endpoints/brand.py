@@ -25,6 +25,7 @@ from app.services.brand_service import (
 )
 from app.services.website_analysis_service import WebsiteAnalysisService
 
+from app.core.config import settings
 from app.core.security import get_current_user, require_businessman, CurrentUser
 from app.core.database import get_database
 from app.services.credit_service import CreditService
@@ -157,6 +158,19 @@ async def create_or_save_brand(
     }
 
 
+def _normalize_brand_media(brand: dict | None) -> dict | None:
+    if not isinstance(brand, dict):
+        return brand
+    if isinstance(brand.get("logo_url"), str) and brand["logo_url"]:
+        brand["logo_url"] = settings.get_public_url(brand["logo_url"])
+    if isinstance(brand.get("product_images"), list):
+        brand["product_images"] = [
+            settings.get_public_url(u) if isinstance(u, str) and u else u
+            for u in brand["product_images"]
+        ]
+    return brand
+
+
 @router.get("/list", operation_id="brand_list_my_kits")
 @router.get("/all", operation_id="brand_all_my_kits")
 async def list_my_brand_kits(
@@ -168,6 +182,7 @@ async def list_my_brand_kits(
     """
     owner_id = str(current_user.get("workspace_owner_id") or current_user["id"])
     brands = await get_brand_kits_by_owner(db, owner_id)
+    brands = [_normalize_brand_media(b) for b in brands]
     return {
         "success": True,
         "message": "Brand Kits fetched successfully",
@@ -185,6 +200,7 @@ async def get_my_brand_kit(
     """
     owner_id = str(current_user.get("workspace_owner_id") or current_user["id"])
     brand = await get_brand_kit_by_owner(db, owner_id)
+    brand = _normalize_brand_media(brand)
     return {
         "success": True,
         "message": "Brand Kit fetched successfully",

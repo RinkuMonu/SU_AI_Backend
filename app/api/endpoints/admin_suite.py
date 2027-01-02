@@ -2499,6 +2499,8 @@ async def admin_get_photoshoot(
                 return fallback
             if u.startswith("data:image/") and len(u) > 16000:
                 return fallback
+            if "ngrok" in u and "/uploads/" in u:
+                u = "/uploads/" + u.split("/uploads/", 1)[1]
             if u.startswith("http://") or u.startswith("https://") or u.startswith("data:"):
                 return u
             return f"{base_url}{u if u.startswith('/') else '/' + u}"

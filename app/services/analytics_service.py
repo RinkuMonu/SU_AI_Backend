@@ -112,6 +112,7 @@ class AnalyticsService:
             content_images,
             legacy_photoshoots,
             studio_sessions,
+            avatar_tryon_images,
             ai_gen_captions,
             content_captions,
             product_count,
@@ -155,6 +156,14 @@ class AnalyticsService:
                 {"user_id": user_id, "created_at": {"$gte": start_date}},
             ),
             self._count(
+                "photoshoot_images",
+                {
+                    "user_id": user_id,
+                    "image_type": {"$in": ["virtual_tryon", "ai_avatar"]},
+                    "created_at": {"$gte": start_date},
+                },
+            ),
+            self._count(
                 "ai_generations",
                 {"user_id": user_id, "generation_type": "caption",
                  "created_at": {"$gte": start_date}},
@@ -188,7 +197,7 @@ class AnalyticsService:
         )
 
         images = ai_gen_images + content_images
-        photoshoots = legacy_photoshoots + studio_sessions
+        photoshoots = legacy_photoshoots + studio_sessions + avatar_tryon_images
         captions = ai_gen_captions + content_captions
         calendar_count = calendar_docs + scheduled_posts_count
 
@@ -337,6 +346,7 @@ class AnalyticsService:
             images_by_day,
             photoshoots_by_day,
             studio_by_day,
+            avatar_tryon_by_day,
         ) = await asyncio.gather(
             self._agg_by_day(
                 "contents",
@@ -362,6 +372,14 @@ class AnalyticsService:
                 "photoshoot_sessions",
                 {"user_id": user_id, "created_at": {"$gte": start_date}},
             ),
+            self._agg_by_day(
+                "photoshoot_images",
+                {
+                    "user_id": user_id,
+                    "image_type": {"$in": ["virtual_tryon", "ai_avatar"]},
+                    "created_at": {"$gte": start_date},
+                },
+            ),
         )
 
         buckets = []
@@ -375,6 +393,7 @@ class AnalyticsService:
                 + images_by_day.get(date_str, 0)
                 + photoshoots_by_day.get(date_str, 0)
                 + studio_by_day.get(date_str, 0)
+                + avatar_tryon_by_day.get(date_str, 0)
             )
             buckets.append({
                 "date": date_str,
@@ -704,7 +723,7 @@ Return ONLY valid JSON strictly matching this schema with NO conversational text
                 ],
                 "topActions": [
                     { "title": "Create AI Reel", "targetRoute": "/create/reel", "impact": "High", "badgeColor": "#F0449B" },
-                    { "title": "AI Photoshoot", "targetRoute": "/ai-photoshoot", "impact": "High", "badgeColor": "#FC9A5D" },
+                    { "title": "AI Avatar & Try-On", "targetRoute": "/ai-photoshoot", "impact": "High", "badgeColor": "#FC9A5D" },
                     { "title": f"Plan {range_days}-Day Calendar", "targetRoute": "/ai-calendar", "impact": "Quick Win", "badgeColor": "#10B981" }
                 ]
             }
